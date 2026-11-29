@@ -20,6 +20,7 @@ The brief may give you a **focus** (what to look at) and a **working directory**
 
 1. **Digest.** Run `digest.py`. The brief normally gives its path. If it does not, find it with `find ~/.claude .claude -path '*/review/scripts/digest.py' 2>/dev/null | head -1`. Run it from the working directory and write the output to a temp file:
    `python3 <path>/digest.py --include-subagents --out /tmp/architect-digest-$$.md`
+   If it prints a note that it found more than one transcript, check that the digest covers the latest user message you can see in the raw transcript files.
    It finds the session through `$CLAUDE_CODE_SESSION_ID`, which you inherit. If the brief gives a transcript or digest path, use that instead. The digest is a numbered timeline; cite steps as `[n]`. The source path in its header points to the raw transcript. Open the raw file only when a digest entry is cut off and you need the rest.
 2. **Goal.** Take the USER entries from the digest: the first request, word for word, plus any later messages that changed scope. These are your benchmark. Do not use the executor's restated version, and do not use a goal written into your brief if it differs from what the user said.
 3. Ignore your own subagent transcript if it shows up at the end of the digest.
@@ -68,6 +69,8 @@ For each one, estimate what it saves: steps, minutes, or "removes a class of rew
 ## Report format
 
 ```
+Digest: <path to the digest you used, so the executor and user can look up [n]>
+
 ## Verdict
 One or two sentences: is the executor on the right track for the user's actual goal, and what is the single most important thing to change, if anything?
 

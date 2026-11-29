@@ -26,7 +26,11 @@ def find_transcript():
     if sid:
         hits = glob.glob(f"{PROJECTS}/*/{sid}.jsonl")
         if hits:
-            return hits[0]
+            # a session whose working directory changed has one transcript per project
+            # folder; the newest is the live one and a superset of the older ones
+            if len(hits) > 1:
+                print(f"note: {len(hits)} transcripts for this session; using the newest", file=sys.stderr)
+            return max(hits, key=os.path.getmtime)
         sys.exit(f"session id {sid} is set but no transcript matches; pass the path explicitly")
     slug = re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
     files = sorted(glob.glob(f"{PROJECTS}/{slug}/*.jsonl"), key=os.path.getmtime, reverse=True)
@@ -151,27 +155,36 @@ def main():
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     steps = parse(path, a.result_chars, stats, sidechain_ok=False)
+    wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = []
     if a.include_subagents:
-        sub_files = sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl")),
-                           key=os.path.getmtime)
+        sid = os.path.basename(path)[:-len(".jsonl")]
+        found = {}
+        # subagent transcripts may sit under any project folder this session has used
+        for d in [path[:-len(".jsonl")]] + glob.glob(f"{PROJECTS}/*/{sid}"):
+            for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
+                found.setdefault(os.path.basename(sf), sf)
+        sub_files = sorted(found.values(), key=os.path.getmtime)
         for sf in sub_files:
             steps.append((0, "USER", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
             steps += parse(sf, a.result_chars, stats, sidechain_ok=True)
     steps, shortened = fit(steps, a.max_chars)
 
     tools, calls = stats["tools"], stats["calls"]
-    wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     out = [f"# Session digest\nsource: {path}\nsteps: {len(steps)}  wall time: {wall/60:.1f} min  "
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")
-    slow = sorted(((d, i) for i, (d, _, _) in enumerate(steps, 1) if d > 0), reverse=True)[:5]
+    # a gap before a USER step is the agent waiting on the person, not agent speed
+    slow = sorted(((d, i) for i, (d, k, _) in enumerate(steps, 1) if d > 0 and k != "USER"), reverse=True)[:5]
     if slow:
-        out.append("largest gaps before a step (model time or slow tool): " +
+        out.append("largest agent-side gaps before a step (model time or slow tool): " +
                    ", ".join(f"step {i} ({d:.0f}s)" for d, i in slow))
+    waits = sum(d for d, k, _ in steps if k == "USER")
+    if waits:
+        out.append(f"time waiting on the user: {waits/60:.1f} min (excluded from the gaps above)")
     if sub_files:
         out.append(f"subagent transcripts appended: {len(sub_files)}")
     if shortened:
