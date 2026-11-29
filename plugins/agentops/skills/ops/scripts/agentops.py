@@ -19,6 +19,8 @@ Commands (`agentops <command> -h` for each):
   sync       commit and push the registry repo
   metrics    report from traces, events and runs
   run        run a workflow from the registry
+  policy     show or set which repos' sessions are traced (agentops.json, in the registry)
+  prune      remove traces of sessions the policy no longer traces
   doctor     check this machine's setup: registry, remote, plugins, hooks
 """
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
@@ -414,6 +416,30 @@ def summarize(path, result_chars=400):
     return nums, "\n".join(f"[{i}] {s}" for i, s in enumerate(lines, 1)) + "\n"
 
 
+POLICY = "agentops.json" # in the registry: rules every machine follows
+
+
+def policy(reg):
+    return read_json(os.path.join(reg, POLICY), {}) or {}
+
+
+def github_repo(cwd):
+    """owner/name of the GitHub repo cwd is in, or None (no repo, or another host)."""
+    r = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True)
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", r.stdout.strip()) if r.returncode == 0 else None
+    return m.group(1) if m else None
+
+
+def traced(reg, repo):
+    """Whether the registry's policy traces sessions in repo ("owner/name", or None outside one). Patterns as in a
+    shell ("olinesn/*"); "none" stands for sessions outside a GitHub repo. With no trace_repos, everything is."""
+    import fnmatch
+    allowed = policy(reg).get("trace_repos")
+    if allowed is None:
+        return True
+    return any(p == "none" if repo is None else fnmatch.fnmatchcase(repo, p) for p in allowed)
+
+
 def git_info(cwd):
     def g(*args):
         r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
@@ -473,7 +499,11 @@ def cmd_trace(a):
     path = a.transcript or find_transcript(a.session or os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     if not path:
         sys.exit("no transcript found; pass --transcript")
-    t = build_trace(reg, path, a.session, a.cwd or os.getcwd())
+    cwd = a.cwd or os.getcwd()
+    if not traced(reg, github_repo(cwd)):
+        print(f"note: {github_repo(cwd) or 'a session outside a GitHub repo'} isn't in the registry's trace_repos "
+              f"({policy(reg).get('trace_repos')}); tracing it because you asked", file=sys.stderr)
+    t = build_trace(reg, path, a.session, cwd)
     print(json.dumps({k: t[k] for k in ("id", "wall_s", "tokens", "tool_errors", "redactions", "digest")}, indent=1))
 
 
@@ -551,8 +581,11 @@ def cmd_hook(a):
         path = data.get("transcript_path") or (sid and find_transcript(sid))
         if not path or not os.path.exists(path):
             return
+        cwd = data.get("cwd") or os.getcwd()
+        if not traced(reg, github_repo(cwd)):
+            return # not a repo the registry's policy traces (agentops.json): nothing is written
         with Lock(reg):
-            build_trace(reg, path, sid, data.get("cwd") or os.getcwd())
+            build_trace(reg, path, sid, cwd)
         # Stop fires every turn: commit and push at the end, or when the last push is old (a cloud container
         # can be reclaimed without a SessionEnd)
         stamp = os.path.join(HOME, "last-sync")
@@ -565,6 +598,45 @@ def cmd_hook(a):
     except Exception as e:
         with open(log, "a") as f:
             f.write(f"{iso()} {a.event} error: {type(e).__name__}: {e}\n")
+
+
+# ---------------------------------------------------------------- policy
+
+def cmd_policy(a):
+    reg = registry_path()
+    pol = policy(reg)
+    if a.trace_repos is not None:
+        pol["trace_repos"] = a.trace_repos
+        write_json(os.path.join(reg, POLICY), pol)
+    if a.trace_all:
+        pol.pop("trace_repos", None)
+        write_json(os.path.join(reg, POLICY), pol)
+    print(json.dumps(pol, indent=2))
+
+
+def cmd_prune(a):
+    """Removes the traces of sessions the policy doesn't trace (and their digests). Git history keeps them."""
+    reg = registry_path()
+    gone = []
+    for p in glob.glob(os.path.join(reg, "traces", "*", "*", "*.json")):
+        t = read_json(p) or {}
+        if t.get("kind") != "session":
+            continue
+        repo = (t.get("project") or {}).get("repo")
+        repo = repo if repo and "/" in repo else None
+        if traced(reg, repo):
+            continue
+        gone.append(f"{t.get('id')} ({repo or 'no repo'}, {t.get('updated', '')[:16]})")
+        if not a.dry_run:
+            d = t.get("digest")
+            if d:
+                try:
+                    os.remove(os.path.join(reg, "objects", d[:2], d[2:]))
+                except FileNotFoundError:
+                    pass
+            os.remove(p)
+    print(("would remove" if a.dry_run else "removed") + f" {len(gone)} trace(s) outside trace_repos"
+          + ("".join("\n  " + g for g in gone)))
 
 
 # ---------------------------------------------------------------- doctor
@@ -590,9 +662,12 @@ def cmd_doctor(a):
                            timeout=30)
         line(r.returncode == 0, "registry remote reachable",
              r.stderr.strip()[-200:] + " (in a cloud session, attach the registry repo to the session)" if r.returncode else "")
-        last = max(glob.glob(os.path.join(reg, "traces", "*", "*", "*.json")), key=os.path.getmtime, default=None)
-        line(None, "newest trace: " + (iso(dt.datetime.fromtimestamp(os.path.getmtime(last), dt.timezone.utc))
-                                       if last else "none yet"))
+        # by the time each trace records, not the file's: a sync's rebase rewrites files
+        stamps = [(read_json(p) or {}).get("updated", "") for p in glob.glob(os.path.join(reg, "traces", "*", "*", "*.json"))]
+        line(None, "newest trace: " + (max(stamps) if stamps else "none yet"))
+        rules = policy(reg).get("trace_repos")
+        line(None, "traces: " + ("every session (no trace_repos in agentops.json)" if rules is None
+                                 else "sessions in " + ", ".join(rules)))
     plugins = installed_plugins()
     line(any(k.startswith("agentops@") for k in plugins),
          "plugins installed: " + (", ".join(f"{k}@{v}" for k, v in sorted(plugins.items())) or "none"),
@@ -994,6 +1069,13 @@ def main():
     p = sub.add_parser("hook")
     p.add_argument("event", choices=("start", "stop", "end"))
     p.set_defaults(fn=cmd_hook)
+    p = sub.add_parser("policy", help="show or set the registry's rules (agentops.json)")
+    p.add_argument("--trace-repos", nargs="+", help='repos whose sessions are traced: "owner/*", "owner/name", "none"')
+    p.add_argument("--trace-all", action="store_true", help="trace every session (removes trace_repos)")
+    p.set_defaults(fn=cmd_policy)
+    p = sub.add_parser("prune", help="remove the traces of sessions the policy doesn't trace")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_prune)
     p = sub.add_parser("doctor", help="check this machine's setup")
     p.set_defaults(fn=cmd_doctor)
     p = sub.add_parser("event")

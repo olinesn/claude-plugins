@@ -20,7 +20,7 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 |---|---|---|
 | **Object store** | Every blob is named by its SHA-256 and never changes: definitions, trace digests, workflow outputs. Identical content is stored once, and a corrupt object is detected when it's read | `objects/` |
 | **Registry** | Agents, skills, workflows and policies (`CLAUDE.md` files) as `name@version`, each pointing to an object. Publishing the same version with different content is refused | `refs/` |
-| **Traces** | Hooks summarize every session: time, tokens, models, tools, errors, the subagents and skills used, and the plugin versions installed. The full transcript is kept as a *redacted digest* | `traces/` |
+| **Traces** | Hooks summarize every session in the repos the registry's policy lists (`agentops.json`, set with `agentops policy`): time, tokens, models, tools, errors, the subagents and skills used, and the plugin versions installed. The full transcript is kept as a *redacted digest* | `traces/` |
 | **Metrics** | `agentops metrics`: usage, cost signals, each agent's performance, and outcomes over time (mutation scores, red-team confirm rates, PRs) | computed from `traces/` and `events/` |
 | **Orchestration** | `agentops run <workflow>` runs a workflow definition from the registry. Steps fan out in parallel, each step is a headless Claude run pinned to an exact agent version, and every step is traced and linked to the run | `runs/` |
 

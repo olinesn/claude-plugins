@@ -24,7 +24,12 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 
 ## Traces
 
-The plugin's hooks save a trace of every session automatically:
+**Which sessions are traced** is set in the registry's `agentops.json`, so every machine follows the same rule:
+- `agentops policy --trace-repos "olinesn/*"` traces only sessions in those repos. Patterns work as in a shell, and `none` stands for sessions outside a GitHub repo.
+- `agentops policy --trace-all` traces everything, which is also what happens when there's no policy.
+- `agentops prune` removes the traces of sessions the policy no longer covers. Git history keeps them.
+
+Within the policy, the plugin's hooks save a trace of each session automatically:
 - **Each turn (Stop):** the session's trace is updated in the local clone.
 - **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed.
 
