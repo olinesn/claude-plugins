@@ -209,6 +209,28 @@ class AgentOps(unittest.TestCase):
         self.assertIn("pushed", self.ops("sync").stdout)
         self.assertEqual(len([f for f in self.remote_files() if f.startswith("events/")]), 2)
 
+    def test_a_registry_cloned_while_empty_still_rebases_before_it_pushes(self):
+        # The first machine clones the registry before anything is in it (no fetch refspec then); another machine
+        # pushes; the first one's sync must still see that and rebase, not push blind and be refused
+        empty_remote = os.path.join(self.tmp, "empty.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", empty_remote], check=True)
+        first = os.path.join(self.tmp, "first")
+        subprocess.run(["git", "clone", "-q", empty_remote, first], check=True, capture_output=True)
+        subprocess.run(["git", "-C", first, "config", "--unset-all", "remote.origin.fetch"], capture_output=True)
+        env1 = dict(self.env, AGENTOPS_REGISTRY=first)
+        self.ops("event", "a.one", env=env1)
+        self.assertIn("pushed", self.ops("sync", env=env1).stdout)
+        second = os.path.join(self.tmp, "second")
+        subprocess.run(["git", "clone", "-q", empty_remote, second], check=True)
+        env2 = dict(self.env, AGENTOPS_REGISTRY=second)
+        self.ops("event", "b.two", env=env2)
+        self.assertIn("pushed", self.ops("sync", env=env2).stdout)
+        self.ops("event", "a.three", env=env1)
+        self.assertIn("pushed", self.ops("sync", env=env1).stdout)
+        files = subprocess.run(["git", "--git-dir", empty_remote, "ls-tree", "-r", "--name-only", "main"],
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(len([f for f in files if f.startswith("events/")]), 3)
+
     # ---------------------------------------------------------------- metrics
 
     def test_metrics_from_traces_and_events(self):

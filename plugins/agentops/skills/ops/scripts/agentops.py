@@ -481,7 +481,9 @@ def sync(reg, message=None, push=True):
             return status
         branch = git(reg, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         for attempt in range(4):
-            git(reg, "fetch", "-q", "origin", branch, check=False)
+            # name where the branch goes: a clone of a repo that was empty has no fetch refspec, and a plain
+            # `fetch origin <branch>` would then update only FETCH_HEAD, never origin/<branch>
+            git(reg, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", check=False)
             if git(reg, "rev-parse", "-q", "--verify", f"origin/{branch}", check=False).returncode == 0:
                 # objects, refs, traces and events are files of their own: a rebase never conflicts on them
                 r = git(reg, "rebase", "-q", f"origin/{branch}", check=False)
