@@ -68,6 +68,11 @@ Test command: <command>
 
 If two fixes touch the same lines, say so in both PRs. The owner merges them one at a time.
 
+While fixers run and the owner merges:
+- **After each merge, tell every fixer still running that the base moved** (SendMessage), naming the files the merged PR touched, so it merges the new base before its PR.
+- **Follow the repo's rules for anything a merged PR changes beyond code.** Some repos publish pages from their docs and ask for a republish after each merge (campy's `CLAUDE.md` does).
+- **Check each PR's CI.** When a fixer's PR fails CI, send the failure back to that fixer, with the log's failing assertion. Don't fix it yourself in parallel.
+
 ## 5. Report and clean up
 
 Give the user:
