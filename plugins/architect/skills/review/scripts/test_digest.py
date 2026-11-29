@@ -59,6 +59,31 @@ class DigestTest(unittest.TestCase):
         out = self.run_digest("--include-subagents").stdout
         self.assertIn("wall time: 31.0 min", out)
 
+    def test_messages_sent_while_a_turn_ran_are_the_users(self):
+        # Typed mid-turn, a message is kept as a queued_command attachment, not a user message; a task notification
+        # can arrive the same way, or as a user message, and is an event, not the person
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        lines = open(proj).read().splitlines()
+        lines.insert(1, json.dumps({"type": "attachment", "timestamp": "2026-01-01T00:00:30Z", "attachment": {
+            "type": "queued_command", "prompt": "ALSO ADD A RED TEAM", "origin": {"kind": "human"}}}))
+        lines.insert(2, json.dumps({"type": "attachment", "timestamp": "2026-01-01T00:00:40Z", "attachment": {
+            "type": "queued_command", "prompt": "<task-notification>done</task-notification>",
+            "origin": {"kind": "task-notification"}}}))
+        lines.append(msg("user", "<task-notification>agent x finished</task-notification>", "2026-01-01T00:40:00Z"))
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+        out = self.run_digest().stdout
+        self.assertIn("USER (sent while a turn ran): ALSO ADD A RED TEAM", out)
+        self.assertIn("EVENT: <task-notification>done", out)
+        self.assertIn("EVENT: <task-notification>agent x finished", out)
+        self.assertNotIn("USER: <task-notification>", out)
+        self.assertIn("time waiting on background work", out)
+
+    def test_subagents_listed_one_line_each_by_default(self):
+        out = self.run_digest().stdout
+        self.assertNotIn("SUBAGENT X BRIEF", out)
+        self.assertIn("subagents (2; --include-subagents appends their transcripts)", out)
+
     def test_user_wait_excluded_from_agent_gaps(self):
         out = self.run_digest().stdout
         gaps = [l for l in out.splitlines() if l.startswith("largest agent-side gaps")]

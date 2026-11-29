@@ -13,7 +13,7 @@ The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/agentops.py <command>`, called *
 agentops init --remote https://github.com/<owner>/agent-registry
 ```
 
-It clones the registry (or starts it if empty) and writes the config. In a cloud session the registry repo must be attached to the session, or nothing can be pushed. Traces are still written into the local clone, and `agentops sync` pushes them once the repo is attached.
+It clones the registry (or starts it if empty) and writes the config. In a cloud session the registry repo must be attached to the session, or nothing can be pushed. `agentops doctor` checks the whole setup: the registry clone, whether its remote can be reached, the installed plugins and whether the hooks have run. At session start the plugin also says, in the session, when no registry is set up and so nothing is traced. Traces are still written into the local clone, and `agentops sync` pushes them once the repo is attached.
 
 ## Registry
 

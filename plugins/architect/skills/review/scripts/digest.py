@@ -77,8 +77,18 @@ def fmt_input(name, inp):
     return clip(json.dumps(inp), 800)
 
 
+# Turns the harness writes as user messages: a background task finished, another agent reported back.
+# They are events, not the person: not their words, and not time spent waiting on them.
+EVENT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message",
+                "[SYSTEM NOTIFICATION", "<local-command-caveat>")
+
+
+def is_event(text):
+    return text.lstrip().startswith(EVENT_STARTS) or "[SYSTEM NOTIFICATION - NOT USER INPUT]" in text[:300]
+
+
 def parse(path, result_chars, stats, sidechain_ok):
-    """Return a list of steps: (gap_seconds, kind, text)."""
+    """Return a list of steps: (gap_seconds, kind, text). kind: USER (the person), EVENT, AGENT, CALL, RESULT."""
     steps, names, prev = [], {}, None
     with open(path) as f:
         for line in f:
@@ -86,7 +96,10 @@ def parse(path, result_chars, stats, sidechain_ok):
                 e = json.loads(line)
             except Exception:
                 continue
-            if e.get("type") not in ("user", "assistant") or (e.get("isSidechain") and not sidechain_ok):
+            if e.get("isSidechain") and not sidechain_ok:
+                continue
+            queued = e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command"
+            if e.get("type") not in ("user", "assistant") and not queued:
                 continue
             t = ts(e.get("timestamp", ""))
             if t:
@@ -94,6 +107,16 @@ def parse(path, result_chars, stats, sidechain_ok):
                 stats["last"] = t
             dt = (t - prev).total_seconds() if t and prev else 0
             prev = t or prev
+            if queued:
+                # what the person typed while a turn ran (or a notification queued the same way): the
+                # harness keeps it as an attachment, not a user message, and it is often a change of scope
+                a = e["attachment"]
+                text = REMINDER.sub("", str(a.get("prompt") or "")).strip()
+                if (a.get("origin") or {}).get("kind") == "human":
+                    steps.append((dt, "USER", f"USER (sent while a turn ran): {clip(text, 4000)}"))
+                elif text:
+                    steps.append((dt, "EVENT", f"EVENT: {clip(text, 300)}"))
+                continue
             content = e.get("message", {}).get("content")
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
             for b in blocks:
@@ -102,8 +125,9 @@ def parse(path, result_chars, stats, sidechain_ok):
                     txt = REMINDER.sub("", b.get("text", "")).strip()
                     if not txt:
                         continue
-                    who = "USER" if e["type"] == "user" else "AGENT"
-                    steps.append((dt, who, f"{who}: {clip(txt, 4000 if who == 'USER' else 2500)}"))
+                    who = "AGENT" if e["type"] == "assistant" else "EVENT" if is_event(txt) else "USER"
+                    n = {"USER": 4000, "AGENT": 2500, "EVENT": 600}[who]
+                    steps.append((dt, who, f"{who}: {clip(txt, n)}"))
                 elif kind == "tool_use":
                     name, inp = b.get("name"), b.get("input", {})
                     names[b.get("id")] = name
@@ -123,6 +147,30 @@ def parse(path, result_chars, stats, sidechain_ok):
                 # private reasoning (thinking) is not persisted with content; nothing to show
                 dt = 0
     return steps
+
+
+def subagent_files(path):
+    """The session's subagent transcripts, from every project folder it used, oldest first."""
+    sid = os.path.basename(path)[:-len(".jsonl")]
+    found = {}
+    for d in [path[:-len(".jsonl")]] + glob.glob(f"{PROJECTS}/*/{sid}"):
+        for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
+            found.setdefault(os.path.basename(sf), sf)
+    return sorted(found.values(), key=os.path.getmtime)
+
+
+def subagent_line(sf):
+    """One line for a subagent: who, what it was asked, how long, how much it did."""
+    try:
+        with open(sf[:-len(".jsonl")] + ".meta.json") as f:
+            meta = json.load(f)
+    except Exception:
+        meta = {}
+    st = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
+    parse(sf, 0, st, sidechain_ok=True)
+    wall = (st["last"] - st["first"]).total_seconds() if st["first"] else 0
+    return (f"- {meta.get('agentType', '?')}: {meta.get('description', os.path.basename(sf))}: "
+            f"{wall/60:.1f} min, {sum(st['tools'].values())} tool calls, {st['errors']} errors")
 
 
 def fit(steps, max_chars, keep_recent=40):
@@ -149,24 +197,17 @@ def main():
     ap.add_argument("--result-chars", type=int, default=700)
     ap.add_argument("--max-chars", type=int, default=150_000)
     ap.add_argument("--include-subagents", action="store_true",
-                    help="append each subagent transcript from <session>/subagents/")
+                    help="append each subagent transcript in full (by default: one line per subagent)")
     a = ap.parse_args()
     path = a.transcript or find_transcript()
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     steps = parse(path, a.result_chars, stats, sidechain_ok=False)
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
-    sub_files = []
+    sub_files = subagent_files(path)
     if a.include_subagents:
-        sid = os.path.basename(path)[:-len(".jsonl")]
-        found = {}
-        # subagent transcripts may sit under any project folder this session has used
-        for d in [path[:-len(".jsonl")]] + glob.glob(f"{PROJECTS}/*/{sid}"):
-            for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
-                found.setdefault(os.path.basename(sf), sf)
-        sub_files = sorted(found.values(), key=os.path.getmtime)
         for sf in sub_files:
-            steps.append((0, "USER", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
+            steps.append((0, "EVENT", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
             steps += parse(sf, a.result_chars, stats, sidechain_ok=True)
     steps, shortened = fit(steps, a.max_chars)
 
@@ -177,16 +218,23 @@ def main():
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")
-    # a gap before a USER step is the agent waiting on the person, not agent speed
-    slow = sorted(((d, i) for i, (d, k, _) in enumerate(steps, 1) if d > 0 and k != "USER"), reverse=True)[:5]
+    # a gap before a USER step is the agent waiting on the person, and one before an EVENT is waiting on
+    # background work: neither is agent speed
+    slow = sorted(((d, i) for i, (d, k, _) in enumerate(steps, 1) if d > 0 and k not in ("USER", "EVENT")),
+                  reverse=True)[:5]
     if slow:
         out.append("largest agent-side gaps before a step (model time or slow tool): " +
                    ", ".join(f"step {i} ({d:.0f}s)" for d, i in slow))
     waits = sum(d for d, k, _ in steps if k == "USER")
     if waits:
         out.append(f"time waiting on the user: {waits/60:.1f} min (excluded from the gaps above)")
+    background = sum(d for d, k, _ in steps if k == "EVENT")
+    if background:
+        out.append(f"time waiting on background work (task notifications, agents' reports): {background/60:.1f} min")
     if sub_files:
-        out.append(f"subagent transcripts appended: {len(sub_files)}")
+        out.append(f"subagents ({len(sub_files)}" + (", transcripts appended in full" if a.include_subagents
+                   else "; --include-subagents appends their transcripts") + "):")
+        out.extend(subagent_line(sf) for sf in sub_files)
     if shortened:
         out.append(f"older steps were shortened to fit {a.max_chars} chars; the raw transcript has them in full")
     out.append("note: the agent's private reasoning is not stored; judge decisions by visible actions and stated rationale.\n")

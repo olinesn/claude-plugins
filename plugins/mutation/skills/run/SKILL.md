@@ -46,9 +46,9 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py run --out <out> --mutants <out>/mu
 
 Each mutant is applied in a workspace, compiled, tested with a timeout, and restored. Outcomes are **killed**, **timeout** (counted as caught), **survived**, or **invalid** (didn't apply or didn't compile; not counted). Re-run single mutants with `--only M3,M7`.
 
-**Two tiers when the full test set is slow.** Baseline the full set, which proves it green and stable. Then:
-1. Run every mutant against the target's own fast unit tests, using `--tests "<fast command>" --timeout <s>`. Most mutants die here in seconds.
-2. Re-run only the survivors against the full set, using `--only <survivors>` with no `--tests`, so the baseline's command is used.
+**Two tiers when the full test set is slow.** Look at each test file's time first: run the set once with `--junitxml`, or use timings you already have. Don't start a long baseline before you know you need it.
+1. Baseline the target's own fast unit tests and run every mutant against them. Most mutants die here in seconds.
+2. Only if some survive, baseline the full set in the background, which proves it green and stable. Then re-run just the survivors against it, with `--only <survivors> --tests "<full command>" --timeout <s>`.
 
 A mutant that survives both is a real gap. One that only the full set kills is caught, but by slow integration tests, so a fast unit test for it may still be worth writing. `results.json` records which command decided each mutant.
 
@@ -62,7 +62,7 @@ Now read the tests. For each survivor, mark it in `mutants.json` as **equivalent
 python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py report --out <out> --mutants <out>/mutants.json
 ```
 
-Show the user the score and the survivors, each with its diff and gap. Explain the score plainly: **caught ÷ (caught + survived)**, leaving out equivalent and invalid mutants. Don't compare scores between files as if they meant the same thing, because each score depends on which mutants were written. Gaps are the useful output. 100% only means these particular bugs would be caught.
+Show the user the score and the survivors, each with its diff and gap. Call it a **targeted** mutation score: it is measured on the mutants written for this run, so it can't be compared with the exhaustive score of a tool such as mutmut. Explain the score plainly: **caught ÷ (caught + survived)**, leaving out equivalent and invalid mutants. Don't compare scores between files as if they meant the same thing, because each score depends on which mutants were written. Gaps are the useful output. 100% only means these particular bugs would be caught.
 
 ## 7. Close the gaps (when the user wants it)
 
