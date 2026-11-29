@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "architect",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An outside reviewer for agent sessions: reads the session transcript cold and reports speed-ups, blind spots, and implicit tradeoffs.",
   "keywords": [
     "review",
@@ -11,5 +11,6 @@
   ],
   "author": {
     "name": "olinesn"
-  }
+  },
+  "license": "BSD-3-Clause"
 }
