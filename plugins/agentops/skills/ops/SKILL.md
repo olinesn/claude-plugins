@@ -1,0 +1,65 @@
+---
+name: ops
+description: The agent registry and its tools. Publish agents, skills, workflows and policies as versioned entries; look up or compare their versions; see session traces and metrics (sessions, tokens, agents, mutation scores, red-team verdicts, PRs); record an outcome; run a workflow from the registry. Use when the user says /agentops:ops, asks about the registry, traces, metrics or how agents have been doing, wants to publish or compare agent versions, or wants to run a registered workflow.
+---
+
+# agentops
+
+The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/agentops.py <command>`, called **`agentops`** below. Its data lives in the user's private registry repo; `~/.agentops/config.json` says where the clone is. Tell the user what you ran and what it showed.
+
+## First time on a machine
+
+```bash
+agentops init --remote https://github.com/<owner>/agent-registry
+```
+
+It clones the registry (or starts it if empty) and writes the config. In a cloud session the registry repo must be attached to the session, or nothing can be pushed. Traces are still written into the local clone, and `agentops sync` pushes them once the repo is attached.
+
+## Registry
+
+- `agentops publish <plugins repo>` records every `plugins/*/agents/*.md`, skill folder, `workflows/*.json` and `CLAUDE.md` as `name@version`, with the plugin's version as the version. Versions are **immutable**: the same version with different content is refused, and the fix is to bump the plugin's version. Run it after each merge to the plugins repo, then `agentops sync`.
+- `agentops ls [agent|skill|workflow|policy] [--all]` lists entries.
+- `agentops show <name>[@<version>]` prints one.
+- `agentops diff <name>@<a> <name>@<b>` compares two versions.
+
+## Traces
+
+The plugin's hooks save a trace of every session automatically:
+- **Each turn (Stop):** the session's trace is updated in the local clone.
+- **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed.
+
+A trace holds the numbers (time, tokens, models, tools, errors, the skills and subagents used, and the versions of the installed plugins) plus a **redacted digest** of the transcript, stored as an object. Raw transcripts are never stored. Hook problems go to `~/.agentops/hook.log` and never fail the session.
+
+`agentops trace --session <id>` traces a session by hand.
+
+## Metrics
+
+`agentops metrics [--days N] [--json]` reports:
+- sessions, hours and tokens, by project and model;
+- tool use and the tool error rate;
+- each agent's runs, median time, output tokens and error rate;
+- how often each skill was used;
+- outcome metrics from events.
+
+## Recording outcomes (events)
+
+Tools and skills record their outcomes so metrics can follow them over time:
+
+| Event | Data | Recorded by |
+|---|---|---|
+| `mutation.run` | `target`, `score`, `caught`, `scored`, `survived`, `tests` | `/mutation:run`, after its report |
+| `redteam.finding` | `id`, `lens`, `severity`, `verdict`, `area` | `/redteam:attack`, after the verifier |
+| `pr.opened` | `url`, `repo`, `source` (mutation, redteam, …) | whoever opened it |
+
+Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'`. Then run `agentops sync`.
+
+## Workflows (orchestration)
+
+`agentops run <workflow>[@<version>] -i key=value ... [--dry-run]` runs a registered workflow.
+- **Steps run in order of `needs`.**
+- **`foreach` / `foreach_json`** fan a step out over items in parallel, filtered by `where`, capped by `max_items` and `max_parallel`.
+- **Each item is a headless `claude -p` call** whose system prompt is the registered agent's text, with that agent's tools and model, **pinned to the exact registry version**.
+- **Outputs feed later prompts** through `{{steps.<id>.result}}`.
+- **Each step's session is traced and linked to the run**, and the run record goes in `runs/`.
+
+Always do a `--dry-run` first and show the user the plan: workflows can start many agents. The first workflow is `redteam:attack`.

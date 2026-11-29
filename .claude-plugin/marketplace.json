@@ -25,6 +25,12 @@
       "source": "./plugins/redteam",
       "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
       "version": "0.1.0"
+    },
+    {
+      "name": "agentops",
+      "source": "./plugins/agentops",
+      "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
+      "version": "0.1.0"
     }
   ]
 }

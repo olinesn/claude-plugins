@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+"""agentops: an agent registry, object store, traces, metrics and workflow runner, kept in a git repository.
+
+Data lives in a registry repository (a private git repo), laid out as:
+  objects/<aa>/<sha256 rest>              content-addressed blobs: definitions, trace digests, step outputs
+  refs/<kind>/<name>/<version>.json        a name@version -> an object, immutable once published
+  traces/<yyyy>/<mm>/<id>.json             one summary per session (or workflow step); its digest in objects/
+  events/<yyyy>/<mm>/<id>.json             outcomes tools record (a mutation score, a red-team verdict, a PR)
+  runs/<yyyy>/<mm>/<run-id>.json           workflow runs: each step, its items, their traces
+
+Commands (`agentops <command> -h` for each):
+  init       clone (or start) the registry repo and write ~/.agentops/config.json
+  put/get    store a file as an object / print an object
+  publish    record every agent, skill, workflow and policy of a plugins repo as name@version
+  ls/show/diff   browse the registry
+  trace      summarise a session transcript into a trace (redacted digest + numbers)
+  hook       entry point for Claude Code hooks (Stop, SessionEnd): trace, and sync at the end
+  event      record an outcome
+  sync       commit and push the registry repo
+  metrics    report from traces, events and runs
+  run        run a workflow from the registry
+"""
+import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, gzip, hashlib, json, os, re, shlex
+import shutil, statistics, subprocess, sys, tempfile, threading, time, uuid
+from collections import Counter, defaultdict
+
+HOME = os.environ.get("AGENTOPS_HOME", os.path.expanduser("~/.agentops"))
+CONFIG = os.path.join(HOME, "config.json")
+KINDS = ("agent", "skill", "workflow", "policy")
+
+
+# ---------------------------------------------------------------- basics
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def iso(t=None):
+    return (t or now()).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def config():
+    try:
+        with open(CONFIG) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def registry_path(required=True):
+    p = os.environ.get("AGENTOPS_REGISTRY") or config().get("registry")
+    if required and (not p or not os.path.isdir(p)):
+        sys.exit("no registry: run `agentops init --remote <git url>` first")
+    return p
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def git(reg, *args, check=True):
+    return subprocess.run(["git", "-C", reg, *args], capture_output=True, text=True, check=check)
+
+
+# ---------------------------------------------------------------- object store
+
+def put_bytes(reg, data):
+    """Store bytes; returns their sha256. Objects never change: one already there is left as it is."""
+    digest = hashlib.sha256(data).hexdigest()
+    path = os.path.join(reg, "objects", digest[:2], digest[2:])
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    return digest
+
+
+def get_bytes(reg, digest):
+    path = os.path.join(reg, "objects", digest[:2], digest[2:])
+    with open(path, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"object {digest} is corrupt")
+    return data
+
+
+def put_tree(reg, root, files):
+    """A directory as an object: a manifest of path -> object, itself stored. Returns the manifest's digest."""
+    manifest = {"type": "tree", "files": {}}
+    for rel in sorted(files):
+        with open(os.path.join(root, rel), "rb") as f:
+            manifest["files"][rel] = put_bytes(reg, f.read())
+    return put_bytes(reg, json.dumps(manifest, sort_keys=True, indent=1).encode())
+
+
+# ---------------------------------------------------------------- registry
+
+def safe(part):
+    # one path component, whatever the name holds: no "/" or ".." can lead out of the registry
+    from urllib.parse import quote
+    q = quote(part, safe="@+-_.,=")
+    return "%2E" + q[1:] if q.startswith(".") else q
+
+
+def ref_path(reg, kind, name, version):
+    return os.path.join(reg, "refs", kind, safe(name), safe(version) + ".json")
+
+
+def publish_ref(reg, kind, name, version, digest, source):
+    """name@version -> digest. Immutable: the same version with other content is refused (bump the version)."""
+    path = ref_path(reg, kind, name, version)
+    old = read_json(path)
+    if old:
+        if old["object"] == digest:
+            return "unchanged"
+        return "conflict"
+    write_json(path, {"kind": kind, "name": name, "version": version, "object": digest,
+                      "source": source, "published": iso()})
+    return "new"
+
+
+def refs(reg, kind=None):
+    out = []
+    for path in glob.glob(os.path.join(reg, "refs", kind or "*", "**", "*.json"), recursive=True):
+        r = read_json(path)
+        if r:
+            out.append(r)
+    return sorted(out, key=lambda r: (r["kind"], r["name"], version_key(r["version"])))
+
+
+def version_key(v):
+    return [int(x) if x.isdigit() else x for x in re.split(r"[.\-]", v)]
+
+
+def resolve(reg, spec, kind=None):
+    """'name' (newest version) or 'name@version' -> its ref."""
+    name, _, version = spec.partition("@")
+    cands = [r for r in refs(reg, kind) if r["name"] == name and (not version or r["version"] == version)]
+    if not cands:
+        sys.exit(f"not in the registry: {spec}")
+    return cands[-1]
+
+
+def frontmatter(text):
+    m = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.S)
+    if not m:
+        return {}, text
+    meta = {}
+    for line in m.group(1).splitlines():
+        k, sep, v = line.partition(":")
+        if sep and not line.startswith(" "):
+            meta[k.strip()] = v.strip()
+    return meta, m.group(2)
+
+
+def cmd_publish(a):
+    reg = registry_path()
+    src = os.path.abspath(a.repo)
+    remote = subprocess.run(["git", "-C", src, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    commit = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", remote)
+    source = {"repo": m.group(1) if m else os.path.basename(src), "commit": commit or None}
+    results = Counter()
+    conflicts = []
+
+    def pub(kind, name, version, digest, path):
+        r = publish_ref(reg, kind, name, version, digest, dict(source, path=os.path.relpath(path, src)))
+        results[r] += 1
+        if r == "conflict":
+            conflicts.append(f"{kind} {name}@{version}")
+        elif r == "new" or a.verbose:
+            print(f"  {r:9} {kind:8} {name}@{version}")
+
+    for pj in sorted(glob.glob(os.path.join(src, "plugins", "*", ".claude-plugin", "plugin.json"))):
+        proot = os.path.dirname(os.path.dirname(pj))
+        meta = read_json(pj)
+        plugin, version = meta["name"], meta.get("version", "0.0.0")
+        for f in sorted(glob.glob(os.path.join(proot, "agents", "*.md"))):
+            data = open(f, "rb").read()
+            name = frontmatter(data.decode())[0].get("name") or os.path.basename(f)[:-3]
+            pub("agent", f"{plugin}:{name}", version, put_bytes(reg, data), f)
+        for d in sorted(glob.glob(os.path.join(proot, "skills", "*"))):
+            if not os.path.isfile(os.path.join(d, "SKILL.md")):
+                continue
+            files = [os.path.relpath(os.path.join(r, n), d) for r, _, ns in os.walk(d) for n in ns
+                     if "__pycache__" not in r and not n.endswith(".pyc")]
+            pub("skill", f"{plugin}:{os.path.basename(d)}", version, put_tree(reg, d, files), d)
+        for f in sorted(glob.glob(os.path.join(proot, "workflows", "*.json"))):
+            data = open(f, "rb").read()
+            wf = json.loads(data)
+            pub("workflow", f"{plugin}:{wf.get('name') or os.path.basename(f)[:-5]}", version, put_bytes(reg, data), f)
+    # policies: the repo's CLAUDE.md files; unversioned, so named by their content
+    for f in sorted(glob.glob(os.path.join(src, "**", "CLAUDE.md"), recursive=True)):
+        if "/." in os.path.relpath(f, src):
+            continue
+        data = open(f, "rb").read()
+        digest = put_bytes(reg, data)
+        rel = os.path.relpath(f, src)
+        pub("policy", f"{source['repo']}/{rel}", "sha-" + digest[:12], digest, f)
+    print("published: " + ", ".join(f"{v} {k}" for k, v in results.items()))
+    if conflicts:
+        print("REFUSED (same version, different content; bump the plugin's version):\n  " + "\n  ".join(conflicts))
+        sys.exit(1)
+
+
+def cmd_ls(a):
+    reg = registry_path()
+    rows = refs(reg, a.kind)
+    if not a.all:
+        newest = {}
+        for r in rows:
+            newest[(r["kind"], r["name"])] = r
+        rows = list(newest.values())
+    for r in rows:
+        print(f"{r['kind']:8} {r['name']}@{r['version']}  {r['object'][:12]}  {r['published']}")
+
+
+def object_text(reg, digest):
+    data = get_bytes(reg, digest)
+    try:
+        obj = json.loads(data)
+        if isinstance(obj, dict) and obj.get("type") == "tree":
+            return "\n".join(f"=== {p}\n{get_bytes(reg, d).decode(errors='replace')}" for p, d in obj["files"].items())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass
+    return data.decode(errors="replace")
+
+
+def cmd_show(a):
+    reg = registry_path()
+    r = resolve(reg, a.spec)
+    print(json.dumps(r, indent=2))
+    if not a.meta:
+        print(object_text(reg, r["object"]))
+
+
+def cmd_diff(a):
+    import difflib
+    reg = registry_path()
+    x, y = resolve(reg, a.a), resolve(reg, a.b)
+    sys.stdout.writelines(difflib.unified_diff(object_text(reg, x["object"]).splitlines(True),
+                                               object_text(reg, y["object"]).splitlines(True),
+                                               f"{x['name']}@{x['version']}", f"{y['name']}@{y['version']}"))
+
+
+def cmd_put(a):
+    print(put_bytes(registry_path(), open(a.file, "rb").read()))
+
+
+def cmd_get(a):
+    sys.stdout.write(object_text(registry_path(), a.digest))
+
+
+# ---------------------------------------------------------------- traces
+
+REDACT = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED private key]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED github token]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED github token]"),
+    (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}"), "[REDACTED anthropic key]"),
+    (re.compile(r"\bsk-[A-Za-z0-9]{32,}"), "[REDACTED api key]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED aws key]"),
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), "[REDACTED slack token]"),
+    (re.compile(r"(?i)(authorization:\s*(?:bearer|token|basic)\s+)[A-Za-z0-9._~+/=\-]{12,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*)['\"]?[^\s'\"]{8,}"),
+     r"\1[REDACTED]"),
+    (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[email]"),
+]
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+
+def redact(text):
+    n = 0
+    for rx, rep in REDACT:
+        text, k = rx.subn(rep, text)
+        n += k
+    return text, n
+
+
+def find_transcript(session_id):
+    hits = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
+    return max(hits, key=os.path.getmtime) if hits else None
+
+
+def clip(s, n):
+    s = s.strip()
+    return s if len(s) <= n else s[:n] + f" …[+{len(s) - n}]"
+
+
+def read_events(path):
+    out = []
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
+def summarize(path, result_chars=400):
+    """(numbers, digest text) for one transcript file."""
+    ev = read_events(path)
+    lines, tools, errors, models = [], Counter(), 0, Counter()
+    tok = Counter()
+    skills, agents, names, stamps, turns = [], [], {}, [], 0
+    for e in ev:
+        if e.get("timestamp"):
+            stamps.append(e["timestamp"])
+        if e.get("type") not in ("user", "assistant"):
+            continue
+        msg = e.get("message", {})
+        if e["type"] == "assistant":
+            if msg.get("model"):
+                models[msg["model"]] += 1
+            u = msg.get("usage") or {}
+            # each streamed piece of one message repeats its usage: count a message id once
+            mid = msg.get("id") or e.get("uuid")
+            if mid not in names:
+                names[mid] = True
+                tok["input"] += u.get("input_tokens", 0)
+                tok["output"] += u.get("output_tokens", 0)
+                tok["cache_read"] += u.get("cache_read_input_tokens", 0)
+                tok["cache_write"] += u.get("cache_creation_input_tokens", 0)
+        content = msg.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+        for b in blocks:
+            t = b.get("type")
+            if t == "text":
+                txt = REMINDER.sub("", b.get("text", "")).strip()
+                if txt:
+                    who = "USER" if e["type"] == "user" else "AGENT"
+                    turns += who == "USER" and not e.get("isMeta")
+                    lines.append(f"{who}: {clip(txt, 3000 if who == 'USER' else 1500)}")
+            elif t == "tool_use":
+                name, inp = b.get("name", "?"), b.get("input") or {}
+                tools[name] += 1
+                if name == "Skill":
+                    skills.append(inp.get("skill", "?"))
+                if name == "Agent":
+                    agents.append(inp.get("subagent_type") or "general-purpose")
+                brief = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("skill") \
+                    or inp.get("description") or json.dumps(inp)[:300]
+                lines.append(f"CALL {name}: {clip(str(brief), 600)}")
+            elif t == "tool_result":
+                c = b.get("content")
+                c = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
+                errors += bool(b.get("is_error"))
+                lines.append(f"RESULT{'[ERROR]' if b.get('is_error') else ''}: {clip(c, result_chars)}")
+    first, last = (min(stamps), max(stamps)) if stamps else (None, None)
+    wall = None
+    if first:
+        f = dt.datetime.fromisoformat(first.replace("Z", "+00:00"))
+        l = dt.datetime.fromisoformat(last.replace("Z", "+00:00"))
+        wall = round((l - f).total_seconds(), 1)
+    nums = {"started": first, "ended": last, "wall_s": wall, "user_turns": turns, "models": dict(models),
+            "tokens": dict(tok), "tools": dict(tools), "tool_errors": errors, "skills": skills,
+            "agents": agents, "steps": len(lines)}
+    return nums, "\n".join(f"[{i}] {s}" for i, s in enumerate(lines, 1)) + "\n"
+
+
+def git_info(cwd):
+    def g(*args):
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    remote = g("remote", "get-url", "origin") or ""
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", remote)
+    return {"repo": m.group(1) if m else (os.path.basename(cwd) if cwd else None),
+            "branch": g("rev-parse", "--abbrev-ref", "HEAD"), "commit": g("rev-parse", "HEAD")}
+
+
+def installed_plugins():
+    d = read_json(os.path.expanduser("~/.claude/plugins/installed_plugins.json"), {}) or {}
+    out = {}
+    for key, installs in (d.get("plugins") or {}).items():
+        if installs:
+            out[key] = installs[0].get("version")
+    return out
+
+
+def build_trace(reg, transcript, session_id=None, cwd=None):
+    nums, digest = summarize(transcript)
+    digest, redactions = redact(digest)
+    sid = session_id or os.path.basename(transcript)[:-len(".jsonl")]
+    subs = []
+    # a session whose working folder changed has a folder per project: gather its subagents from all of them
+    found = {}
+    for d in [transcript[:-len(".jsonl")]] + glob.glob(os.path.expanduser(f"~/.claude/projects/*/{sid}")):
+        for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
+            found.setdefault(os.path.basename(sf), sf)
+    for sf in sorted(found.values()):
+        meta = read_json(sf[:-len(".jsonl")] + ".meta.json", {}) or {}
+        sn, _ = summarize(sf)
+        subs.append({"agent_type": meta.get("agentType", "?"), "description": meta.get("description"),
+                     "model": meta.get("model"), "wall_s": sn["wall_s"], "tokens": sn["tokens"],
+                     "tool_calls": sum(sn["tools"].values()), "tool_errors": sn["tool_errors"]})
+    trace = {"id": sid, "kind": "step" if os.environ.get("AGENTOPS_RUN_ID") else "session",
+             "run": os.environ.get("AGENTOPS_RUN_ID"), "step": os.environ.get("AGENTOPS_STEP"),
+             "item": os.environ.get("AGENTOPS_ITEM"), "project": git_info(cwd) if cwd else None,
+             "host": "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") else "local",
+             "plugins": installed_plugins(), "subagents": subs, "redactions": redactions,
+             "digest": put_bytes(reg, digest.encode()), "digest_chars": len(digest), "updated": iso(), **nums}
+    month = (nums["started"] or iso())[:7].replace("-", "/")
+    write_json(os.path.join(reg, "traces", month, sid + ".json"), trace)
+    return trace
+
+
+def cmd_trace(a):
+    reg = registry_path()
+    path = a.transcript or find_transcript(a.session or os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    if not path:
+        sys.exit("no transcript found; pass --transcript")
+    t = build_trace(reg, path, a.session, a.cwd or os.getcwd())
+    print(json.dumps({k: t[k] for k in ("id", "wall_s", "tokens", "tool_errors", "redactions", "digest")}, indent=1))
+
+
+# ---------------------------------------------------------------- sync
+
+class Lock:
+    def __init__(self, reg):
+        self.path = os.path.join(HOME, "lock")
+        os.makedirs(HOME, exist_ok=True)
+
+    def __enter__(self):
+        self.f = open(self.path, "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def sync(reg, message=None, push=True):
+    """Commit everything new and push, rebasing on what other sessions pushed. Returns what happened."""
+    with Lock(reg):
+        git(reg, "add", "-A")
+        if git(reg, "diff", "--cached", "--quiet", check=False).returncode == 0:
+            status = "nothing to commit"
+        else:
+            git(reg, "commit", "-q", "-m", message or f"agentops: {iso()}")
+            status = "committed"
+        if not push or not git(reg, "remote", check=False).stdout.strip():
+            return status
+        branch = git(reg, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        for attempt in range(4):
+            git(reg, "fetch", "-q", "origin", branch, check=False)
+            if git(reg, "rev-parse", "-q", "--verify", f"origin/{branch}", check=False).returncode == 0:
+                # objects, refs, traces and events are files of their own: a rebase never conflicts on them
+                r = git(reg, "rebase", "-q", f"origin/{branch}", check=False)
+                if r.returncode:
+                    git(reg, "rebase", "--abort", check=False)
+                    return status + "; rebase failed: " + r.stderr.strip()[:200]
+            p = git(reg, "-c", "push.negotiate=true", "push", "-q", "-u", "origin", branch, check=False)
+            if p.returncode == 0:
+                return status + "; pushed"
+            time.sleep(2 ** attempt)
+        return status + "; push failed: " + p.stderr.strip()[-300:]
+
+
+def cmd_sync(a):
+    print(sync(registry_path(), a.message, push=not a.no_push))
+
+
+def cmd_hook(a):
+    """Claude Code hooks: never fail the session; problems go to ~/.agentops/hook.log."""
+    log = os.path.join(HOME, "hook.log")
+    os.makedirs(HOME, exist_ok=True)
+    try:
+        data = json.load(sys.stdin) if not sys.stdin.isatty() else {}
+    except Exception:
+        data = {}
+    try:
+        reg = registry_path(required=False)
+        if not reg or not os.path.isdir(reg):
+            return
+        sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        path = data.get("transcript_path") or (sid and find_transcript(sid))
+        if not path or not os.path.exists(path):
+            return
+        with Lock(reg):
+            build_trace(reg, path, sid, data.get("cwd") or os.getcwd())
+        # Stop fires every turn: commit and push at the end, or when the last push is old (a cloud container
+        # can be reclaimed without a SessionEnd)
+        stamp = os.path.join(HOME, "last-sync")
+        stale = not os.path.exists(stamp) or time.time() - os.path.getmtime(stamp) > 15 * 60
+        if a.event == "end" or stale:
+            r = sync(reg, f"trace {sid}")
+            open(stamp, "w").write(r)
+            with open(log, "a") as f:
+                f.write(f"{iso()} {a.event} {sid}: {r}\n")
+    except Exception as e:
+        with open(log, "a") as f:
+            f.write(f"{iso()} {a.event} error: {type(e).__name__}: {e}\n")
+
+
+# ---------------------------------------------------------------- init
+
+README = """# agent-registry
+
+Private data for [agentops](https://github.com/olinesn/claude-plugins/tree/main/plugins/agentops): written by the
+`agentops` tool, not by hand.
+
+| Folder | What |
+|---|---|
+| `objects/` | content-addressed blobs (sha256): definitions, trace digests, step outputs. Never edited |
+| `refs/<kind>/<name>/<version>.json` | the registry: agents, skills, workflows, policies, each name@version pointing to an object. Immutable |
+| `traces/<yyyy>/<mm>/` | one summary per session or workflow step; its redacted digest in `objects/` |
+| `events/<yyyy>/<mm>/` | outcomes tools record: mutation scores, red-team verdicts, PRs |
+| `runs/<yyyy>/<mm>/` | workflow runs: steps, items, their traces |
+"""
+CLAUDE_MD = """# agent-registry
+
+- Everything here is written by the `agentops` tool. Don't edit, move or delete files by hand: objects and refs are
+  immutable, and traces are regenerated from transcripts.
+- Never commit a raw transcript. Traces keep a redacted digest; anything that looks like a secret in one is a bug in
+  agentops' redaction, to be fixed there.
+- Commits go straight to `main` (this is a data store, not code): `agentops sync`.
+"""
+
+
+def cmd_init(a):
+    reg = os.path.abspath(os.path.expanduser(a.path or os.path.join(HOME, "registry")))
+    if not os.path.isdir(os.path.join(reg, ".git")):
+        if a.remote:
+            r = subprocess.run(["git", "clone", "-q", a.remote, reg], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit("clone failed: " + r.stderr.strip())
+        else:
+            os.makedirs(reg, exist_ok=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", reg], check=True)
+    if not git(reg, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip():
+        git(reg, "checkout", "-q", "-B", "main", check=False)
+    for name, text in (("README.md", README), ("CLAUDE.md", CLAUDE_MD)):
+        if not os.path.exists(os.path.join(reg, name)):
+            open(os.path.join(reg, name), "w").write(text)
+    os.makedirs(HOME, exist_ok=True)
+    write_json(CONFIG, dict(config(), registry=reg, remote=a.remote))
+    print(f"registry: {reg}\nconfig: {CONFIG}")
+    print(sync(reg, "agentops: start the registry", push=bool(a.remote)))
+
+
+# ---------------------------------------------------------------- events and metrics
+
+def record_event(reg, etype, data):
+    t = now()
+    # microseconds: events recorded in the same second (a score before and after) keep their order
+    eid = t.strftime("%Y%m%dT%H%M%S%f") + "-" + uuid.uuid4().hex[:8]
+    ev = {"id": eid, "type": etype, "at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+          "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+          "run": os.environ.get("AGENTOPS_RUN_ID"), "data": data}
+    write_json(os.path.join(reg, "events", t.strftime("%Y/%m"), eid + ".json"), ev)
+    return ev
+
+
+def cmd_event(a):
+    reg = registry_path()
+    data = json.loads(a.data) if a.data else {}
+    for kv in a.set or []:
+        k, _, v = kv.partition("=")
+        try:
+            data[k] = json.loads(v)
+        except json.JSONDecodeError:
+            data[k] = v
+    print(record_event(reg, a.type, data)["id"])
+
+
+def load_all(reg, sub, since):
+    out = []
+    for p in glob.glob(os.path.join(reg, sub, "*", "*", "*.json")):
+        x = read_json(p)
+        if not x:
+            continue
+        when = x.get("started") or x.get("at") or x.get("updated") or ""
+        if since and when and when < since:
+            continue
+        out.append(x)
+    return out
+
+
+def med(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def fmt_tok(n):
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(int(n))
+
+
+def metrics(reg, days=None):
+    since = iso(now() - dt.timedelta(days=days)) if days else None
+    traces = load_all(reg, "traces", since)
+    events = load_all(reg, "events", since)
+    runs = load_all(reg, "runs", since)
+    m = {"since": since, "sessions": len([t for t in traces if t.get("kind") == "session"]),
+         "steps": len([t for t in traces if t.get("kind") == "step"])}
+    tok = Counter()
+    for t in traces:
+        tok.update(t.get("tokens") or {})
+        for s in t.get("subagents") or []:
+            tok.update(s.get("tokens") or {})
+    m["tokens"] = dict(tok)
+    m["hours"] = round(sum(t.get("wall_s") or 0 for t in traces) / 3600, 1)
+    m["by_project"] = Counter((t.get("project") or {}).get("repo") or "?" for t in traces).most_common()
+    m["models"] = sum((Counter(t.get("models") or {}) for t in traces), Counter()).most_common()
+    tools, errs = Counter(), 0
+    for t in traces:
+        tools.update(t.get("tools") or {})
+        errs += t.get("tool_errors") or 0
+    m["tools"] = tools.most_common(12)
+    m["tool_error_rate"] = round(errs / max(1, sum(tools.values())), 3)
+    agents = defaultdict(list)
+    for t in traces:
+        for s in t.get("subagents") or []:
+            agents[s["agent_type"]].append(s)
+    m["agents"] = {k: {"runs": len(v), "median_wall_s": med([s.get("wall_s") for s in v]),
+                       "median_output_tokens": med([(s.get("tokens") or {}).get("output") for s in v]),
+                       "tool_error_rate": round(sum(s.get("tool_errors") or 0 for s in v) /
+                                                max(1, sum(s.get("tool_calls") or 0 for s in v)), 3)}
+                   for k, v in sorted(agents.items(), key=lambda kv: -len(kv[1]))}
+    m["skills"] = sum((Counter(t.get("skills") or []) for t in traces), Counter()).most_common()
+    # outcomes
+    mut = defaultdict(list)
+    for e in sorted((e for e in events if e["type"] == "mutation.run"), key=lambda e: (e["at"], e["id"])):
+        mut[e["data"].get("target", "?")].append(e)
+    m["mutation"] = {k: [{"at": e["at"][:10], "score": e["data"].get("score"),
+                          "caught": e["data"].get("caught"), "scored": e["data"].get("scored")} for e in v]
+                     for k, v in mut.items()}
+    verdicts = Counter(e["data"].get("verdict") for e in events if e["type"] == "redteam.finding")
+    m["redteam"] = {"findings": sum(verdicts.values()), "verdicts": dict(verdicts),
+                    "confirm_rate": round(verdicts.get("confirmed", 0) / max(1, sum(verdicts.values())), 2)}
+    prs = [e["data"] for e in events if e["type"] == "pr.opened"]
+    m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
+    m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
+                 "median_wall_s": med([r.get("wall_s") for r in runs])}
+    return m
+
+
+def cmd_metrics(a):
+    m = metrics(registry_path(), a.days)
+    if a.json:
+        print(json.dumps(m, indent=2))
+        return
+    t = m["tokens"]
+    L = [f"# agentops metrics" + (f" (last {a.days} days)" if a.days else ""), "",
+         f"**{m['sessions']} sessions**, {m['steps']} workflow steps, {m['hours']} h of agent time; "
+         f"tokens: {fmt_tok(t.get('output', 0))} out, {fmt_tok(t.get('input', 0) + t.get('cache_read', 0) + t.get('cache_write', 0))} in "
+         f"({fmt_tok(t.get('cache_read', 0))} from cache)", "",
+         "By project: " + ", ".join(f"{p} {n}" for p, n in m["by_project"]),
+         "Models: " + ", ".join(f"{p} {n}" for p, n in m["models"]),
+         f"Tools: " + ", ".join(f"{p} {n}" for p, n in m["tools"]) + f" · error rate {m['tool_error_rate']:.1%}", ""]
+    if m["agents"]:
+        L += ["## Agents", "", "| agent | runs | median time | median output tokens | tool error rate |", "|---|---|---|---|---|"]
+        for k, v in m["agents"].items():
+            L.append(f"| {k} | {v['runs']} | {v['median_wall_s'] or 0:.0f}s | {fmt_tok(v['median_output_tokens'] or 0)} | "
+                     f"{v['tool_error_rate']:.1%} |")
+        L.append("")
+    if m["skills"]:
+        L += ["Skills: " + ", ".join(f"{p} {n}" for p, n in m["skills"]), ""]
+    if m["mutation"]:
+        L += ["## Mutation scores", ""]
+        for k, v in m["mutation"].items():
+            L.append(f"- `{k}`: " + " → ".join(f"{x['score']:.0%} ({x['at']})" for x in v if x["score"] is not None))
+        L.append("")
+    if m["redteam"]["findings"]:
+        r = m["redteam"]
+        L += ["## Red team", "", f"{r['findings']} findings: " + ", ".join(f"{k} {v}" for k, v in r["verdicts"].items())
+              + f" · confirm rate {r['confirm_rate']:.0%}", ""]
+    if m["prs"]["opened"]:
+        L += [f"PRs opened: {m['prs']['opened']} (" + ", ".join(f"{k} {v}" for k, v in m["prs"]["by_source"]) + ")", ""]
+    if m["runs"]["count"]:
+        L += [f"Workflow runs: {m['runs']['count']} (" + ", ".join(f"{k} {v}" for k, v in m["runs"]["status"]) + ")"]
+    print("\n".join(L))
+
+
+# ---------------------------------------------------------------- orchestration
+
+TEMPLATE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
+
+
+def render(text, ctx):
+    def sub(m):
+        cur = ctx
+        for part in m.group(1).split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                raise KeyError(f"no value for {{{{{m.group(1)}}}}}")
+        return cur if isinstance(cur, str) else json.dumps(cur)
+    return TEMPLATE.sub(sub, text)
+
+
+def matches(item, where):
+    for k, want in (where or {}).items():
+        have = item.get(k) if isinstance(item, dict) else None
+        if isinstance(want, list) and have not in want:
+            return False
+        if not isinstance(want, list) and have != want:
+            return False
+    return True
+
+
+def agent_parts(reg, spec):
+    r = resolve(reg, spec, "agent")
+    meta, body = frontmatter(get_bytes(reg, r["object"]).decode())
+    tools = [t.strip() for t in meta.get("tools", "").split(",") if t.strip()]
+    return r, body.strip(), tools, meta.get("model")
+
+
+def run_step_item(reg, run, step, item_key, prompt, agent_spec, cwd, timeout):
+    """One headless claude call. Returns a record of what it did."""
+    ref, body, tools, model = agent_parts(reg, agent_spec)
+    cmd = shlex.split(os.environ.get("AGENTOPS_CLAUDE", "claude")) + [
+        "-p", prompt, "--output-format", "json", "--append-system-prompt", body,
+        "--permission-mode", "acceptEdits"]
+    if tools:
+        cmd += ["--allowedTools", " ".join(tools)]
+    if model and model != "inherit":
+        cmd += ["--model", model]
+    env = dict(os.environ, AGENTOPS_RUN_ID=run["id"], AGENTOPS_STEP=step["id"], AGENTOPS_ITEM=item_key)
+    t0 = time.time()
+    try:
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+        out, code = p.stdout, p.returncode
+        err = p.stderr[-2000:]
+    except subprocess.TimeoutExpired as e:
+        out, code, err = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""), \
+            -1, "timeout"
+    rec = {"item": item_key, "agent": f"{ref['name']}@{ref['version']}", "agent_object": ref["object"],
+           "exit": code, "wall_s": round(time.time() - t0, 1)}
+    try:
+        res = json.loads(out)
+        rec.update(session=res.get("session_id"), is_error=res.get("is_error"), cost_usd=res.get("total_cost_usd"),
+                   usage=res.get("usage"), output=put_bytes(reg, (res.get("result") or "").encode()))
+        rec["result"] = res.get("result") or ""
+    except (json.JSONDecodeError, TypeError):
+        rec.update(is_error=True, output=put_bytes(reg, (out + "\n--- stderr\n" + err).encode()), result="")
+    rec["status"] = "ok" if code == 0 and not rec.get("is_error") else "failed"
+    if rec.get("session"):
+        # the step's own trace, linked to this run (its transcript may be in any project folder)
+        tp = find_transcript(rec["session"])
+        if tp:
+            with Lock(reg):
+                os.environ.update(AGENTOPS_RUN_ID=run["id"], AGENTOPS_STEP=step["id"], AGENTOPS_ITEM=item_key)
+                try:
+                    build_trace(reg, tp, rec["session"], cwd)
+                finally:
+                    for k in ("AGENTOPS_RUN_ID", "AGENTOPS_STEP", "AGENTOPS_ITEM"):
+                        os.environ.pop(k, None)
+    return rec
+
+
+def cmd_run(a):
+    reg = registry_path()
+    wref = resolve(reg, a.workflow, "workflow")
+    wf = json.loads(get_bytes(reg, wref["object"]))
+    inputs = dict(wf.get("defaults") or {})
+    for kv in a.input or []:
+        k, _, v = kv.partition("=")
+        inputs[k] = v
+    missing = [k for k in wf.get("inputs", {}) if k not in inputs]
+    if missing:
+        sys.exit("missing inputs: " + ", ".join(missing) + "\n" +
+                 "\n".join(f"  {k}: {d}" for k, d in wf["inputs"].items()))
+    t = now()
+    run = {"id": t.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6], "workflow": f"{wref['name']}@{wref['version']}",
+           "workflow_object": wref["object"], "inputs": inputs, "started": iso(t), "status": "running", "steps": {}}
+    rpath = os.path.join(reg, "runs", t.strftime("%Y/%m"), run["id"] + ".json")
+    ctx = {"inputs": inputs, "steps": {}, "run": {"id": run["id"]}}
+    done = set()
+    order = list(wf["steps"])
+    print(f"run {run['id']}: {run['workflow']}")
+    while order:
+        ready = [s for s in order if set(s.get("needs", [])) <= done]
+        if not ready:
+            sys.exit("workflow steps wait on each other: " + ", ".join(s["id"] for s in order))
+        step = ready[0]
+        order.remove(step)
+        # items: one per foreach value, or per entry of a JSON list (foreach_json), filtered by where
+        if "foreach" in step:
+            items = step["foreach"] if isinstance(step["foreach"], list) else json.loads(render(step["foreach"], ctx))
+        elif "foreach_json" in step:
+            path = render(step["foreach_json"], ctx)
+            items = read_json(path, [])
+        else:
+            items = [None]
+        items = [i for i in items if i is None or matches(i, step.get("where"))]
+        limit = step.get("max_items")
+        skipped = len(items) - limit if limit and len(items) > limit else 0
+        items = items[:limit] if limit else items
+        as_name = step.get("as", "item")
+        recs = []
+        later = "foreach_json" in step and not os.path.exists(render(step["foreach_json"], ctx))
+        print(f"step {step['id']}: " + ("items decided when it runs (from {})".format(render(step["foreach_json"], ctx))
+                                         if later and a.dry_run else f"{len(items)} item(s)")
+              + (f", {skipped} over max_items left out" if skipped else ""))
+        if a.dry_run:
+            for i in items:
+                c = dict(ctx, **{as_name: i})
+                print(f"  [{step['agent']}] " + render(step["prompt"], c).replace("\n", " | ")[:300])
+            ctx["steps"][step["id"]] = {"results": [], "result": ""}
+            done.add(step["id"])
+            continue
+
+        def one(i):
+            c = dict(ctx, **{as_name: i})
+            key = i if isinstance(i, str) else (i.get("id") if isinstance(i, dict) and "id" in i else json.dumps(i)[:60]
+                                                  if i is not None else "-")
+            if step.get("setup"):
+                s = subprocess.run(render(step["setup"], c), shell=True, capture_output=True, text=True)
+                if s.returncode:
+                    return {"item": key, "status": "failed", "error": "setup: " + s.stderr.strip()[-500:]}
+            cwd = render(step["cwd"], c) if step.get("cwd") else os.getcwd()
+            return run_step_item(reg, run, step, key, render(step["prompt"], c), step["agent"], cwd,
+                                 step.get("timeout_s", 3600))
+
+        with cf.ThreadPoolExecutor(max(1, min(step.get("max_parallel", 4), len(items) or 1))) as ex:
+            for r in ex.map(one, items):
+                recs.append(r)
+                print(f"  {r['status']:6} {r['item']}  {r.get('wall_s', 0):.0f}s")
+        run["steps"][step["id"]] = {"items": [{k: v for k, v in r.items() if k != "result"} for r in recs],
+                                    "skipped_over_max": skipped}
+        ctx["steps"][step["id"]] = {"results": [r.get("result", "") for r in recs],
+                                    "result": "\n\n".join(r.get("result", "") for r in recs)}
+        done.add(step["id"])
+        write_json(rpath, run)
+        if any(r["status"] != "ok" for r in recs) and not step.get("continue_on_error"):
+            run["status"] = "failed"
+            break
+    else:
+        run["status"] = "dry-run" if a.dry_run else "ok"
+    run["ended"] = iso()
+    run["wall_s"] = round((now() - t).total_seconds(), 1)
+    if not a.dry_run:
+        write_json(rpath, run)
+        print(sync(reg, f"run {run['id']}", push=not a.no_push))
+    print(f"run {run['id']}: {run['status']}")
+    if run["status"] == "failed":
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser(prog="agentops", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("init")
+    p.add_argument("--remote")
+    p.add_argument("--path")
+    p.set_defaults(fn=cmd_init)
+    p = sub.add_parser("put")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_put)
+    p = sub.add_parser("get")
+    p.add_argument("digest")
+    p.set_defaults(fn=cmd_get)
+    p = sub.add_parser("publish")
+    p.add_argument("repo", help="a plugins repo: plugins/<name>/{agents,skills,workflows}")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.set_defaults(fn=cmd_publish)
+    p = sub.add_parser("ls")
+    p.add_argument("kind", nargs="?", choices=KINDS)
+    p.add_argument("--all", action="store_true", help="every version, not just the newest")
+    p.set_defaults(fn=cmd_ls)
+    p = sub.add_parser("show")
+    p.add_argument("spec", help="name or name@version")
+    p.add_argument("--meta", action="store_true")
+    p.set_defaults(fn=cmd_show)
+    p = sub.add_parser("diff")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.set_defaults(fn=cmd_diff)
+    p = sub.add_parser("trace")
+    p.add_argument("--session")
+    p.add_argument("--transcript")
+    p.add_argument("--cwd")
+    p.set_defaults(fn=cmd_trace)
+    p = sub.add_parser("hook")
+    p.add_argument("event", choices=("stop", "end"))
+    p.set_defaults(fn=cmd_hook)
+    p = sub.add_parser("event")
+    p.add_argument("type", help="e.g. mutation.run, redteam.finding, pr.opened")
+    p.add_argument("--data", help="JSON object")
+    p.add_argument("--set", nargs="*", help="key=value (value parsed as JSON when it can be)")
+    p.set_defaults(fn=cmd_event)
+    p = sub.add_parser("sync")
+    p.add_argument("-m", "--message")
+    p.add_argument("--no-push", action="store_true")
+    p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("metrics")
+    p.add_argument("--days", type=int)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_metrics)
+    p = sub.add_parser("run")
+    p.add_argument("workflow", help="name or name@version")
+    p.add_argument("--input", "-i", nargs="*", help="key=value")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--no-push", action="store_true")
+    p.set_defaults(fn=cmd_run)
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

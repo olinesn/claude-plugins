@@ -1,0 +1,27 @@
+{
+  "description": "agentops: save a trace of each session in the agent registry (every turn), and push it when the session ends",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook end",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
