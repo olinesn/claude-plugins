@@ -7,6 +7,8 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 ```
 /plugin marketplace add olinesn/claude-plugins
 /plugin install architect@olinesn-tools
+/plugin install mutation@olinesn-tools
+/plugin install redteam@olinesn-tools
 ```
 
 ## Plugins
@@ -14,6 +16,8 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 | Plugin | What it does |
 |---|---|
 | [architect](plugins/architect) | An outside reviewer for agent sessions. Run `/architect:review [focus]` and a fresh agent reads the session transcript cold, then reports speed-ups, blind spots and implicit tradeoffs. |
+| [mutation](plugins/mutation) | Targeted mutation testing. Run `/mutation:run <file>` to plant realistic bugs in one file, run its tests against each, and see which bugs they miss, with the test that would catch each one. |
+| [redteam](plugins/redteam) | Adversarial stress testing. Run `/redteam:attack <area>`: 4 red-team agents try to break the area's promises and prove each break with a failing test, a verifier keeps the real ones, and fixers open one PR per break. |
 
 ## Adding a plugin
 

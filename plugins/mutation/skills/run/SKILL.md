@@ -1,0 +1,73 @@
+---
+name: run
+description: Mutation-test one source file. Plant realistic bugs (mutants) in it, run its tests against each, and report which bugs the tests miss, with the exact test that would catch each. Use when the user says /mutation:run, asks for mutation testing, or asks how good or strong a module's tests really are, beyond coverage. Argument is the file or module to target, optionally a function or area to focus on.
+---
+
+# Mutation testing
+
+Coverage says which lines ran. Mutation testing asks whether the tests would **notice if those lines were wrong**. You plant small realistic bugs one at a time; a test failing means the bug was **killed**, and all tests passing means it **survived**, which shows a gap in the tests. The harness `${CLAUDE_SKILL_DIR}/scripts/mutate.py` does the mechanics. You choose the target, write the mutants and triage the results.
+
+Keep the user posted with one short line as each step starts and ends. They should see what you are doing and why, not just a final score.
+
+## 1. Pick the target and its tests
+
+- **Target:** one source file, relative to the repo root. If the user named a module, find its file.
+- **Tests:** the smallest set that covers the target. That is the test files that import it, plus any whose names match it. Use the project's own runner and options, which you can find in its CI config, `pytest.ini`/`pyproject.toml` or README.
+  - Add fail-fast and quiet flags. For pytest: `<python> -m pytest -x -q -p no:cacheprovider <test files>`.
+  - Remove in-run parallelism such as `-n`. The harness runs mutants in parallel instead.
+  - Keep the project's marker filters, e.g. `-m "not alone"`.
+  - Use the interpreter the project installs into, e.g. its venv's `python`.
+- **Out directory:** a scratch directory **outside the repo**, e.g. `<scratchpad>/mutation/<repo>-<file stem>/`. The harness never writes into the repo.
+
+## 2. Baseline
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target <file> \
+  --tests "<test command>" --out <out> --jobs <N> --rounds 2 --coverage
+```
+
+It copies the repo into N workspaces and runs the tests in all of them at once, twice, under the same load the mutants will see. It then empties the target, which the tests must fail; this is the **canary**. It also records which lines of the target the tests run.
+
+- **NOT READY (flaky or failing):** a test that fails without a mutant would also "kill" mutants falsely.
+  - If it is the project's own failure, stop and tell the user.
+  - If a few tests are timing-sensitive under load, try fewer `--jobs` first. Otherwise exclude those tests (`--deselect`) and say which ones you excluded.
+- **Canary PROBLEM:** the tests pass with the target emptied, so they don't exercise this file, or they import an installed copy. Fix the test selection before going on.
+- **Budget:** about the number of mutants × median seconds ÷ jobs. Tell the user the estimate.
+
+## 3. Write the mutants
+
+Read `${CLAUDE_SKILL_DIR}/mutants.md` and follow it. Most importantly, **write the mutants from the target code before reading its tests**. Save them as `<out>/mutants.json`, a list of `{id, file, line, operator, description, find, replace}`. Show the user a compact list: id, line, operator and description.
+
+## 4. Run
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py run --out <out> --mutants <out>/mutants.json
+```
+
+Each mutant is applied in a workspace, compiled, tested with a timeout, and restored. Outcomes are **killed**, **timeout** (counted as caught), **survived**, or **invalid** (didn't apply or didn't compile; not counted). Re-run single mutants with `--only M3,M7`.
+
+**Two tiers when the full test set is slow.** Baseline the full set, which proves it green and stable. Then:
+1. Run every mutant against the target's own fast unit tests, using `--tests "<fast command>" --timeout <s>`. Most mutants die here in seconds.
+2. Re-run only the survivors against the full set, using `--only <survivors>` with no `--tests`, so the baseline's command is used.
+
+A mutant that survives both is a real gap. One that only the full set kills is caught, but by slow integration tests, so a fast unit test for it may still be worth writing. `results.json` records which command decided each mutant.
+
+## 5. Triage survivors
+
+Now read the tests. For each survivor, mark it in `mutants.json` as **equivalent** (with a reason why no input can tell the versions apart) or as a **gap** (what a test would need to do to catch it). The rules are in `mutants.md`. Don't mark a survivor equivalent to raise the score.
+
+## 6. Report
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py report --out <out> --mutants <out>/mutants.json
+```
+
+Show the user the score and the survivors, each with its diff and gap. Explain the score plainly: **caught ÷ (caught + survived)**, leaving out equivalent and invalid mutants. Don't compare scores between files as if they meant the same thing, because each score depends on which mutants were written. Gaps are the useful output. 100% only means these particular bugs would be caught.
+
+## 7. Close the gaps (when the user wants it)
+
+For each real gap, write a test in the project's style that checks **behavior**, not the mutated line itself. Then verify it:
+1. It passes on the real code: run it in the repo.
+2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`.
+
+A new test that doesn't kill its mutant isn't finished. Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.

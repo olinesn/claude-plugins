@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "redteam",
+  "version": "0.1.0",
+  "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
+  "author": {
+    "name": "olinesn"
+  },
+  "license": "BSD-3-Clause",
+  "keywords": ["testing", "red-team", "adversarial", "stress-testing", "robustness"]
+}
