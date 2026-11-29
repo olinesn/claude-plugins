@@ -524,6 +524,36 @@ class Lock:
         self.f.close()
 
 
+DATA = ("traces/", "objects/", "events/", "runs/")
+
+
+def rebase(reg, branch):
+    """Rebase this clone's commits onto origin/<branch>. Data files settle themselves: one deleted upstream (a prune,
+    or a digest a newer trace replaced) stays deleted; otherwise this machine's version wins. A conflict anywhere
+    else stops the rebase, which is undone. Returns None, or why it failed."""
+    env = dict(os.environ, GIT_EDITOR="true")
+    r = subprocess.run(["git", "-C", reg, "rebase", "-q", f"origin/{branch}"], capture_output=True, text=True, env=env)
+    for _ in range(1000):
+        if r.returncode == 0:
+            return None
+        paths = git(reg, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+        if not paths or any(not p.startswith(DATA) for p in paths):
+            git(reg, "rebase", "--abort", check=False)
+            return (r.stderr or r.stdout).strip()[:300]
+        for path in paths:
+            upstream = git(reg, "cat-file", "-e", f"origin/{branch}:{path}", check=False).returncode == 0
+            if upstream:
+                git(reg, "checkout", "--theirs", "--", path, check=False) # the commit being replayed: this machine's
+                git(reg, "add", "--", path, check=False)
+            else:
+                git(reg, "rm", "-q", "--", path, check=False)
+        nothing = git(reg, "diff", "--cached", "--quiet", check=False).returncode == 0
+        r = subprocess.run(["git", "-C", reg, "rebase", "--skip" if nothing else "--continue"],
+                           capture_output=True, text=True, env=env)
+    git(reg, "rebase", "--abort", check=False)
+    return "rebase did not settle"
+
+
 def sync(reg, message=None, push=True):
     """Commit everything new and push, rebasing on what other sessions pushed. Returns what happened."""
     with Lock(reg):
@@ -541,16 +571,36 @@ def sync(reg, message=None, push=True):
             # `fetch origin <branch>` would then update only FETCH_HEAD, never origin/<branch>
             git(reg, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", check=False)
             if git(reg, "rev-parse", "-q", "--verify", f"origin/{branch}", check=False).returncode == 0:
-                # objects, refs, traces and events are files of their own: a rebase never conflicts on them
-                r = git(reg, "rebase", "-q", f"origin/{branch}", check=False)
-                if r.returncode:
-                    git(reg, "rebase", "--abort", check=False)
-                    return status + "; rebase failed: " + r.stderr.strip()[:200]
+                # objects, traces and events are files of their own; a prune deletes some, which rebase() settles
+                why = rebase(reg, branch)
+                if why:
+                    return status + "; rebase failed: " + why
             p = git(reg, "-c", "push.negotiate=true", "push", "-q", "-u", "origin", branch, check=False)
             if p.returncode == 0:
                 return status + "; pushed"
             time.sleep(2 ** attempt)
         return status + "; push failed: " + p.stderr.strip()[-300:]
+
+
+def pull(reg, timeout=20):
+    """Bring the clone up to date with the remote (commit what's pending first, then rebase), without pushing: so
+    a policy set on another machine applies here from this session on. Quiet, and bounded in time."""
+    with Lock(reg):
+        git(reg, "add", "-A")
+        if git(reg, "diff", "--cached", "--quiet", check=False).returncode:
+            git(reg, "commit", "-q", "-m", f"agentops: {iso()}")
+        branch = git(reg, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        try:
+            subprocess.run(["git", "-C", reg, "fetch", "-q", "origin",
+                            f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+                           capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return "fetch timed out"
+        if git(reg, "rev-parse", "-q", "--verify", f"origin/{branch}", check=False).returncode == 0:
+            why = rebase(reg, branch)
+            if why:
+                return "rebase failed: " + why
+        return "up to date"
 
 
 def cmd_sync(a):
@@ -576,6 +626,11 @@ def cmd_hook(a):
                       "they rely on traces or metrics.")
             return
         if a.event == "start":
+            # the registry's policy may have changed on another machine: take it before this session is traced
+            r = pull(reg)
+            if r != "up to date":
+                with open(log, "a") as f:
+                    f.write(f"{iso()} start: {r}\n")
             return
         sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
         path = data.get("transcript_path") or (sid and find_transcript(sid))

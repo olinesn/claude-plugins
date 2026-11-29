@@ -311,6 +311,57 @@ class AgentOps(unittest.TestCase):
         # the policy is in the registry, so every machine follows it
         self.assertIn("agentops.json", self.remote_files())
 
+    def test_a_policy_set_on_another_machine_applies_from_the_next_session(self):
+        # The Mac's clone is behind: the policy was set from a cloud session. Session start pulls it, so that
+        # session's lab repo isn't traced
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", self.remote, other], check=True)
+        env2 = dict(self.env, AGENTOPS_REGISTRY=other)
+        self.ops("policy", "--trace-repos", "me/*", env=env2)
+        self.ops("sync", env=env2)
+        self.assertFalse(os.path.exists(os.path.join(self.reg, "agentops.json")))
+        self.ops("hook", "start", stdin="{}")
+        self.assertTrue(os.path.exists(os.path.join(self.reg, "agentops.json")))
+        self.assertFalse(self.hook_end("m-1", self.repo_dir("lab/code")))
+
+    def test_a_prune_elsewhere_doesnt_block_a_machine_that_kept_tracing(self):
+        # As it happened: the Mac traced a lab session; a cloud session set the policy and pruned it; the Mac's
+        # hooks (an older agentops) refreshed that trace again, then synced: the rebase met edited-here,
+        # deleted-there. Now the deletion stands, and the Mac's other work goes through
+        mac = self.reg
+        self.assertTrue(self.hook_end("x-1", self.repo_dir("lab/code")))
+        self.assertTrue(self.hook_end("x-2", self.repo_dir("me/tools")))
+        self.ops("sync")
+        cloud = os.path.join(self.tmp, "cloud")
+        subprocess.run(["git", "clone", "-q", self.remote, cloud], check=True)
+        env2 = dict(self.env, AGENTOPS_REGISTRY=cloud)
+        self.ops("policy", "--trace-repos", "me/*", env=env2)
+        self.assertIn("removed 1", self.ops("prune", env=env2).stdout)
+        self.ops("sync", env=env2)
+        # the Mac refreshes both traces (its hooks predate the policy), and records an event
+        lab = os.path.join(mac, "traces", "2026", "11", "x-1.json")
+        t = json.load(open(lab)); t["updated"] = "2026-11-29T23:00:00Z"; json.dump(t, open(lab, "w"))
+        mine = os.path.join(mac, "traces", "2026", "11", "x-2.json")
+        t = json.load(open(mine)); t["updated"] = "2026-11-29T23:00:00Z"; json.dump(t, open(mine, "w"))
+        self.ops("event", "mac.note")
+        self.assertIn("pushed", self.ops("sync").stdout)
+        files = self.remote_files()
+        self.assertNotIn("traces/2026/11/x-1.json", files)  # the prune stands
+        self.assertIn("traces/2026/11/x-2.json", files)
+        self.assertIn("agentops.json", files)
+        self.assertEqual(json.load(open(mine))["updated"], "2026-11-29T23:00:00Z")  # the Mac's newer trace kept
+
+    def test_a_conflict_outside_the_data_still_stops_the_sync(self):
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", self.remote, other], check=True)
+        open(os.path.join(other, "README.md"), "a").write("edited there\n")
+        subprocess.run(["git", "-C", other, "commit", "-qam", "x"], check=True, env=self.env)
+        subprocess.run(["git", "-C", other, "push", "-q"], check=True, env=self.env)
+        open(os.path.join(self.reg, "README.md"), "a").write("edited here\n")
+        r = self.ops("sync").stdout
+        self.assertIn("rebase failed", r)
+        self.assertIn("edited here", open(os.path.join(self.reg, "README.md")).read())  # nothing lost
+
     def test_prune_removes_traces_outside_the_policy_and_their_digests(self):
         self.assertTrue(self.hook_end("q-1", self.repo_dir("lab/code")))
         self.assertTrue(self.hook_end("q-2", self.repo_dir("me/tools")))
