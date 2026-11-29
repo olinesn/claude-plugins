@@ -1,0 +1,1 @@
+Architect reviews (from the architect plugin): offer `/architect:review` to the user in one line, without running it, at these points: right after writing a plan and before building most of it; after going around the same problem two or three times; and before declaring a multi-step build done.

@@ -19,9 +19,10 @@ Commands (`agentops <command> -h` for each):
   sync       commit and push the registry repo
   metrics    report from traces, events and runs
   run        run a workflow from the registry
+  doctor     check this machine's setup: registry, remote, plugins, hooks
 """
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
-import statistics, subprocess, sys, time, uuid
+import shutil, statistics, subprocess, sys, time, uuid
 from collections import Counter, defaultdict
 
 HOME = os.environ.get("AGENTOPS_HOME", os.path.expanduser("~/.agentops"))
@@ -304,6 +305,13 @@ REDACT = [
     (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[email]"),
 ]
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# Turns the harness writes as user messages: a background task finished, another agent reported back. Not the person.
+EVENT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message",
+                "[SYSTEM NOTIFICATION", "<local-command-caveat>")
+
+
+def is_event(text):
+    return text.lstrip().startswith(EVENT_STARTS) or "[SYSTEM NOTIFICATION - NOT USER INPUT]" in text[:300]
 
 
 def redact(text):
@@ -344,6 +352,16 @@ def summarize(path, result_chars=400):
     for e in ev:
         if e.get("timestamp"):
             stamps.append(e["timestamp"])
+        if e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
+            # typed while a turn ran: kept as an attachment, and often a change of scope
+            att = e["attachment"]
+            text = REMINDER.sub("", str(att.get("prompt") or "")).strip()
+            if (att.get("origin") or {}).get("kind") == "human":
+                turns += 1
+                lines.append(f"USER (sent while a turn ran): {clip(text, 3000)}")
+            elif text:
+                lines.append(f"EVENT: {clip(text, 300)}")
+            continue
         if e.get("type") not in ("user", "assistant"):
             continue
         msg = e.get("message", {})
@@ -366,9 +384,9 @@ def summarize(path, result_chars=400):
             if t == "text":
                 txt = REMINDER.sub("", b.get("text", "")).strip()
                 if txt:
-                    who = "USER" if e["type"] == "user" else "AGENT"
+                    who = "AGENT" if e["type"] == "assistant" else "EVENT" if is_event(txt) else "USER"
                     turns += who == "USER" and not e.get("isMeta")
-                    lines.append(f"{who}: {clip(txt, 3000 if who == 'USER' else 1500)}")
+                    lines.append(f"{who}: {clip(txt, {'USER': 3000, 'AGENT': 1500, 'EVENT': 300}[who])}")
             elif t == "tool_use":
                 name, inp = b.get("name", "?"), b.get("input") or {}
                 tools[name] += 1
@@ -438,7 +456,15 @@ def build_trace(reg, transcript, session_id=None, cwd=None):
              "plugins": installed_plugins(), "subagents": subs, "redactions": redactions,
              "digest": put_bytes(reg, digest.encode()), "digest_chars": len(digest), "updated": iso(), **nums}
     month = (nums["started"] or iso())[:7].replace("-", "/")
-    write_json(os.path.join(reg, "traces", month, sid + ".json"), trace)
+    tpath = os.path.join(reg, "traces", month, sid + ".json")
+    old = (read_json(tpath) or {}).get("digest")
+    write_json(tpath, trace)
+    if old and old != trace["digest"]:
+        # a digest is this session's alone: once replaced, nothing points at it (git history keeps it)
+        try:
+            os.remove(os.path.join(reg, "objects", old[:2], old[2:]))
+        except FileNotFoundError:
+            pass
     return trace
 
 
@@ -512,6 +538,14 @@ def cmd_hook(a):
     try:
         reg = registry_path(required=False)
         if not reg or not os.path.isdir(reg):
+            if a.event == "start":
+                # SessionStart's output reaches the session: say once that nothing is traced, and how to fix it
+                print("agentops: no agent registry is set up on this machine, so this session is not traced. "
+                      "To set it up (once per machine): python3 " + os.path.abspath(__file__) +
+                      " init --remote https://github.com/<owner>/agent-registry . Mention this to the user if "
+                      "they rely on traces or metrics.")
+            return
+        if a.event == "start":
             return
         sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
         path = data.get("transcript_path") or (sid and find_transcript(sid))
@@ -531,6 +565,46 @@ def cmd_hook(a):
     except Exception as e:
         with open(log, "a") as f:
             f.write(f"{iso()} {a.event} error: {type(e).__name__}: {e}\n")
+
+
+# ---------------------------------------------------------------- doctor
+
+def cmd_doctor(a):
+    """Is this machine set up: registry, remote, plugins, hooks? One line per check."""
+    bad = 0
+
+    def line(ok, what, hint=""):
+        nonlocal bad
+        bad += ok is False
+        mark = {True: "ok ", False: "NO ", None: "-- "}[ok]
+        print(f"{mark} {what}" + (f"\n      {hint}" if hint and ok is not True else ""))
+
+    line(sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "agentops needs Python 3.9 or later")
+    line(shutil.which("git") is not None, "git on the PATH")
+    cfg = config()
+    reg = os.environ.get("AGENTOPS_REGISTRY") or cfg.get("registry")
+    line(bool(reg) and os.path.isdir(os.path.join(reg or "", ".git")), f"registry clone: {reg or 'none'}",
+         "" if reg else f"run: python3 {os.path.abspath(__file__)} init --remote https://github.com/<owner>/agent-registry")
+    if reg and os.path.isdir(os.path.join(reg, ".git")):
+        r = subprocess.run(["git", "-C", reg, "ls-remote", "--heads", "origin"], capture_output=True, text=True,
+                           timeout=30)
+        line(r.returncode == 0, "registry remote reachable",
+             r.stderr.strip()[-200:] + " (in a cloud session, attach the registry repo to the session)" if r.returncode else "")
+        last = max(glob.glob(os.path.join(reg, "traces", "*", "*", "*.json")), key=os.path.getmtime, default=None)
+        line(None, "newest trace: " + (iso(dt.datetime.fromtimestamp(os.path.getmtime(last), dt.timezone.utc))
+                                       if last else "none yet"))
+    plugins = installed_plugins()
+    line(any(k.startswith("agentops@") for k in plugins),
+         "plugins installed: " + (", ".join(f"{k}@{v}" for k, v in sorted(plugins.items())) or "none"),
+         "without the agentops plugin no hook traces a session: /plugin install agentops@<marketplace>")
+    log = os.path.join(HOME, "hook.log")
+    if os.path.exists(log):
+        tail = open(log).read().strip().splitlines()[-1:]
+        line("error" not in (tail[0] if tail else ""), "hooks have run; last: " + (tail[0] if tail else "(empty)"))
+    else:
+        line(None, "hooks haven't pushed yet (hook.log absent)",
+             "hooks load when a session starts: a plugin installed during a session works from the next one")
+    sys.exit(1 if bad else 0)
 
 
 # ---------------------------------------------------------------- init
@@ -697,7 +771,7 @@ def cmd_metrics(a):
     if m["skills"]:
         L += ["Skills: " + ", ".join(f"{p} {n}" for p, n in m["skills"]), ""]
     if m["mutation"]:
-        L += ["## Mutation scores", ""]
+        L += ["## Mutation scores (targeted: each run's own mutants, not comparable to a tool's exhaustive score)", ""]
         for k, v in m["mutation"].items():
             L.append(f"- `{k}`: " + " → ".join(f"{x['score']:.0%} ({x['at']})" for x in v if x["score"] is not None))
         L.append("")
@@ -918,8 +992,10 @@ def main():
     p.add_argument("--cwd")
     p.set_defaults(fn=cmd_trace)
     p = sub.add_parser("hook")
-    p.add_argument("event", choices=("stop", "end"))
+    p.add_argument("event", choices=("start", "stop", "end"))
     p.set_defaults(fn=cmd_hook)
+    p = sub.add_parser("doctor", help="check this machine's setup")
+    p.set_defaults(fn=cmd_doctor)
     p = sub.add_parser("event")
     p.add_argument("type", help="e.g. mutation.run, redteam.finding, pr.opened")
     p.add_argument("--data", help="JSON object")

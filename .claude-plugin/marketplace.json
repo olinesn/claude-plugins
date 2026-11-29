@@ -12,25 +12,25 @@
       "name": "architect",
       "source": "./plugins/architect",
       "description": "An outside reviewer for agent sessions: reads the session transcript cold and reports speed-ups, blind spots, and implicit tradeoffs.",
-      "version": "0.1.2"
+      "version": "0.1.3"
     },
     {
       "name": "mutation",
       "source": "./plugins/mutation",
       "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "name": "redteam",
       "source": "./plugins/redteam",
       "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.3"
+      "version": "0.1.4"
     }
   ]
 }

@@ -231,6 +231,54 @@ class AgentOps(unittest.TestCase):
                                capture_output=True, text=True).stdout.split()
         self.assertEqual(len([f for f in files if f.startswith("events/")]), 3)
 
+    def test_trace_counts_what_was_typed_mid_turn_and_not_notifications(self):
+        path = self.write_session("s-4", sub=False)
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "attachment", "timestamp": "2026-11-29T10:00:30Z", "attachment": {
+                "type": "queued_command", "prompt": "ALSO A RED TEAM", "origin": {"kind": "human"}}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "2026-11-29T10:00:40Z", "message": {
+                "role": "user", "content": "<task-notification>agent done</task-notification>"}}) + "\n")
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        t = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "s-4.json")))
+        self.assertEqual(t["user_turns"], 2)  # "fix the bug", and the one typed mid-turn; not the notification
+        digest = self.ops("get", t["digest"]).stdout
+        self.assertIn("USER (sent while a turn ran): ALSO A RED TEAM", digest)
+        self.assertIn("EVENT: <task-notification>agent done", digest)
+
+    def test_a_refreshed_trace_drops_its_old_digest_object(self):
+        path = self.write_session("s-5", sub=False)
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        tpath = os.path.join(self.reg, "traces", "2026", "11", "s-5.json")
+        first = json.load(open(tpath))["digest"]
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "2026-11-29T10:02:00Z",
+                                "message": {"role": "user", "content": "one more thing"}}) + "\n")
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        second = json.load(open(tpath))["digest"]
+        self.assertNotEqual(first, second)
+        self.assertFalse(os.path.exists(os.path.join(self.reg, "objects", first[:2], first[2:])))
+        self.assertTrue(os.path.exists(os.path.join(self.reg, "objects", second[:2], second[2:])))
+
+    def test_session_start_says_when_nothing_is_traced(self):
+        env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
+        self.assertIn("this session is not traced", self.ops("hook", "start", stdin="{}", env=env).stdout)
+        self.assertEqual(self.ops("hook", "start", stdin="{}").stdout, "")  # set up: nothing to say
+
+    def test_doctor_checks_the_setup(self):
+        r = self.ops("doctor", check=False)
+        self.assertIn("NO  plugins installed: none", r.stdout)  # no agentops plugin: nothing would trace
+        plugins = os.path.join(self.home, ".claude", "plugins")
+        os.makedirs(plugins, exist_ok=True)
+        json.dump({"version": 2, "plugins": {"agentops@tools": [{"version": "9.9.9"}]}},
+                  open(os.path.join(plugins, "installed_plugins.json"), "w"))
+        out = self.ops("doctor").stdout
+        self.assertIn("ok  registry clone", out)
+        self.assertIn("ok  registry remote reachable", out)
+        env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
+        r = self.ops("doctor", env=env, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("NO  registry clone: none", r.stdout)
+
     # ---------------------------------------------------------------- metrics
 
     def test_metrics_from_traces_and_events(self):

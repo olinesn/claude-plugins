@@ -66,6 +66,8 @@ Repo: <owner/name>   Base: <base branch>
 Test command: <command>
 ```
 
+Fixers run at the same time on one machine, so keep their test workers together at or below its CPU count (`nproc`): tell each fixer how many it may use. The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
+
 If two fixes touch the same lines, say so in both PRs. The owner merges them one at a time.
 
 While fixers run and the owner merges:

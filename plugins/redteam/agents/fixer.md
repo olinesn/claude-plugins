@@ -20,7 +20,7 @@ You are a **fixer**. You get one confirmed finding. Fix its root cause with the 
 1. **Read the repo's own rules first**, such as its `CLAUDE.md` and contributing guide. Follow them, including any about docs, changelogs, style and PR descriptions.
 2. **Red.** Turn the reproducer into a regression test in the project's style, inside the right existing test file, and name it after the behavior. Run it, and check that it fails on the code as it is.
 3. **Fix the root cause**, not the symptom. Keep the change minimal, with no refactoring or cleanup on the side. Keep the code's existing comment and naming style.
-4. **Green.** The regression test now passes. Run the test files related to the code you changed, and the project's full suite if it is affordable, so nothing else breaks. If a test was already failing before your change, say so; don't hide it.
+4. **Green.** The regression test now passes. Run the reproducer and the test files for the code you changed. **Let CI run the full suite**: other fixers share this machine, and five full suites at once overload it into flaky failures. Use at most the test workers your brief allows (for example `-n 1`). After you push, check the PR's CI, and fix what your change broke. If a test was already failing before your change, say so; don't hide it.
 5. **Commit and push** your branch. Write the commit message in the repo's style.
 6. **Open the PR** against the base branch. `gh pr create` works on most machines. If it is refused (for example, GraphQL is blocked in a cloud session), use `gh api repos/<owner>/<repo>/pulls -f title=… -f head=<branch> -f base=<base> -f body=…`. The description should cover:
    - **The break:** which promise was broken, and how, in plain words.

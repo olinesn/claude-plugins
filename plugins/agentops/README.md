@@ -37,7 +37,7 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 | `skills/ops/SKILL.md` | How Claude uses it (`/agentops:ops`) |
 | `skills/ops/scripts/agentops.py` | The CLI: `init`, `put`/`get`, `publish`, `ls`/`show`/`diff`, `trace`, `hook`, `event`, `sync`, `metrics`, `run` |
 | `skills/ops/scripts/test_agentops.py` | Its tests (`python3 test_agentops.py`), run against a local stand-in remote and a fake `claude` |
-| `hooks/hooks.json` | Stop: update this session's trace. SessionEnd: push it |
+| `hooks/hooks.json` | SessionStart: say so when no registry is set up. Stop: update this session's trace. SessionEnd: push it |
 
 ## License
 

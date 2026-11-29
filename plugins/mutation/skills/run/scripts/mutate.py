@@ -289,7 +289,7 @@ def cmd_report(a):
     c, s = score(mutants, results)
     L = [f"# Mutation report: `{base['target']}`", "",
          f"Tests: `{base['tests']}` (median {base['median_seconds']:.1f}s per run)", "",
-         f"**Mutation score: {s:.0%}** ({c['killed'] + c['timeout']} caught of "
+         f"**Targeted mutation score: {s:.0%}** ({c['killed'] + c['timeout']} caught of "
          f"{c['killed'] + c['timeout'] + c['survived']})" if s is not None else "**No scorable mutants**",
          "", " · ".join(f"{k}: {v}" for k, v in c.items() if v), ""]
     if base.get("coverage_note"):

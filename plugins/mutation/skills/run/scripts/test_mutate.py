@@ -86,7 +86,7 @@ class Harness(unittest.TestCase):
         MUTANTS[1].update(equivalent=True, reason="x == lo returns lo on both paths")
         json.dump(MUTANTS, open(mpath, "w"))
         r = sh("report", "--out", out, "--mutants", mpath)
-        self.assertIn("Mutation score: 100%", r.stdout)
+        self.assertIn("Targeted mutation score: 100%", r.stdout)
         MUTANTS[1].pop("equivalent"); MUTANTS[1].pop("reason")
 
     def test_new_test_kills_survivor_after_sync(self):
