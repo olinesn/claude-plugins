@@ -20,8 +20,8 @@ Commands (`agentops <command> -h` for each):
   metrics    report from traces, events and runs
   run        run a workflow from the registry
 """
-import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, gzip, hashlib, json, os, re, shlex
-import shutil, statistics, subprocess, sys, tempfile, threading, time, uuid
+import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
+import statistics, subprocess, sys, time, uuid
 from collections import Counter, defaultdict
 
 HOME = os.environ.get("AGENTOPS_HOME", os.path.expanduser("~/.agentops"))
@@ -681,13 +681,13 @@ def cmd_metrics(a):
         print(json.dumps(m, indent=2))
         return
     t = m["tokens"]
-    L = [f"# agentops metrics" + (f" (last {a.days} days)" if a.days else ""), "",
+    L = ["# agentops metrics" + (f" (last {a.days} days)" if a.days else ""), "",
          f"**{m['sessions']} sessions**, {m['steps']} workflow steps, {m['hours']} h of agent time; "
          f"tokens: {fmt_tok(t.get('output', 0))} out, {fmt_tok(t.get('input', 0) + t.get('cache_read', 0) + t.get('cache_write', 0))} in "
          f"({fmt_tok(t.get('cache_read', 0))} from cache)", "",
          "By project: " + ", ".join(f"{p} {n}" for p, n in m["by_project"]),
          "Models: " + ", ".join(f"{p} {n}" for p, n in m["models"]),
-         f"Tools: " + ", ".join(f"{p} {n}" for p, n in m["tools"]) + f" · error rate {m['tool_error_rate']:.1%}", ""]
+         "Tools: " + ", ".join(f"{p} {n}" for p, n in m["tools"]) + f" · error rate {m['tool_error_rate']:.1%}", ""]
     if m["agents"]:
         L += ["## Agents", "", "| agent | runs | median time | median output tokens | tool error rate |", "|---|---|---|---|---|"]
         for k, v in m["agents"].items():
@@ -841,7 +841,7 @@ def cmd_run(a):
             done.add(step["id"])
             continue
 
-        def one(i):
+        def one(i, step=step, as_name=as_name):
             c = dict(ctx, **{as_name: i})
             key = i if isinstance(i, str) else (i.get("id") if isinstance(i, dict) and "id" in i else json.dumps(i)[:60]
                                                   if i is not None else "-")

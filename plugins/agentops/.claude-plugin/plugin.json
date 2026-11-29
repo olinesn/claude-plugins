@@ -1,11 +1,17 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "agentops",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
   "author": {
     "name": "olinesn"
   },
   "license": "BSD-3-Clause",
-  "keywords": ["registry", "tracing", "metrics", "orchestration", "agents"]
+  "keywords": [
+    "registry",
+    "tracing",
+    "metrics",
+    "orchestration",
+    "agents"
+  ]
 }

@@ -25,7 +25,8 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 
 1. Put it in `plugins/<name>/`, with `.claude-plugin/plugin.json` inside.
 2. Add an entry to `.claude-plugin/marketplace.json`.
-3. Run `claude plugin validate .` from the repository root.
+3. Run `claude plugin validate .` and `ruff check .` from the repository root.
+4. If it has scripts, give them tests and add them to `.github/workflows/checks.yml`.
 
 ## License
 
