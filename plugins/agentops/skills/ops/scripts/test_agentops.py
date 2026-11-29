@@ -53,6 +53,7 @@ class AgentOps(unittest.TestCase):
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         self.env.pop("AGENTOPS_REGISTRY", None)
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.env.pop("CLAUDE_CODE_REMOTE", None)  # tests choose cloud or not themselves
         r = self.ops("init", "--remote", self.remote)
         self.assertIn("pushed", r.stdout)
         self.reg = json.load(open(os.path.join(self.home, ".agentops", "config.json")))["registry"]
@@ -193,6 +194,25 @@ class AgentOps(unittest.TestCase):
         # bad input never fails the session
         self.ops("hook", "stop", stdin="not json")
         self.ops("hook", "end", stdin=json.dumps({"session_id": "nope", "transcript_path": "/nowhere"}))
+
+    def test_a_cloud_session_pushes_its_trace_every_turn(self):
+        def commits():
+            return int(subprocess.run(["git", "--git-dir", self.remote, "rev-list", "--count", "main"],
+                                      capture_output=True, text=True).stdout)
+        path = self.write_session("c-1", sub=False)
+        stop = json.dumps({"session_id": "c-1", "transcript_path": path, "cwd": self.tmp})
+        self.ops("hook", "stop", stdin=stop)  # the first turn pushes (no push yet)
+        local, before = dict(self.env), commits()
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "2026-11-29T10:05:00Z",
+                                "message": {"role": "user", "content": "next turn"}}) + "\n")
+        self.ops("hook", "stop", stdin=stop, env=local)
+        self.assertEqual(commits(), before)  # on a computer: the last push is recent, so this turn waits
+        cloud = dict(self.env, CLAUDE_CODE_REMOTE="true")
+        self.ops("hook", "stop", stdin=stop, env=cloud)
+        self.assertEqual(commits(), before + 1)  # in the cloud: every turn
+        self.assertEqual(subprocess.run(["git", "-C", self.reg, "status", "--porcelain"], capture_output=True,
+                                        text=True).stdout, "")
 
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))

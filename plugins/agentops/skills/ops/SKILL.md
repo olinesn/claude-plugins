@@ -32,7 +32,7 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 
 Within the policy, the plugin's hooks save a trace of each session automatically:
 - **Each turn (Stop):** the session's trace is updated in the local clone.
-- **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed.
+- **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed. **In a cloud session it's pushed every turn**, because its container can be reclaimed at any time without a SessionEnd.
 
 A trace holds the numbers (time, tokens, models, tools, errors, the skills and subagents used, and the versions of the installed plugins) plus a **redacted digest** of the transcript, stored as an object. Raw transcripts are never stored. Hook problems go to `~/.agentops/hook.log` and never fail the session.
 

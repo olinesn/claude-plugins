@@ -641,11 +641,13 @@ def cmd_hook(a):
             return # not a repo the registry's policy traces (agentops.json): nothing is written
         with Lock(reg):
             build_trace(reg, path, sid, cwd)
-        # Stop fires every turn: commit and push at the end, or when the last push is old (a cloud container
-        # can be reclaimed without a SessionEnd)
+        # Stop fires every turn. In a cloud session, push every turn: its container can be reclaimed at any time,
+        # without a SessionEnd, and its checks flag changes left uncommitted. Elsewhere, push at the end, or when
+        # the last push is over 15 minutes old
         stamp = os.path.join(HOME, "last-sync")
         stale = not os.path.exists(stamp) or time.time() - os.path.getmtime(stamp) > 15 * 60
-        if a.event == "end" or stale:
+        cloud = bool(os.environ.get("CLAUDE_CODE_REMOTE"))
+        if a.event == "end" or stale or cloud:
             r = sync(reg, f"trace {sid}")
             open(stamp, "w").write(r)
             with open(log, "a") as f:
