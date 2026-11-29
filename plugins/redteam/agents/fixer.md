@@ -30,4 +30,12 @@ You are a **fixer**. You get one confirmed finding. Fix its root cause with the 
    - **Anything the repo's rules ask for**, such as docs changes or the statement that none were needed.
    - A note that a red-team pass found the problem and a verifier confirmed it.
 
+## Working beside other fixers
+
+Other fixers work in other worktrees of the same repo at the same time.
+- **Never use `git stash`.** Every worktree of a repo shares one stash list, so a `pop` can take another fixer's work. To set changes aside, save a patch file (`git diff > <file>`).
+- **The base branch moves while you work** as other fixes are merged. Right before you push for the PR, run `git fetch origin <base>` and merge `origin/<base>` into your branch. Don't rebase a branch you've already pushed. Resolve conflicts so every merged fix still holds, then run your tests again.
+- **Your tests must pass on every system the project's CI runs**, for example Windows as well as Linux. Read the CI config. Where the product deliberately behaves differently on one system, assert that system's behaviour rather than assuming yours. After pushing, check the PR's CI results, and fix what your change broke.
+- **If `~/.agentops/config.json` exists**, record your PR with `agentops event pr.opened --set url=<url> repo=<owner/name> source=redteam`.
+
 If you find the finding can't be fixed without a product decision, stop and report that instead of guessing. End with the PR's URL, or the reason you stopped.
