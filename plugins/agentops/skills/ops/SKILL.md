@@ -17,7 +17,7 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 
 ## Registry
 
-- `agentops publish <plugins repo>` records every `plugins/*/agents/*.md`, skill folder, `workflows/*.json` and `CLAUDE.md` as `name@version`, with the plugin's version as the version. Versions are **immutable**: the same version with different content is refused, and the fix is to bump the plugin's version. Run it after each merge to the plugins repo, then `agentops sync`.
+- `agentops publish <plugins repo>` records every `plugins/*/agents/*.md`, skill folder, `workflows/*.json` and `CLAUDE.md` as `name@version`, with the plugin's version as the version. Versions are **immutable**: the same version with different content is refused, and the fix is to bump the plugin's version. Run it after each merge, from the plugins repo's default branch with nothing uncommitted, then `agentops sync`. It refuses anything else, because a version published from a work in progress wouldn't match what's released under that version. `--allow-unreleased` overrides this, for experiments in a throwaway registry.
 - `agentops ls [agent|skill|workflow|policy] [--all]` lists entries.
 - `agentops show <name>[@<version>]` prints one.
 - `agentops diff <name>@<a> <name>@<b>` compares two versions.

@@ -84,6 +84,9 @@ class AgentOps(unittest.TestCase):
         open(os.path.join(root, "CLAUDE.md"), "w").write("# rules\n")
         if not os.path.isdir(os.path.join(root, ".git")):
             subprocess.run(["git", "init", "-q", root], check=True)
+        # what was released: committed (publish refuses uncommitted work)
+        subprocess.run(["git", "-C", root, "add", "-A"], check=True, env=self.env)
+        subprocess.run(["git", "-C", root, "commit", "-q", "-m", "x", "--allow-empty"], check=True, env=self.env)
         return root
 
     # ---------------------------------------------------------------- store and registry
@@ -130,6 +133,27 @@ class AgentOps(unittest.TestCase):
         self.assertIn("+Be reckless.", d)
         # a skill is its whole folder
         self.assertIn("print(1)", self.ops("show", "demo:go").stdout)
+
+    def test_publish_refuses_work_in_progress(self):
+        root = self.plugins_repo()
+        open(os.path.join(root, "plugins", "demo", "agents", "helper.md"), "a").write("an edit not yet committed\n")
+        r = self.ops("publish", root, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("uncommitted changes", r.stderr)
+        self.assertFalse(os.path.isdir(os.path.join(self.reg, "refs")))
+        self.assertIn("new", self.ops("publish", root, "--allow-unreleased").stdout)
+        # a branch that isn't the remote's default
+        plugins_remote = os.path.join(self.tmp, "plugins.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", plugins_remote], check=True)
+        subprocess.run(["git", "-C", root, "remote", "add", "origin", plugins_remote], check=True)
+        subprocess.run(["git", "-C", root, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", root, "commit", "-q", "-m", "y"], check=True, env=self.env)
+        subprocess.run(["git", "-C", root, "push", "-q", "origin", "HEAD:refs/heads/main"], check=True, env=self.env)
+        subprocess.run(["git", "-C", root, "fetch", "-q", "origin"], check=True)
+        subprocess.run(["git", "-C", root, "checkout", "-q", "-b", "feature"], check=True)
+        subprocess.run(["git", "-C", root, "commit", "-q", "--allow-empty", "-m", "z"], check=True, env=self.env)
+        r = self.ops("publish", root, check=False)
+        self.assertIn("HEAD is not origin/main", r.stderr)
 
     # ---------------------------------------------------------------- traces
 
@@ -219,6 +243,8 @@ class AgentOps(unittest.TestCase):
             os.path.join(self.reg, "refs")) else 0
         json.dump({"name": "demo", "version": f"0.1.{n}"},
                   open(os.path.join(root, "plugins", "demo", ".claude-plugin", "plugin.json"), "w"))
+        subprocess.run(["git", "-C", root, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", root, "commit", "-q", "-m", "w"], check=True, env=self.env)
         self.ops("publish", root)
 
     def last_run(self):
