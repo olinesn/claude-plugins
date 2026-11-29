@@ -42,3 +42,7 @@ python3 skills/review/scripts/digest.py ~/.claude/projects/<slug>/<session>.json
 - The transcript does not store the agent's private reasoning. The architect judges each decision by what the agent did and what it said, and it flags decisions with no stated reason as implicit.
 - The architect has Bash so that it can inspect diffs and files. It is told to stay read-only, but nothing enforces that.
 - It runs on `model: opus`. Change this to `inherit` in `agents/architect.md` for cheaper, faster reviews.
+
+## License
+
+BSD 3-Clause. See [LICENSE](../../LICENSE) at the repository root.

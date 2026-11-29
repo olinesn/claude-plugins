@@ -20,3 +20,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 1. Put it in `plugins/<name>/`, with `.claude-plugin/plugin.json` inside.
 2. Add an entry to `.claude-plugin/marketplace.json`.
 3. Run `claude plugin validate .` from the repository root.
+
+## License
+
+BSD 3-Clause. Copyright (c) 2026 The Trustees of Princeton University. See [LICENSE](LICENSE).
