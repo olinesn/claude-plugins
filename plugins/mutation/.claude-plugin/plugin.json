@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "mutation",
+  "version": "0.1.0",
+  "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
+  "author": {
+    "name": "olinesn"
+  },
+  "license": "BSD-3-Clause",
+  "keywords": ["testing", "mutation-testing", "test-quality"]
+}
