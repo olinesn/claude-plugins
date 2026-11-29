@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Regression tests for digest.py. Run: python3 test_digest.py"""
+import json, os, subprocess, sys, tempfile, time, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DIGEST = os.path.join(HERE, "digest.py")
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def msg(kind, text, t, sidechain=False):
+    return json.dumps({"type": kind, "isSidechain": sidechain, "timestamp": t,
+                       "message": {"role": kind, "content": text}})
+
+
+def write(path, lines, mtime):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.utime(path, (mtime, mtime))
+
+
+class DigestTest(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        proj = os.path.join(self.home, ".claude", "projects")
+        now = time.time()
+        old = [msg("user", "first request", "2026-01-01T00:00:00Z"),
+               msg("assistant", "working", "2026-01-01T00:01:00Z")]
+        new = old + [msg("user", "LATER REQUEST", "2026-01-01T00:30:00Z"),
+                     msg("assistant", "done", "2026-01-01T00:31:00Z")]
+        # "-a" sorts before "-b", so a naive glob()[0] picks the stale copy
+        write(f"{proj}/-a/{SID}.jsonl", old, now - 3600)
+        write(f"{proj}/-b/{SID}.jsonl", new, now)
+        write(f"{proj}/-a/{SID}/subagents/agent-x.jsonl",
+              [msg("user", "SUBAGENT X BRIEF", "2026-01-01T00:02:00Z", True),
+               msg("assistant", "x report", "2026-01-01T05:00:00Z", True)], now - 3500)
+        write(f"{proj}/-b/{SID}/subagents/agent-y.jsonl",
+              [msg("user", "SUBAGENT Y BRIEF", "2026-01-01T00:32:00Z", True)], now)
+
+    def run_digest(self, *args):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
+        r = subprocess.run([sys.executable, DIGEST, *args], env=env, cwd=self.home,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def test_picks_newest_transcript_and_warns(self):
+        r = self.run_digest()
+        self.assertIn("LATER REQUEST", r.stdout)
+        self.assertIn("2 transcripts", r.stderr)
+
+    def test_subagents_from_every_project_folder(self):
+        out = self.run_digest("--include-subagents").stdout
+        self.assertIn("SUBAGENT X BRIEF", out)
+        self.assertIn("SUBAGENT Y BRIEF", out)
+
+    def test_wall_time_ignores_subagent_timestamps(self):
+        # main transcript spans 31 min; subagent x ends hours later and must not count
+        out = self.run_digest("--include-subagents").stdout
+        self.assertIn("wall time: 31.0 min", out)
+
+    def test_user_wait_excluded_from_agent_gaps(self):
+        out = self.run_digest().stdout
+        gaps = [l for l in out.splitlines() if l.startswith("largest agent-side gaps")]
+        self.assertTrue(gaps)
+        self.assertNotIn("1740s", gaps[0])  # the 29-min wait before LATER REQUEST
+        self.assertIn("time waiting on the user", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
