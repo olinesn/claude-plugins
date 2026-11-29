@@ -168,9 +168,31 @@ def frontmatter(text):
     return meta, m.group(2)
 
 
+def unreleased(src):
+    """Why src isn't what was released (uncommitted changes, or not its default branch's tip), or None.
+    A version published from a work in progress would no longer match what the version means once released."""
+    def g(*args):
+        r = subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    if g("rev-parse", "--git-dir") is None:
+        return None
+    if g("status", "--porcelain"):
+        return "it has uncommitted changes"
+    if not g("remote"):
+        return None
+    default = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+    tip, head = g("rev-parse", default), g("rev-parse", "HEAD")
+    if tip and head != tip:
+        return f"HEAD is not {default} (a branch or an unpushed commit)"
+    return None
+
+
 def cmd_publish(a):
     reg = registry_path()
     src = os.path.abspath(a.repo)
+    why = unreleased(src)
+    if why and not a.allow_unreleased:
+        sys.exit(f"not publishing {src}: {why}. Publish what was merged, or pass --allow-unreleased.")
     remote = subprocess.run(["git", "-C", src, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
     commit = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", remote)
@@ -873,6 +895,8 @@ def main():
     p = sub.add_parser("publish")
     p.add_argument("repo", help="a plugins repo: plugins/<name>/{agents,skills,workflows}")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--allow-unreleased", action="store_true",
+                   help="publish even with uncommitted changes or from a branch other than the default")
     p.set_defaults(fn=cmd_publish)
     p = sub.add_parser("ls")
     p.add_argument("kind", nargs="?", choices=KINDS)
