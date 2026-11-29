@@ -1,0 +1,49 @@
+{
+  "name": "attack",
+  "description": "Red-team one area: 4 attackers in parallel, a verifier, then one fixer (and PR) per confirmed S1-S3 finding. Write the contract first (see the redteam:attack skill) and pass its path.",
+  "inputs": {
+    "repo": "a git checkout you can push from",
+    "base": "the commit or branch to attack and to branch fixes from",
+    "github": "owner/name, for the PRs",
+    "out": "a scratch directory outside the repo",
+    "contract": "path to contract.md: the area's promises, entry points, out of scope",
+    "tests": "the project's test command"
+  },
+  "steps": [
+    {
+      "id": "attack",
+      "agent": "redteam:red-team",
+      "foreach": ["inputs", "environment", "lifecycle", "contract"],
+      "as": "lens",
+      "max_parallel": 4,
+      "timeout_s": 3600,
+      "setup": "mkdir -p {{inputs.out}}/findings {{inputs.out}}/repro && git -C {{inputs.repo}} worktree add --detach {{inputs.out}}/wt/{{lens}} {{inputs.base}}",
+      "cwd": "{{inputs.out}}/wt/{{lens}}",
+      "prompt": "Worktree: {{inputs.out}}/wt/{{lens}}\nContract: {{inputs.contract}}\nLens: {{lens}}\nOut: {{inputs.out}}\nTest command: {{inputs.tests}}\nBudget: 5 findings"
+    },
+    {
+      "id": "verify",
+      "agent": "redteam:verifier",
+      "needs": ["attack"],
+      "timeout_s": 3600,
+      "setup": "git -C {{inputs.repo}} worktree add --detach {{inputs.out}}/wt/verify {{inputs.base}}",
+      "cwd": "{{inputs.out}}/wt/verify",
+      "prompt": "Clean worktree: {{inputs.out}}/wt/verify\nContract: {{inputs.contract}}\nFindings: {{inputs.out}}/findings/\nTest command: {{inputs.tests}}"
+    },
+    {
+      "id": "fix",
+      "agent": "redteam:fixer",
+      "needs": ["verify"],
+      "foreach_json": "{{inputs.out}}/verified.json",
+      "as": "finding",
+      "where": {"verdict": "confirmed", "severity": ["S1", "S2", "S3"]},
+      "max_items": 5,
+      "max_parallel": 5,
+      "timeout_s": 3600,
+      "continue_on_error": true,
+      "setup": "git -C {{inputs.repo}} worktree add -b redteam/{{finding.id}} {{inputs.out}}/wt/fix-{{finding.id}} {{inputs.base}}",
+      "cwd": "{{inputs.out}}/wt/fix-{{finding.id}}",
+      "prompt": "Worktree: {{inputs.out}}/wt/fix-{{finding.id}}\nFinding: {{finding}}\nContract: {{inputs.contract}}\nRepo: {{inputs.github}}   Base: {{inputs.base}}\nTest command: {{inputs.tests}}"
+    }
+  ]
+}

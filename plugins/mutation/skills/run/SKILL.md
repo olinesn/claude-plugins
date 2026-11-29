@@ -71,3 +71,13 @@ For each real gap, write a test in the project's style that checks **behavior**,
 2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`.
 
 A new test that doesn't kill its mutant isn't finished. Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.
+
+## 8. Record the outcome
+
+If the `agentops` plugin is installed, which you can tell because `~/.agentops/config.json` exists, record the run so metrics can follow the score over time:
+
+```bash
+python3 <agentops plugin>/skills/ops/scripts/agentops.py event mutation.run --set target=<file> score=<0..1> caught=<n> scored=<n> survived=<n>
+```
+
+Record it again after the gap-closing tests are in, and record each PR you open as `pr.opened` with `source=mutation`.

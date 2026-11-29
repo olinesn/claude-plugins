@@ -76,3 +76,7 @@ Give the user:
 - what is left: S4 findings, `needs-human` items and anything out of scope.
 
 Never merge a PR. Then remove the worktrees with `git -C <repo> worktree remove --force <path>` for each one.
+
+## Record the outcome
+
+If the `agentops` plugin is installed, which you can tell because `~/.agentops/config.json` exists, record one `redteam.finding` event per finding with `id`, `lens`, `severity`, `verdict` and `area`, and one `pr.opened` event per PR with `source=redteam`. Then run `agentops sync`. The same attack can also run unattended as the registered workflow `redteam:attack` (`agentops run redteam:attack --dry-run ...`).

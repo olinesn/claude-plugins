@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
+import json, os, subprocess, sys, tempfile, textwrap, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, "agentops.py")
+
+FAKE_CLAUDE = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    # Stands in for `claude -p`: answers with what it was asked, and fails when asked to
+    import json, sys, uuid
+    args = sys.argv[1:]
+    prompt = args[args.index("-p") + 1]
+    system = args[args.index("--append-system-prompt") + 1]
+    fail = "PLEASE FAIL" in prompt
+    print(json.dumps({"session_id": str(uuid.uuid4()), "result": "did: " + prompt.splitlines()[0],
+                      "is_error": fail, "total_cost_usd": 0.01, "usage": {"output_tokens": 5},
+                      "system_seen": system[:20]}))
+    sys.exit(1 if fail else 0)
+    """)
+
+
+def transcript_lines(secret=True):
+    msgs = [
+        {"type": "user", "timestamp": "2026-11-29T10:00:00Z", "message": {"role": "user", "content": "fix the bug"}},
+        {"type": "assistant", "timestamp": "2026-11-29T10:00:05Z", "message": {
+            "id": "m1", "model": "claude-x", "usage": {"input_tokens": 10, "output_tokens": 100,
+                                                     "cache_read_input_tokens": 1000},
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}},
+        # a second streamed piece of the same message repeats its usage: counted once
+        {"type": "assistant", "timestamp": "2026-11-29T10:00:06Z", "message": {
+            "id": "m1", "model": "claude-x", "usage": {"input_tokens": 10, "output_tokens": 100,
+                                                     "cache_read_input_tokens": 1000},
+            "content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "mutation:run"}}]}},
+        {"type": "user", "timestamp": "2026-11-29T10:00:07Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+             "content": ("token ghp_" + "a" * 36 + " mail me@example.com password=hunter2hunter2") if secret else "ok"}]}},
+        {"type": "assistant", "timestamp": "2026-11-29T10:01:00Z", "message": {
+            "id": "m2", "model": "claude-x", "usage": {"input_tokens": 5, "output_tokens": 50},
+            "content": [{"type": "text", "text": "done"}]}},
+    ]
+    return "\n".join(json.dumps(m) for m in msgs) + "\n"
+
+
+class AgentOps(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.remote = os.path.join(self.tmp, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.remote], check=True)
+        self.env = dict(os.environ, HOME=self.home, AGENTOPS_HOME=os.path.join(self.home, ".agentops"),
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.env.pop("AGENTOPS_REGISTRY", None)
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        r = self.ops("init", "--remote", self.remote)
+        self.assertIn("pushed", r.stdout)
+        self.reg = json.load(open(os.path.join(self.home, ".agentops", "config.json")))["registry"]
+
+    def ops(self, *args, stdin=None, check=True, env=None):
+        r = subprocess.run([sys.executable, TOOL, *args], env=env or self.env, input=stdin, capture_output=True,
+                           text=True, cwd=self.tmp)
+        if check:
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def remote_files(self):
+        return subprocess.run(["git", "--git-dir", self.remote, "ls-tree", "-r", "--name-only", "main"],
+                              capture_output=True, text=True).stdout.split()
+
+    def plugins_repo(self, version="0.1.0", agent_body="Be careful."):
+        root = os.path.join(self.tmp, "plugins-repo")
+        p = os.path.join(root, "plugins", "demo")
+        os.makedirs(os.path.join(p, ".claude-plugin"), exist_ok=True)
+        os.makedirs(os.path.join(p, "agents"), exist_ok=True)
+        os.makedirs(os.path.join(p, "skills", "go", "scripts"), exist_ok=True)
+        os.makedirs(os.path.join(p, "workflows"), exist_ok=True)
+        json.dump({"name": "demo", "version": version}, open(os.path.join(p, ".claude-plugin", "plugin.json"), "w"))
+        open(os.path.join(p, "agents", "helper.md"), "w").write(
+            f"---\nname: helper\ndescription: helps\ntools: Read, Bash\nmodel: haiku\n---\n\n{agent_body}\n")
+        open(os.path.join(p, "skills", "go", "SKILL.md"), "w").write("---\nname: go\n---\nGo.\n")
+        open(os.path.join(p, "skills", "go", "scripts", "x.py"), "w").write("print(1)\n")
+        json.dump({"name": "flow", "steps": []}, open(os.path.join(p, "workflows", "flow.json"), "w"))
+        open(os.path.join(root, "CLAUDE.md"), "w").write("# rules\n")
+        if not os.path.isdir(os.path.join(root, ".git")):
+            subprocess.run(["git", "init", "-q", root], check=True)
+        return root
+
+    # ---------------------------------------------------------------- store and registry
+
+    def test_init_pushes_readme_and_rules(self):
+        files = self.remote_files()
+        self.assertIn("README.md", files)
+        self.assertIn("CLAUDE.md", files)
+
+    def test_objects_round_trip_and_detect_corruption(self):
+        f = os.path.join(self.tmp, "x.txt")
+        open(f, "w").write("hello")
+        d = self.ops("put", f).stdout.strip()
+        self.assertEqual(self.ops("get", d).stdout, "hello")
+        self.assertEqual(self.ops("put", f).stdout.strip(), d)  # same content, same object
+        open(os.path.join(self.reg, "objects", d[:2], d[2:]), "w").write("tampered")
+        self.assertIn("corrupt", self.ops("get", d, check=False).stderr)
+
+    def test_publish_is_versioned_and_immutable(self):
+        root = self.plugins_repo()
+        out = self.ops("publish", root).stdout
+        for line in ("agent    demo:helper@0.1.0", "skill    demo:go@0.1.0", "workflow demo:flow@0.1.0", "policy"):
+            self.assertIn(line, out)
+        self.assertIn("published: 4 unchanged", self.ops("publish", root).stdout)
+        # every ref is inside the registry: names with "/" (a policy's path) never lead out of it
+        import glob
+        self.assertTrue(os.path.isfile(os.path.join(root, "CLAUDE.md")))
+        self.assertEqual(len(glob.glob(os.path.join(self.reg, "refs", "*", "*", "*.json"))), 4)
+        self.assertEqual(subprocess.run(["git", "-C", root, "status", "--porcelain", "--ignored"], capture_output=True,
+                                        text=True).stdout.count("refs"), 0)
+        # the same version with other content is refused: versions mean something
+        self.plugins_repo(agent_body="Be reckless.")
+        r = self.ops("publish", root, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("REFUSED", r.stdout)
+        self.assertIn("demo:helper@0.1.0", r.stdout)
+        # bumped, it goes in beside the old one, and the two can be compared
+        self.plugins_repo(version="0.2.0", agent_body="Be reckless.")
+        self.ops("publish", root)
+        self.assertIn("demo:helper@0.2.0", self.ops("ls", "agent").stdout)
+        self.assertEqual(len(self.ops("ls", "agent", "--all").stdout.strip().splitlines()), 2)
+        d = self.ops("diff", "demo:helper@0.1.0", "demo:helper@0.2.0").stdout
+        self.assertIn("-Be careful.", d)
+        self.assertIn("+Be reckless.", d)
+        # a skill is its whole folder
+        self.assertIn("print(1)", self.ops("show", "demo:go").stdout)
+
+    # ---------------------------------------------------------------- traces
+
+    def write_session(self, sid="s-1", secret=True, sub=True):
+        proj = os.path.join(self.home, ".claude", "projects", "-work")
+        os.makedirs(proj, exist_ok=True)
+        path = os.path.join(proj, sid + ".jsonl")
+        open(path, "w").write(transcript_lines(secret))
+        if sub:
+            sd = os.path.join(proj, sid, "subagents")
+            os.makedirs(sd, exist_ok=True)
+            open(os.path.join(sd, "agent-1.jsonl"), "w").write(transcript_lines(False))
+            json.dump({"agentType": "redteam:verifier", "description": "verify", "model": "claude-x"},
+                      open(os.path.join(sd, "agent-1.meta.json"), "w"))
+        return path
+
+    def test_trace_counts_and_redacts(self):
+        path = self.write_session()
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        t = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "s-1.json")))
+        self.assertEqual(t["tokens"]["output"], 150)  # m1 once (100) + m2 (50)
+        self.assertEqual(t["tools"], {"Bash": 1, "Skill": 1})
+        self.assertEqual(t["skills"], ["mutation:run"])
+        self.assertEqual(t["tool_errors"], 1)
+        self.assertEqual(t["wall_s"], 60.0)
+        self.assertEqual(t["subagents"][0]["agent_type"], "redteam:verifier")
+        self.assertGreaterEqual(t["redactions"], 3)
+        digest = self.ops("get", t["digest"]).stdout
+        for secret in ("ghp_aaaa", "me@example.com", "hunter2"):
+            self.assertNotIn(secret, digest)
+        self.assertIn("[REDACTED github token]", digest)
+
+    def test_hook_end_traces_and_pushes_without_failing_the_session(self):
+        path = self.write_session("s-2")
+        self.ops("hook", "end", stdin=json.dumps({"session_id": "s-2", "transcript_path": path, "cwd": self.tmp}))
+        self.assertIn("traces/2026/11/s-2.json", self.remote_files())
+        # bad input never fails the session
+        self.ops("hook", "stop", stdin="not json")
+        self.ops("hook", "end", stdin=json.dumps({"session_id": "nope", "transcript_path": "/nowhere"}))
+
+    def test_hook_with_no_registry_does_nothing(self):
+        env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
+        self.ops("hook", "end", stdin="{}", env=env)
+
+    def test_two_clones_sync_without_conflict(self):
+        # another machine (or cloud session) pushing at the same time: each trace is a file of its own
+        other = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", self.remote, other], check=True)
+        env2 = dict(self.env, AGENTOPS_REGISTRY=other)
+        self.ops("event", "x.one", "--set", "n=1", env=env2)
+        self.assertIn("pushed", self.ops("sync", env=env2).stdout)
+        self.ops("event", "x.two", "--set", "n=2")
+        self.assertIn("pushed", self.ops("sync").stdout)
+        self.assertEqual(len([f for f in self.remote_files() if f.startswith("events/")]), 2)
+
+    # ---------------------------------------------------------------- metrics
+
+    def test_metrics_from_traces_and_events(self):
+        self.ops("trace", "--transcript", self.write_session("s-3"), "--cwd", self.tmp)
+        self.ops("event", "mutation.run", "--data", json.dumps({"target": "a.py", "score": 0.75, "caught": 18, "scored": 24}))
+        self.ops("event", "mutation.run", "--data", json.dumps({"target": "a.py", "score": 0.96, "caught": 23, "scored": 24}))
+        for v in ("confirmed", "confirmed", "rejected", "duplicate"):
+            self.ops("event", "redteam.finding", "--set", f"verdict={v}")
+        self.ops("event", "pr.opened", "--set", "source=mutation", "url=https://x/1")
+        m = json.loads(self.ops("metrics", "--json").stdout)
+        self.assertEqual(m["sessions"], 1)
+        self.assertEqual([x["score"] for x in m["mutation"]["a.py"]], [0.75, 0.96])
+        self.assertEqual(m["redteam"]["confirm_rate"], 0.5)
+        self.assertEqual(m["agents"]["redteam:verifier"]["runs"], 1)
+        self.assertEqual(m["prs"]["opened"], 1)
+        text = self.ops("metrics").stdout
+        self.assertIn("75% (", text)
+        self.assertIn("confirm rate 50%", text)
+
+    # ---------------------------------------------------------------- orchestration
+
+    def workflow(self, steps, inputs=None):
+        root = self.plugins_repo()
+        json.dump({"name": "flow", "inputs": inputs or {}, "steps": steps},
+                  open(os.path.join(root, "plugins", "demo", "workflows", "flow.json"), "w"))
+        fake = os.path.join(self.tmp, "fake-claude")
+        open(fake, "w").write(FAKE_CLAUDE)
+        os.chmod(fake, 0o755)
+        self.env["AGENTOPS_CLAUDE"] = f"{sys.executable} {fake}"
+        # a fresh registry state for each workflow shape: a new version number
+        n = len(self.ops("ls", "workflow", "--all", check=False).stdout.strip().splitlines()) if os.path.isdir(
+            os.path.join(self.reg, "refs")) else 0
+        json.dump({"name": "demo", "version": f"0.1.{n}"},
+                  open(os.path.join(root, "plugins", "demo", ".claude-plugin", "plugin.json"), "w"))
+        self.ops("publish", root)
+
+    def last_run(self):
+        import glob
+        return json.load(open(sorted(glob.glob(os.path.join(self.reg, "runs", "*", "*", "*.json")))[-1]))
+
+    def test_run_fans_out_then_feeds_the_next_step(self):
+        self.workflow([
+            {"id": "attack", "agent": "demo:helper", "foreach": ["inputs", "lifecycle"], "as": "lens",
+             "prompt": "attack {{inputs.area}} with {{lens}}"},
+            {"id": "verify", "agent": "demo:helper", "needs": ["attack"],
+             "prompt": "verify these:\n{{steps.attack.result}}"}], inputs={"area": "what to attack"})
+        r = self.ops("run", "demo:flow", "-i", "area=copy step", "--no-push")
+        self.assertIn("run ", r.stdout)
+        run = self.last_run()
+        self.assertEqual(run["status"], "ok")
+        self.assertEqual(sorted(i["item"] for i in run["steps"]["attack"]["items"]), ["inputs", "lifecycle"])
+        # the agent is pinned: the run names the exact object it ran
+        self.assertTrue(run["steps"]["verify"]["items"][0]["agent"].startswith("demo:helper@"))
+        out = self.ops("get", run["steps"]["verify"]["items"][0]["output"]).stdout
+        self.assertEqual(out, "did: verify these:")
+        attack_out = [self.ops("get", i["output"]).stdout for i in run["steps"]["attack"]["items"]]
+        self.assertIn("did: attack copy step with inputs", attack_out)
+
+    def test_run_needs_its_inputs(self):
+        self.workflow([{"id": "a", "agent": "demo:helper", "prompt": "{{inputs.area}}"}], inputs={"area": "x"})
+        r = self.ops("run", "demo:flow", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("missing inputs: area", r.stderr)
+
+    def test_run_filters_items_and_stops_on_failure(self):
+        verified = os.path.join(self.tmp, "verified.json")
+        json.dump([{"id": "f1", "verdict": "confirmed", "severity": "S1"},
+                   {"id": "f2", "verdict": "rejected", "severity": "S1"},
+                   {"id": "f3", "verdict": "confirmed", "severity": "S4"},
+                   {"id": "f4", "verdict": "confirmed", "severity": "S2", "note": "PLEASE FAIL"}], open(verified, "w"))
+        self.workflow([
+            {"id": "fix", "agent": "demo:helper", "foreach_json": verified, "as": "finding",
+             "where": {"verdict": "confirmed", "severity": ["S1", "S2", "S3"]},
+             "prompt": "fix {{finding.id}} {{finding.note}}"},
+            {"id": "after", "agent": "demo:helper", "needs": ["fix"], "prompt": "never runs"}])
+        # f4's prompt has no note field for f1: a template with no value is an error, so give f1 a note
+        data = json.load(open(verified))
+        for d in data:
+            d.setdefault("note", "")
+        json.dump(data, open(verified, "w"))
+        r = self.ops("run", "demo:flow", "--no-push", check=False)
+        self.assertEqual(r.returncode, 1)
+        run = self.last_run()
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(sorted(i["item"] for i in run["steps"]["fix"]["items"]), ["f1", "f4"])
+        self.assertNotIn("after", run["steps"])
+
+    def test_dry_run_shows_the_plan_and_runs_nothing(self):
+        self.workflow([{"id": "a", "agent": "demo:helper", "foreach": ["x", "y"], "prompt": "do {{item}}"}])
+        r = self.ops("run", "demo:flow", "--dry-run")
+        self.assertIn("[demo:helper] do x", r.stdout)
+        self.assertIn("dry-run", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
