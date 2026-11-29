@@ -279,6 +279,65 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("NO  registry clone: none", r.stdout)
 
+    def repo_dir(self, name):
+        # a working copy whose origin is github.com/<name> (never fetched: only its URL is read)
+        d = os.path.join(self.tmp, "work", name.replace("/", "_"))
+        if os.path.isdir(os.path.join(d, ".git")):
+            return d
+        os.makedirs(d, exist_ok=True)
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(["git", "-C", d, "remote", "add", "origin", f"https://github.com/{name}.git"], check=True)
+        return d
+
+    def hook_end(self, sid, cwd):
+        path = self.write_session(sid, sub=False)
+        self.ops("hook", "end", stdin=json.dumps({"session_id": sid, "transcript_path": path, "cwd": cwd}))
+        return os.path.exists(os.path.join(self.reg, "traces", "2026", "11", sid + ".json"))
+
+    def test_the_policy_decides_which_repos_are_traced(self):
+        # No policy: every session, as before
+        self.assertTrue(self.hook_end("p-0", self.repo_dir("lab/private-code")))
+        self.ops("policy", "--trace-repos", "me/*")
+        self.assertIn('"me/*"', self.ops("policy").stdout)
+        self.assertTrue(self.hook_end("p-1", self.repo_dir("me/tools")))
+        self.assertFalse(self.hook_end("p-2", self.repo_dir("lab/other-code")))
+        self.assertFalse(self.hook_end("p-3", self.tmp))  # outside a repo: not unless "none" is listed
+        self.ops("policy", "--trace-repos", "me/*", "none")
+        self.assertTrue(self.hook_end("p-4", self.tmp))
+        # asked for by hand, a repo outside the policy is traced, with a note
+        r = self.ops("trace", "--transcript", self.write_session("p-5", sub=False), "--cwd",
+                     self.repo_dir("lab/other-code"))
+        self.assertIn("isn't in the registry's trace_repos", r.stderr)
+        # the policy is in the registry, so every machine follows it
+        self.assertIn("agentops.json", self.remote_files())
+
+    def test_prune_removes_traces_outside_the_policy_and_their_digests(self):
+        self.assertTrue(self.hook_end("q-1", self.repo_dir("lab/code")))
+        self.assertTrue(self.hook_end("q-2", self.repo_dir("me/tools")))
+        lab = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "q-1.json")))
+        self.ops("policy", "--trace-repos", "me/*")
+        self.assertIn("would remove 1", self.ops("prune", "--dry-run").stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.reg, "traces", "2026", "11", "q-1.json")))
+        out = self.ops("prune").stdout
+        self.assertIn("removed 1", out)
+        self.assertIn("lab/code", out)
+        self.assertFalse(os.path.exists(os.path.join(self.reg, "traces", "2026", "11", "q-1.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.reg, "objects", lab["digest"][:2], lab["digest"][2:])))
+        self.assertTrue(os.path.exists(os.path.join(self.reg, "traces", "2026", "11", "q-2.json")))
+
+    def test_doctor_shows_the_policy_and_the_newest_trace_by_its_own_time(self):
+        plugins = os.path.join(self.home, ".claude", "plugins")
+        os.makedirs(plugins, exist_ok=True)
+        json.dump({"version": 2, "plugins": {"agentops@tools": [{"version": "9"}]}},
+                  open(os.path.join(plugins, "installed_plugins.json"), "w"))
+        self.assertIn("traces: every session", self.ops("doctor").stdout)
+        self.hook_end("r-1", self.repo_dir("me/tools"))
+        stamp = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "r-1.json")))["updated"]
+        self.ops("policy", "--trace-repos", "me/*")
+        out = self.ops("doctor").stdout
+        self.assertIn("traces: sessions in me/*", out)
+        self.assertIn("newest trace: " + stamp, out)
+
     # ---------------------------------------------------------------- metrics
 
     def test_metrics_from_traces_and_events(self):
