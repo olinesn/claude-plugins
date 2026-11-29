@@ -18,7 +18,7 @@
       "name": "mutation",
       "source": "./plugins/mutation",
       "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "name": "redteam",
@@ -30,7 +30,7 @@
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.2"
+      "version": "0.1.3"
     }
   ]
 }

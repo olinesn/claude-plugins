@@ -1,0 +1,10 @@
+# ruff (https://docs.astral.sh/ruff/): run `ruff check .` from here before a PR; CI runs it too.
+# Checks that find bugs or dead code, no style.
+target-version = "py39"
+
+[lint]
+select = [
+	"E9", # syntax errors
+	"F",  # pyflakes: undefined names, unused imports and variables, redefinitions, f-strings with nothing in them
+	"B",  # bugbear: likely bugs (a closure over a loop variable, a mutable default argument, ...)
+]

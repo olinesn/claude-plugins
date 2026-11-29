@@ -19,7 +19,7 @@ survived (tests passed: a gap, or an equivalent mutant), invalid (did not apply 
 does not compile; not counted).
 """
 import argparse, concurrent.futures as cf, json, os, re, shutil, signal
-import statistics, subprocess, sys, tempfile, threading, time
+import statistics, subprocess, sys, threading, time
 
 IGNORE = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".venv*", "venv", "node_modules",
                                 ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
