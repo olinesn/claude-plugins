@@ -40,7 +40,7 @@ fuzz check --root <repo> --tests "<python> -m pytest -q -p no:cacheprovider test
 
 It runs the properties twice under `ci`. They must give the same result both times, or they would flake. If `ci` already fails, that's a finding: go to step 4.
 
-Then **check every platform in the CI matrix**: Windows and macOS runners as well as Linux. Generators that build file names or paths have to follow each platform's rules ("Every platform CI runs" in `properties.md`). If the session can only run Linux, test the other platforms' branch of the generators by forcing its flag on in a scratch copy of the test file. Then watch the PR's checks on the real runners before you call the PR done.
+Then **check every platform in the CI matrix**: Windows and macOS runners as well as Linux. Generators that build file names or paths have to follow each platform's rules ("Every platform CI runs" in `properties.md`). If the session can only run Linux, test the other platforms' branch of the generators by forcing its flag on in a scratch copy of the test file. That checks the generators' filters only. It can't check the filesystem (case-insensitive names) or the default encoding, so watch the PR's checks on the real runners before you call the PR done.
 
 ## 3. Explore
 
