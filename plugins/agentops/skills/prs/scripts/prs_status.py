@@ -111,15 +111,24 @@ def verdict(pr):
     if pr["mergeable_state"] == "dirty":
         inner = "conflict"
     else:
-        failing = [n for n, c in pr["checks"].items() if c not in PASS and c not in ("running", "missing")]
+        waiting = ("running", "missing", "cancelled")
+        failing = [n for n, c in pr["checks"].items() if c not in PASS and c not in waiting]
+        # A cancelled run is usually a runner outage or a newer push, not a broken check: re-run it, don't fix code
+        cancelled = [n for n, c in pr["checks"].items() if c == "cancelled"]
         if failing:
             inner = "failing: " + ", ".join(failing)
+        elif cancelled:
+            inner = "cancelled: " + ", ".join(cancelled) + " (re-run)"
+        elif pr["behind_by"] is None:
+            inner = "behind: unknown"  # the compare call failed, so nobody knows
         elif pr["behind_by"]:
             inner = "behind: update"
         elif any(c in ("running", "missing") for c in pr["checks"].values()) or pr["mergeable_state"] == "unknown":
             inner = "checks running"
         elif not pr["checks"] and pr["required"] is None:
             inner = "checks running"  # nothing has reported yet
+        elif pr["mergeable_state"] == "blocked" and not pr["draft"]:
+            inner = "blocked: review or rule"  # checks pass and it's current, but a review or rule still holds it
     if pr["draft"]:
         return "draft" + ("; " + inner if inner else "")
     return inner or "ready (as of %s@%s)" % (pr["base"], pr["base_sha"][:7])

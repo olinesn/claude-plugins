@@ -27,7 +27,10 @@ Each line is: number, head branch, short head sha, draft or ready, `behind_by` a
 | `ready (as of <base>@<sha>)` | Up to date with that base commit, required checks pass, no conflict | Tell the owner it can be merged |
 | `behind: update` | The base moved since the branch was last updated | Merge the base into the branch, or run with `--update` |
 | `checks running` | A required check is still running or hasn't reported yet (`missing`) | Wait and check again |
-| `failing: <check>` | A required check failed, timed out or was cancelled | Read that check's log and fix the cause |
+| `failing: <check>` | A required check failed or timed out | Read that check's log and fix the cause |
+| `cancelled: <check> (re-run)` | A required check was cancelled: usually no runner was free, or a newer push replaced it | Re-run it (`gh api -X POST repos/<o>/<r>/actions/runs/<run_id>/rerun-failed-jobs`); don't change code for it |
+| `behind: unknown` | GitHub couldn't compare the branch with its base | Check the branch by hand |
+| `blocked: review or rule` | Checks pass and the branch is current, but a required review or a branch rule still holds it | Tell the owner what it waits for |
 | `conflict` | The branch conflicts with the base | Merge the base in and resolve the conflict |
 | `draft; ...` | The PR is still a draft; the rest says how its CI is doing | Finish the fix, then mark it ready |
 

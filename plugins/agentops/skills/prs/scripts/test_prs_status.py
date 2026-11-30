@@ -127,6 +127,20 @@ class PrsStatus(unittest.TestCase):
         # reads only: no update without --update
         self.assertFalse([c for c in self.calls() if "PUT" in c])
 
+    def test_cancelled_unknown_behind_and_blocked(self):
+        fx = Fixture()
+        cancelled = pr(1, "x/a", "1" * 40)
+        unknown = pr(2, "x/b", "2" * 40)
+        blocked = pr(3, "x/c", "3" * 40)
+        fx.pr(cancelled, runs=[run_("tests", "success"), run_("macos", "cancelled")])
+        fx.pr(unknown, runs=[run_("tests", "success")])
+        del fx.f["repos/%s/compare/dev...%s" % (R, "2" * 40)]  # compare fails: 404
+        fx.pr(blocked, mergeable_state="blocked", runs=[run_("tests", "success")])
+        out = self.lines(self.run_tool(fx, [cancelled, unknown, blocked]))
+        self.assertTrue(out[1].endswith("-> cancelled: macos (re-run)"), out[1])
+        self.assertTrue(out[2].endswith("behind=? merge=clean tests=success -> behind: unknown"), out[2])
+        self.assertTrue(out[3].endswith("-> blocked: review or rule"), out[3])
+
     def test_no_required_checks_uses_every_check_and_statuses(self):
         fx = Fixture()  # rules and protection both unreadable (404)
         a = pr(1, "fix/a", "a" * 40)
