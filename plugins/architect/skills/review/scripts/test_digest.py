@@ -92,5 +92,26 @@ class DigestTest(unittest.TestCase):
         self.assertIn("time waiting on the user", out)
 
 
+
+class HooksTest(unittest.TestCase):
+    """The rules the plugin gives every session at start."""
+    ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+
+    def test_each_session_start_file_exists(self):
+        hooks = json.load(open(os.path.join(self.ROOT, "hooks", "hooks.json")))
+        cmds = [h["command"] for g in hooks["hooks"]["SessionStart"] for h in g["hooks"]]
+        self.assertTrue(any("in-lab.md" in c for c in cmds))
+        for c in cmds:
+            path = c.split('"')[1].replace("${CLAUDE_PLUGIN_ROOT}", self.ROOT)
+            self.assertTrue(os.path.isfile(path), path)
+
+    def test_in_lab_rule(self):
+        text = open(os.path.join(self.ROOT, "hooks", "in-lab.md")).read()
+        for part in ("`In the lab:`", "SSH or Remote Desktop", '"Coordinator: work across agents"',
+                     "mine: true", "send_message", "do not archive this session",
+                     "the rig or place", "what to tell which session afterwards", "the date it was first asked"):
+            self.assertIn(part, text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,10 +23,21 @@ The working agent starts the architect with nothing but a focus. The architect b
 
 The skill also tells the working agent to suggest a review at three points: after writing a plan, after going around the same problem two or three times, and before calling a multi-step build done.
 
+## In-lab steps
+
+The plugin also gives every session one rule (`hooks/in-lab.md`, read at session start). An *in-lab step* is anything only the owner can do in person: a cable or other hardware, a calibration or recording at a rig, a console login, or something they must see on site. Steps done over SSH or Remote Desktop don't count. Before a session wraps up, archives itself or reports that nothing is left on its side, it:
+
+1. Lists each open in-lab step in its final message under a section titled exactly `In the lab:`. Each item gives the task, the rig or place, what to tell which session afterwards, and the date it was first asked.
+2. Sends that same section with `send_message` to the session titled "Coordinator: work across agents", if one exists (found with `list_sessions`, `mine: true`). The coordinator keeps the owner's in-lab list. With no coordinator, the final message is enough.
+3. Does not archive itself while an in-lab step is open and not handed off.
+
+Why: a session that archived itself with an open step at the rig left that step in no list anywhere, and the owner had to remember it alone. The architect also checks for this when it reviews a session that is wrapping up.
+
 ## Contents
 
 | Path | What it is |
 |---|---|
+| `hooks/session-start.md`, `hooks/in-lab.md` | The rules every session is given at start: when to offer a review, and how to hand off in-lab steps |
 | `agents/architect.md` | The reviewer's rubric: how it works, what it must do, and the report format |
 | `skills/review/SKILL.md` | The `/architect:review` command |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, and caps the size |
