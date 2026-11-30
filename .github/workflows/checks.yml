@@ -31,10 +31,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest hypothesis==6.170.24
       - name: architect
         run: python plugins/architect/skills/review/scripts/test_digest.py
       - name: mutation
         run: python plugins/mutation/skills/run/scripts/test_mutate.py
       - name: agentops
         run: python plugins/agentops/skills/ops/scripts/test_agentops.py
+      - name: fuzz
+        run: python plugins/fuzz/skills/run/scripts/test_fuzz.py

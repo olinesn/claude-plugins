@@ -10,6 +10,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 /plugin install mutation@olinesn-tools
 /plugin install redteam@olinesn-tools
 /plugin install agentops@olinesn-tools
+/plugin install fuzz@olinesn-tools
 ```
 
 ## Plugins
@@ -20,6 +21,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 | [mutation](plugins/mutation) | Targeted mutation testing. Run `/mutation:run <file>` to plant realistic bugs in one file, run its tests against each, and see which bugs they miss, with the test that would catch each one. |
 | [redteam](plugins/redteam) | Adversarial stress testing. Run `/redteam:attack <area>`: 4 red-team agents try to break the area's promises and prove each break with a failing test, a verifier keeps the real ones, and fixers open one PR per break. |
 | [agentops](plugins/agentops) | Your agent registry, object store, session traces, metrics and workflow runner, in a private git repo. `/agentops:ops`, or the `agentops` CLI. |
+| [fuzz](plugins/fuzz) | Fuzz testing with Hypothesis. Run `/fuzz:run <module>` to write rules the code must keep for every input, let thousands of generated inputs try to break them, pin each failure, and leave the properties running in CI without flaking. |
 
 ## Adding a plugin
 
@@ -27,6 +29,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 2. Add an entry to `.claude-plugin/marketplace.json`.
 3. Run `claude plugin validate .` and `ruff check .` from the repository root.
 4. If it has scripts, give them tests and add them to `.github/workflows/checks.yml`.
+5. If it's a testing plugin, run it on the canaries in `canaries.json` that name it: it has to find those known bugs again without being told what they are.
 
 ## License
 
