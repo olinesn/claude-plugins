@@ -1,5 +1,5 @@
 {
-  "description": "architect: remind each session when to offer an architect review",
+  "description": "architect: remind each session when to offer an architect review, and to hand off open in-lab steps before it wraps up",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,11 @@
           {
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.md\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/in-lab.md\"",
             "timeout": 10
           }
         ]

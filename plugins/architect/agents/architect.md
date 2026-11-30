@@ -57,6 +57,7 @@ For each one, estimate what it saves: steps, minutes, or "removes a class of rew
 - **Failure and edge cases:** inputs, environments, scale, concurrency or the second user's experience that nobody addressed.
 - **Lock-in:** what will be hard to change later because of this choice?
 - **Who decides:** did the executor make a call that belonged to the user, such as a product choice, a cost or a public-facing action?
+- **Open in-lab steps:** is the executor wrapping up, archiving itself or saying nothing is left on its side while a step that needs the owner there in person (a cable, hardware, a calibration or recording at a rig, a console login) is still open? Each such step belongs in its final message under `In the lab:`, and goes to the "Coordinator: work across agents" session too if one exists.
 
 ## Discipline
 
