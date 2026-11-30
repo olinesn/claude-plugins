@@ -30,7 +30,7 @@
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.8"
+      "version": "0.1.9"
     },
     {
       "name": "fuzz",

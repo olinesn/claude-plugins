@@ -1,6 +1,6 @@
 ---
 name: prs
-description: Status of every open pull request in a repo, one line each - draft or ready, how far behind its base, each required check, mergeability, and a verdict (ready, behind, checks running, failing, conflict, draft). Optionally brings behind PRs up to date. Use when the user says /agentops:prs, asks which PRs are ready, out of date or failing, says a PR was merged, or at each check-in while PRs you opened are waiting for review.
+description: Status of every open pull request in a repo, one line each - draft or open, how far behind its base, each required check, mergeability, and a verdict (ready, behind, checks running, failing, conflict, draft). Optionally brings behind PRs up to date. Use when the user says /agentops:prs, asks which PRs are ready, out of date or failing, says a PR was merged, or at each check-in while PRs you opened are waiting for review.
 ---
 
 # PR status
@@ -15,12 +15,12 @@ With no `owner/repo` it uses the current checkout's `origin`. It prints the base
 
 ```
 olinesn/campy into dev: required checks: tests (ubuntu), tests (windows)
-#579 redteam/r7 3f2a9c1 ready behind=0 merge=clean tests (ubuntu)=success tests (windows)=success -> ready (as of dev@8e01d4b)
-#581 redteam/r9 a41c0d2 ready behind=2 merge=behind tests (ubuntu)=success tests (windows)=success -> behind: update
+#579 redteam/r7 3f2a9c1 open behind=0 merge=clean tests (ubuntu)=success tests (windows)=success -> ready (as of dev@8e01d4b)
+#581 redteam/r9 a41c0d2 open behind=2 merge=behind tests (ubuntu)=success tests (windows)=success -> behind: update
 #582 redteam/r11 77b9e10 draft behind=0 merge=draft tests (ubuntu)=running tests (windows)=missing -> draft; checks running
 ```
 
-Each line is: number, head branch, short head sha, draft or ready, `behind_by` against the base, GitHub's `mergeable_state`, each required check's conclusion, and the verdict.
+Each line is: number, head branch, short head sha, `draft` or `open` (open means not a draft; only the verdict says whether it can be merged), `behind_by` against the base, GitHub's `mergeable_state`, each required check's conclusion, and the verdict.
 
 | Verdict | Meaning | What to do |
 |---|---|---|
