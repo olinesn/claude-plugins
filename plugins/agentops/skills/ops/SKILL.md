@@ -59,6 +59,10 @@ Tools and skills record their outcomes so metrics can follow them over time:
 
 Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'`. Then run `agentops sync`.
 
+## Open pull requests
+
+The plugin's `prs` skill (`/agentops:prs`) prints one line per open PR in a repo: draft or ready, how far behind its base, each required check, mergeability and a verdict. **Run it every time the owner says a PR was merged, and at each check-in while PRs you opened are open**, so you find a PR that fell behind or failed a check before the owner has to tell you. Its skill says how.
+
 ## Workflows (orchestration)
 
 `agentops run <workflow>[@<version>] -i key=value ... [--dry-run]` runs a registered workflow.

@@ -22,6 +22,7 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 | **Registry** | Agents, skills, workflows and policies (`CLAUDE.md` files) as `name@version`, each pointing to an object. Publishing the same version with different content is refused | `refs/` |
 | **Traces** | Hooks summarize every session in the repos the registry's policy lists (`agentops.json`, set with `agentops policy`): time, tokens, models, tools, errors, the subagents and skills used, and the plugin versions installed. The full transcript is kept as a *redacted digest* | `traces/` |
 | **Metrics** | `agentops metrics`: usage, cost signals, each agent's performance, and outcomes over time (mutation scores, red-team confirm rates, PRs) | computed from `traces/` and `events/` |
+| **PR status** | `/agentops:prs`: one line per open PR saying whether it is ready to merge, and if not why (behind its base, a check running or failing, a conflict, still a draft) | reads GitHub only |
 | **Orchestration** | `agentops run <workflow>` runs a workflow definition from the registry. Steps fan out in parallel, each step is a headless Claude run pinned to an exact agent version, and every step is traced and linked to the run | `runs/` |
 
 ## Choices and why
@@ -37,6 +38,9 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 | `skills/ops/SKILL.md` | How Claude uses it (`/agentops:ops`) |
 | `skills/ops/scripts/agentops.py` | The CLI: `init`, `put`/`get`, `publish`, `ls`/`show`/`diff`, `trace`, `hook`, `event`, `sync`, `metrics`, `run` |
 | `skills/ops/scripts/test_agentops.py` | Its tests (`python3 test_agentops.py`), run against a local stand-in remote and a fake `claude` |
+| `skills/prs/SKILL.md` | `/agentops:prs`: the status of every open PR, and when agents should check it |
+| `skills/prs/scripts/prs_status.py` | One line per open PR: draft, `behind_by`, required checks, `mergeable_state`, verdict; `--update` brings behind PRs up to date. REST through `gh api`, standard library, Python 3.9+ |
+| `skills/prs/scripts/test_prs_status.py` | Its tests (`python3 test_prs_status.py`), run against a stub `gh` with no network |
 | `hooks/hooks.json` | SessionStart: say so when no registry is set up. Stop: update this session's trace. SessionEnd: push it |
 
 ## License

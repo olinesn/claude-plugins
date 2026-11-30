@@ -13,6 +13,7 @@ The aim is to find the ways an area of software breaks its promises **under cond
 - **Base:** the branch PRs target. Use the repo's default branch, or what its `CLAUDE.md` says.
 - **Out directory:** a scratch directory outside the repo, `<out>`, with subfolders `wt/`, `findings/` and `repro/`.
 - **Test command:** the project's, from its CI config or README.
+- **PR status:** if the `agentops` plugin is installed, load its `prs` skill (`/agentops:prs`) for the full path of `prs_status.py`, and call it `prs-status` below. It prints one line per open PR with a verdict: ready, behind, checks running, failing, conflict or draft.
 - **Baseline:** run the tests for the area once on the base commit. Write down any that already fail, so nobody later blames them on a fix.
 
 ## 1. Contract
@@ -64,21 +65,25 @@ Finding: <its entry from verified.json, pasted whole>
 Contract: <out>/contract.md
 Repo: <owner/name>   Base: <base branch>
 Test command: <command>
+PR status: python3 <path>/prs_status.py
 ```
+
+Fixers open each PR as a **draft** and mark it ready for review only once the fix is final and its CI passes, so a temporary or diagnostic commit never sits on a PR the owner might merge. Tell the owner that only PRs marked ready are for review.
 
 Fixers run at the same time on one machine, so keep their test workers together at or below its CPU count (`nproc`): tell each fixer how many it may use. The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
 
 If two fixes touch the same lines, say so in both PRs. The owner merges them one at a time.
 
 While fixers run and the owner merges:
-- **After each merge, tell every fixer still running that the base moved** (SendMessage), naming the files the merged PR touched, so it merges the new base before its PR.
+- **Every time the owner says a PR was merged, and at each check-in, run `prs-status <owner/name> --head-prefix redteam/`** (or, without agentops, read each PR's `behind_by`, check runs and `mergeable_state` with `gh api`). A merge can leave every other PR behind its base or in conflict, and a check can fail while nobody is looking: find these before the owner has to tell you. Report each PR's verdict in one line.
+- **After each merge, tell every fixer still running that the base moved** (SendMessage), naming the files the merged PR touched, so it merges the new base before its PR. A fixer that has already finished doesn't hear this: for its PR, `behind: update` means merging the base in (`prs-status --update` does this when there's no conflict), and `conflict` means resolving it in that PR's worktree.
 - **Follow the repo's rules for anything a merged PR changes beyond code.** Some repos publish pages from their docs and ask for a republish after each merge (campy's `CLAUDE.md` does).
 - **Check each PR's CI.** When a fixer's PR fails CI, send the failure back to that fixer, with the log's failing assertion. Don't fix it yourself in parallel.
 
 ## 5. Report and clean up
 
 Give the user:
-- a table of findings, with id, severity, promise, verdict, and PR link or reason;
+- a table of findings, with id, severity, promise, verdict, and PR link (with its `prs-status` verdict) or reason;
 - the ideas that held up, meaning where the code is strong;
 - what is left: S4 findings, `needs-human` items and anything out of scope.
 
