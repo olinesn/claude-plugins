@@ -163,7 +163,7 @@ def fmt(r):
     checks = " ".join("%s=%s" % kv for kv in sorted(r["checks"].items())) or "no checks"
     behind = "?" if r["behind_by"] is None else str(r["behind_by"])
     return "#%d %s %s %s behind=%s merge=%s %s -> %s" % (
-        r["number"], r["head"], r["sha"][:7], "draft" if r["draft"] else "ready", behind,
+        r["number"], r["head"], r["sha"][:7], "draft" if r["draft"] else "open", behind,
         r["mergeable_state"], checks, r["verdict"])
 
 

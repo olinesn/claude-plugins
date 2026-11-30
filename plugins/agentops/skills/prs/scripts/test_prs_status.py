@@ -115,7 +115,7 @@ class PrsStatus(unittest.TestCase):
         out = self.lines(r)
         self.assertIn("required checks: tests", r.stdout)
         # only the required check counts; a re-run's latest result wins
-        self.assertEqual(out[1], "#1 redteam/a 1111111 ready behind=0 merge=clean tests=success "
+        self.assertEqual(out[1], "#1 redteam/a 1111111 open behind=0 merge=clean tests=success "
                                  "-> ready (as of dev@bbbbbbb)")
         self.assertTrue(out[2].endswith("behind=3 merge=behind tests=success -> behind: update"), out[2])
         self.assertTrue(out[3].endswith("-> failing: tests"), out[3])
