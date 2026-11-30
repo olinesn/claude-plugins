@@ -11,9 +11,9 @@ The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/fuzz.py`, called **`fuzz`** belo
 
 ## 0. Set the repo up, once (in the first PR)
 
-1. **Hypothesis, pinned, for every Python the repo's CI runs.** The newest Hypothesis differs across Python versions: in November 2026, 3.9 tops out at 6.141.1, while 3.10 and later have 6.170.x. Pin with markers wherever the repo installs its test dependencies (the CI workflow's install line, a requirements file or a test extra):
-   `"hypothesis==6.170.24; python_version >= '3.10'" "hypothesis==6.141.1; python_version < '3.10'"`
-   Pinning matters because a new Hypothesis can generate different inputs, which in CI would mean new failures nobody changed code for.
+1. **Hypothesis, pinned, for every Python the repo's CI runs.** Pinning matters because a new Hypothesis can generate different inputs, which in CI would mean new failures nobody changed code for. Pin it wherever the repo installs its test dependencies: the CI workflow's install line, a requirements file or a test extra. Read the CI matrix first, then check each of its Pythons against PyPI's `Requires-Python` for the version you pin. **Don't assume a pin works on a Python from the version number alone.** In November 2026 the newest release was 6.170.24, which needs Python 3.11 or newer; 3.10's newest was 6.168.5, and 3.9's was 6.141.1. If the matrix only has 3.11 and newer, one pin covers it: `hypothesis==6.170.24`. Otherwise add one marker per Python:
+   `"hypothesis==6.170.24; python_version >= '3.11'" "hypothesis==6.168.5; python_version == '3.10'" "hypothesis==6.141.1; python_version < '3.10'"`
+   To check a pin, run `pip download --no-deps "hypothesis==<v>" --python-version <x.y> --only-binary=:all: -d <scratch>` once for each Python in the matrix.
 2. **Two profiles, in the tests' `conftest.py`:**
    ```python
    import os
@@ -39,6 +39,8 @@ fuzz check --root <repo> --tests "<python> -m pytest -q -p no:cacheprovider test
 ```
 
 It runs the properties twice under `ci`. They must give the same result both times, or they would flake. If `ci` already fails, that's a finding: go to step 4.
+
+Then **check every platform in the CI matrix**: Windows and macOS runners as well as Linux. Generators that build file names or paths have to follow each platform's rules ("Every platform CI runs" in `properties.md`). If the session can only run Linux, test the other platforms' branch of the generators by forcing its flag on in a scratch copy of the test file. That checks the generators' filters only. It can't check the filesystem (case-insensitive names) or the default encoding, so watch the PR's checks on the real runners before you call the PR done.
 
 ## 3. Explore
 
