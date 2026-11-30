@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "fuzz",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fuzz testing with Hypothesis property tests: rules the code must keep for every input, thousands of generated inputs to break them, every failure pinned, and the properties left running in CI without flaking.",
   "author": {
     "name": "olinesn"

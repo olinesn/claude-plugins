@@ -38,6 +38,22 @@ Hypothesis's defaults find little in real code. Build inputs that look like the 
 - **Arrays:** zero rows, one row, NaN rows, the wrong dtype or shape where a caller could pass one.
 - **Files:** empty, truncated, written by another tool, with extra or missing columns, with a byte-order mark.
 
+### Every platform CI runs
+
+A property runs on every OS in the repo's CI matrix, so its generators have to produce inputs that are real on each OS. Otherwise CI fails on inputs that can't occur. Names and paths differ the most:
+- **Windows** can't hold `\ / : * ? " < > |`, control characters, a trailing dot or space, or device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`, with or without an extension). By default a whole path is limited to 260 characters. A backslash is a separator there, not a character.
+- **Windows and macOS** ignore case by default: `Camera0` and `camera0` are one folder. Two names in one tree must differ in more than case.
+
+Keep these inputs wherever they're real: they find bugs on Linux. Gate them, don't drop them:
+```python
+WINDOWS = os.name == "nt"
+def same(name):  # the key that makes two names one file on this system
+    return name.casefold() if WINDOWS or sys.platform == "darwin" else name
+names = ....filter(_ok)  # _ok rejects what this OS can't hold
+st.lists(names, unique_by=same)
+```
+A pinned `@example` that only exists on some systems, such as a name with a backslash, gets a guard in the test that returns early where it can't be built, with a comment saying why.
+
 Use `@composite` or `builds()` to assemble realistic objects, and `assume()` only for rare exclusions. A filter that throws away most inputs makes Hypothesis fail its own health check.
 
 ## Two profiles: never flaky in CI
