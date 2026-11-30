@@ -32,7 +32,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 - **Realistic faults only.** Faults are injected where the world controls things (the filesystem, subprocesses, the clock, OS errors), not by monkeypatching internals into states real code can't reach.
 - **Separate roles.** Attackers are rewarded for finding breaks, so a verifier that has no stake in them filters what they report before anything turns into a PR.
 - **One PR per finding.** Each fix is small and can be reviewed on its own, and you merge.
-- **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. The PR stays a draft until those are gone and CI passes, so anything marked ready can be merged as it is.
+- **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. They revert them (no force-pushes), and the PR stays a draft until its final diff holds only the fix and its test and CI passes. Merge fixer PRs with **squash**, so the reverted commits never reach your base branch; a fixer says so in the PR when the repo also allows merge commits.
 - **PR status after every merge.** With the `agentops` plugin installed, the orchestrator runs `/agentops:prs` each time you say a PR was merged, and brings PRs that fell behind up to date or reports their failing check before you have to.
 
 ## Contents
