@@ -22,7 +22,7 @@ Adversarial stress testing with agents. Several red-team agents each try to make
 | Contract | you + Claude | List the area's promises (C1, C2, …) with their sources, its entry points and what's out of scope |
 | Attack | 4 `red-team` agents, in parallel, each in its own git worktree | **inputs** (hostile or edge-case data), **environment** (full disk, locked files, missing tools, dropped shares), **lifecycle** (killed partway, restarts, concurrency), **contract** (falsify each documented claim). Each finding needs a failing reproducer test |
 | Verify | 1 `verifier` agent | Reruns each reproducer three times on clean code and rejects test bugs, impossible states, faults specific to this machine and duplicates. It also re-rates severity |
-| Fix | 1 `fixer` agent per confirmed S1–S3 finding | Writes a regression test (red), fixes the root cause (green), runs the related tests, follows the repo's own rules, and opens one PR |
+| Fix | 1 `fixer` agent per confirmed S1–S3 finding | Writes a regression test (red), fixes the root cause (green), runs the related tests, follows the repo's own rules, and opens one PR as a draft. It marks the PR ready for review only when the fix is final and CI passes, so no temporary commit sits on a PR you might merge |
 
 Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a false success or failure · **S3** a crash or hang with a visible error · **S4** a misleading message, or a minor problem.
 
@@ -32,6 +32,8 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 - **Realistic faults only.** Faults are injected where the world controls things (the filesystem, subprocesses, the clock, OS errors), not by monkeypatching internals into states real code can't reach.
 - **Separate roles.** Attackers are rewarded for finding breaks, so a verifier that has no stake in them filters what they report before anything turns into a PR.
 - **One PR per finding.** Each fix is small and can be reviewed on its own, and you merge.
+- **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. The PR stays a draft until those are gone and CI passes, so anything marked ready can be merged as it is.
+- **PR status after every merge.** With the `agentops` plugin installed, the orchestrator runs `/agentops:prs` each time you say a PR was merged, and brings PRs that fell behind up to date or reports their failing check before you have to.
 
 ## Contents
 
@@ -40,7 +42,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 | `skills/attack/SKILL.md` | The `/redteam:attack` workflow |
 | `agents/red-team.md` | The attacker: the lenses, how to prove a break, the findings format |
 | `agents/verifier.md` | The skeptic: reproduce, check realism, deduplicate, give verdicts |
-| `agents/fixer.md` | Red/green fix and one PR |
+| `agents/fixer.md` | Red/green fix and one PR, draft until final |
 
 ## License
 

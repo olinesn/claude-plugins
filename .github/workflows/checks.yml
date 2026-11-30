@@ -38,5 +38,24 @@ jobs:
         run: python plugins/mutation/skills/run/scripts/test_mutate.py
       - name: agentops
         run: python plugins/agentops/skills/ops/scripts/test_agentops.py
+      - name: agentops prs-status
+        run: python plugins/agentops/skills/prs/scripts/test_prs_status.py
       - name: fuzz
         run: python plugins/fuzz/skills/run/scripts/test_fuzz.py
+
+  tests-macos:
+    # The owner runs these plugins on a Mac, whose system python3 may be 3.9 (Xcode command line tools).
+    # The scripts that run there use only the standard library, git and gh, so no pip install.
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: agentops
+        run: python plugins/agentops/skills/ops/scripts/test_agentops.py
+      - name: agentops prs-status
+        run: python plugins/agentops/skills/prs/scripts/test_prs_status.py
+      - name: architect
+        run: python plugins/architect/skills/review/scripts/test_digest.py
