@@ -607,6 +607,82 @@ def cmd_sync(a):
     print(sync(registry_path(), a.message, push=not a.no_push))
 
 
+# ---------------------------------------------------------------- in-lab steps
+# The rule (hooks/in-lab.md, also read at session start): a session lists each open step that needs the owner in
+# person under `In the lab:` before it wraps up or archives itself. These two checks remind it once each, at the
+# moments the rule is about; after that they let it be.
+IN_LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks", "in-lab.md")
+LAB_TITLE = "In the lab:"
+WRAP_UP = re.compile(r"\barchiv(e|es|ed|ing)\b|nothing (else |more )?(is )?(left|remaining|to do)|"
+                     r"no (more|further) (work|steps)|\bwrap(ping)? (this |it )?up\b|that'?s everything|"
+                     r"all (\w+ )?(prs|pull requests) (are |have been )?merged|"
+                     r"(work|task|everything) is (done|complete|finished)", re.I)
+
+
+def in_lab_rule():
+    try:
+        return open(IN_LAB).read().strip()
+    except OSError:
+        return "list every open in-lab step under `In the lab:` in your final message"
+
+
+def remind_once(sid, kind):
+    """True the first time for this session and kind, False after that."""
+    d = os.path.join(HOME, "in-lab")
+    os.makedirs(d, exist_ok=True)
+    mark = os.path.join(d, re.sub(r"[^\w.-]", "_", f"{sid or 'unknown'}-{kind}"))
+    if os.path.exists(mark):
+        return False
+    open(mark, "w").write(iso())
+    return True
+
+
+def wrote_lab_section(path):
+    """Whether an assistant message in the transcript already has the `In the lab:` section."""
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if LAB_TITLE not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                content = (e.get("message") or {}).get("content") if e.get("type") == "assistant" else None
+                parts = [content] if isinstance(content, str) else [c.get("text", "") for c in content or []
+                                                                    if isinstance(c, dict)]
+                if any(LAB_TITLE in t for t in parts if isinstance(t, str)):
+                    return True
+    except (OSError, TypeError):
+        pass
+    return False
+
+
+def in_lab_check(event, data):
+    """The hook's JSON answer, or None to stay silent."""
+    sid = data.get("session_id")
+    if event == "stop":
+        msg = data.get("last_assistant_message") or ""
+        if data.get("stop_hook_active") or LAB_TITLE in msg or not WRAP_UP.search(msg):
+            return None
+        if not remind_once(sid, "stop"):
+            return None
+        return {"decision": "block", "reason": "Your last message reads like a wrap-up but has no `In the lab:` "
+                "section. " + in_lab_rule() + " Add the section now (or `In the lab: none.`), then stop."}
+    if event == "archive":
+        # only a session archiving itself: compare the id after its prefix (cse_..., session_...)
+        target = str((data.get("tool_input") or {}).get("session_id") or "")
+        own = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "")
+        if not own or target.split("_", 1)[-1] != own.split("_", 1)[-1]:
+            return None
+        if wrote_lab_section(data.get("transcript_path") or "") or not remind_once(sid, "archive"):
+            return None
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "Not archived yet. " + in_lab_rule() + " Write the `In the lab:` "
+                "section (or `In the lab: none.`), hand it off, then archive again: the next call goes through."}}
+    return None
+
+
 def cmd_hook(a):
     """Claude Code hooks: never fail the session; problems go to ~/.agentops/hook.log."""
     log = os.path.join(HOME, "hook.log")
@@ -615,6 +691,17 @@ def cmd_hook(a):
         data = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        answer = in_lab_check(a.event, data)
+        if answer:
+            print(json.dumps(answer))
+    except Exception as e:
+        with open(log, "a") as f:
+            f.write(f"{iso()} {a.event} in-lab error: {type(e).__name__}: {e}\n")
+    if a.event == "archive":
+        return
     try:
         reg = registry_path(required=False)
         if not reg or not os.path.isdir(reg):
@@ -1124,7 +1211,7 @@ def main():
     p.add_argument("--cwd")
     p.set_defaults(fn=cmd_trace)
     p = sub.add_parser("hook")
-    p.add_argument("event", choices=("start", "stop", "end"))
+    p.add_argument("event", choices=("start", "stop", "end", "archive"))
     p.set_defaults(fn=cmd_hook)
     p = sub.add_parser("policy", help="show or set the registry's rules (agentops.json)")
     p.add_argument("--trace-repos", nargs="+", help='repos whose sessions are traced: "owner/*", "owner/name", "none"')

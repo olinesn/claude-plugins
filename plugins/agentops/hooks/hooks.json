@@ -1,5 +1,5 @@
 {
-  "description": "agentops: say at session start when nothing is traced; save a trace of each session (every turn), and push it when the session ends",
+  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each",
   "hooks": {
     "Stop": [
       {
@@ -30,6 +30,23 @@
             "type": "command",
             "timeout": 15,
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook start"
+          },
+          {
+            "type": "command",
+            "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/in-lab.md\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*__archive_session",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook archive",
+            "timeout": 15
           }
         ]
       }

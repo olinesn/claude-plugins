@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import json, os, subprocess, sys, tempfile, textwrap, unittest
+import glob, json, os, subprocess, sys, tempfile, textwrap, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -283,6 +283,50 @@ class AgentOps(unittest.TestCase):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         self.assertIn("this session is not traced", self.ops("hook", "start", stdin="{}", env=env).stdout)
         self.assertEqual(self.ops("hook", "start", stdin="{}").stdout, "")  # set up: nothing to say
+
+    # ---------------------------------------------------------------- in-lab steps
+
+    def test_stop_reminds_once_when_a_wrap_up_has_no_lab_section(self):
+        def stop(msg, sid="lab-1", **extra):
+            return self.ops("hook", "stop", stdin=json.dumps(dict(
+                {"session_id": sid, "last_assistant_message": msg}, **extra))).stdout
+        self.assertEqual(stop("Fixed the parser; running the tests next."), "")  # not a wrap-up
+        self.assertEqual(stop("All PRs are merged. In the lab:\n- plug in the camera cable."), "")
+        self.assertEqual(stop("Nothing left on my side.", stop_hook_active=True), "")  # already continuing
+        r = json.loads(stop("All 3 PRs merged; nothing left on my side."))
+        self.assertEqual(r["decision"], "block")
+        self.assertIn("`In the lab:`", r["reason"])
+        self.assertIn("In the lab: none.", r["reason"])
+        self.assertEqual(stop("All 3 PRs merged; nothing left on my side."), "")  # once per session
+        self.assertIn("block", stop("Archiving this session now.", sid="lab-2"))  # another session: its own once
+
+    def test_stop_reminder_needs_no_registry(self):
+        env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
+        r = self.ops("hook", "stop", env=env, stdin=json.dumps(
+            {"session_id": "lab-3", "last_assistant_message": "Work is done; archiving the session."}))
+        self.assertEqual(json.loads(r.stdout)["decision"], "block")
+
+    def test_archive_of_own_session_is_held_once_until_the_lab_section_is_written(self):
+        env = dict(self.env, CLAUDE_CODE_REMOTE_SESSION_ID="cse_ABC")
+        path = os.path.join(self.tmp, "t.jsonl")
+        open(path, "w").write(transcript_lines(secret=False))
+
+        def archive(target, sid="arch-1", e=env):
+            return self.ops("hook", "archive", env=e, stdin=json.dumps({
+                "session_id": sid, "transcript_path": path, "tool_name": "mcp__claude-code-remote__archive_session",
+                "tool_input": {"session_id": target}})).stdout
+        self.assertEqual(archive("session_OTHER"), "")  # archiving another session: not this rule
+        self.assertEqual(archive("session_ABC", e=self.env), "")  # not a cloud session: can't tell, stay out
+        out = json.loads(archive("session_ABC"))["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("`In the lab:`", out["permissionDecisionReason"])
+        self.assertEqual(archive("session_ABC"), "")  # the next call goes through
+        # a session that already wrote the section is never held
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Done.\n\nIn the lab: none."}]}}) + "\n")
+        self.assertEqual(archive("session_ABC", sid="arch-2"), "")
+        self.assertFalse(glob.glob(os.path.join(self.reg, "traces", "*", "*", "arch-*.json")))  # no trace written
 
     def test_doctor_checks_the_setup(self):
         r = self.ops("doctor", check=False)

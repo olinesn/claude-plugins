@@ -33,6 +33,8 @@ The plugin also gives every session one rule (`hooks/in-lab.md`, read at session
 
 Why: a session that archived itself with an open step at the rig left that step in no list anywhere, and the owner had to remember it alone. The architect also checks for this when it reviews a session that is wrapping up.
 
+With no open step, the session writes `In the lab: none.` The agentops plugin gives sessions the same rule and also reminds them at the moment it applies: once when a final message wraps up without the section, and once when a session first tries to archive itself. `tests/test_hooks.py` keeps the two copies of the rule the same.
+
 ## Contents
 
 | Path | What it is |
