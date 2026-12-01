@@ -608,22 +608,16 @@ def cmd_sync(a):
 
 
 # ---------------------------------------------------------------- in-lab steps
-# The rule (hooks/in-lab.md, also read at session start): a session lists each open step that needs the owner in
+# The rule (hooks/in-lab.md, read at session start): a session lists each open step that needs the owner in
 # person under `In the lab:` before it wraps up or archives itself. These two checks remind it once each, at the
 # moments the rule is about; after that they let it be.
-IN_LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks", "in-lab.md")
 LAB_TITLE = "In the lab:"
+ADD_SECTION = ("Add it now: just `In the lab: none.` if nothing needs the owner there in person; otherwise the list and "
+               "the hand-off to the coordinator, as the in-lab rule from session start says.")
 WRAP_UP = re.compile(r"\barchiv(e|es|ed|ing)\b|nothing (else |more )?(is )?(left|remaining|to do)|"
                      r"no (more|further) (work|steps)|\bwrap(ping)? (this |it )?up\b|that'?s everything|"
                      r"all (\w+ )?(prs|pull requests) (are |have been )?merged|"
                      r"(work|task|everything) is (done|complete|finished)", re.I)
-
-
-def in_lab_rule():
-    try:
-        return open(IN_LAB).read().strip()
-    except OSError:
-        return "list every open in-lab step under `In the lab:` in your final message"
 
 
 def remind_once(sid, kind):
@@ -668,7 +662,7 @@ def in_lab_check(event, data):
         if not remind_once(sid, "stop"):
             return None
         return {"decision": "block", "reason": "Your last message reads like a wrap-up but has no `In the lab:` "
-                "section. " + in_lab_rule() + " Add the section now (or `In the lab: none.`), then stop."}
+                "section. " + ADD_SECTION + " Then stop."}
     if event == "archive":
         # only a session archiving itself: compare the id after its prefix (cse_..., session_...)
         target = str((data.get("tool_input") or {}).get("session_id") or "")
@@ -678,8 +672,9 @@ def in_lab_check(event, data):
         if wrote_lab_section(data.get("transcript_path") or "") or not remind_once(sid, "archive"):
             return None
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                "permissionDecisionReason": "Not archived yet. " + in_lab_rule() + " Write the `In the lab:` "
-                "section (or `In the lab: none.`), hand it off, then archive again: the next call goes through."}}
+                "permissionDecisionReason": "Not archived yet: your final message has no `In the lab:` "
+                "section. " + ADD_SECTION + " Then archive again: the next "
+                "call goes through."}}
     return None
 
 

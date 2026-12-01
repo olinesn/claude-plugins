@@ -101,7 +101,8 @@ class HooksTest(unittest.TestCase):
         text = open(os.path.join(self.ROOT, "hooks", "in-lab.md")).read()
         for part in ("`In the lab:`", "SSH or Remote Desktop", '"Coordinator: work across agents"',
                      "mine: true", "send_message", "do not archive this session",
-                     "the rig or place", "what to tell which session afterwards", "the date it was first asked"):
+                     "the rig or place", "what to tell which session afterwards", "the date it was first asked",
+                     "write only `In the lab: none.`", "claude-code-remote", "has_more", "Couldn't check", "not your other replies"):
             self.assertIn(part, text)
 
 

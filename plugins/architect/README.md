@@ -28,7 +28,7 @@ The skill also tells the working agent to suggest a review at three points: afte
 The plugin also gives every session one rule (`hooks/in-lab.md`, read at session start). An *in-lab step* is anything only the owner can do in person: a cable or other hardware, a calibration or recording at a rig, a console login, or something they must see on site. Steps done over SSH or Remote Desktop don't count. Before a session wraps up, archives itself or reports that nothing is left on its side, it:
 
 1. Lists each open in-lab step in its final message under a section titled exactly `In the lab:`. Each item gives the task, the rig or place, what to tell which session afterwards, and the date it was first asked.
-2. Sends that same section with `send_message` to the session titled "Coordinator: work across agents", if one exists (found with `list_sessions`, `mine: true`). The coordinator keeps the owner's in-lab list. With no coordinator, the final message is enough.
+2. If any step is open, sends that same section with `send_message` to the cloud session titled "Coordinator: work across agents", if one exists. It looks with the claude-code-remote `list_sessions` (`mine: true`), reading every page: the desktop app's own session list only shows sessions on that computer. The coordinator keeps the owner's in-lab list. With nothing open, the section is just `In the lab: none.`, with no lookup.
 3. Does not archive itself while an in-lab step is open and not handed off.
 
 Why: a session that archived itself with an open step at the rig left that step in no list anywhere, and the owner had to remember it alone. The architect also checks for this when it reviews a session that is wrapping up.
