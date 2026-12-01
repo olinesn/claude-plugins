@@ -301,6 +301,22 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(stop("All 3 PRs merged; nothing left on my side."), "")  # once per session
         self.assertIn("block", stop("Archiving this session now.", sid="lab-2"))  # another session: its own once
 
+    def test_wrap_up_means_this_session_ending_not_any_mention_of_archive(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agentops_mod", TOOL)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for msg in ("Everything is merged, so this session can be archived whenever you like.",
+                    "Archiving this session now.", "I'll archive the session once CI is green.",
+                    "It's safe to archive.", "Nothing left on my side.", "All 3 PRs merged.",
+                    "That's everything for today.", "Work is done."):
+            self.assertTrue(mod.WRAP_UP.search(msg), msg)
+        for msg in ("I kept it in agentops because its end-of-turn and archive reminders depend on the rule.",
+                    "The hook holds the first archive_session call.", "Read the archived session's events.",
+                    "Archive the check sessions from the sidebar whenever you like.",
+                    "CI is still running; I'll report when it finishes."):
+            self.assertFalse(mod.WRAP_UP.search(msg), msg)
+
     def test_stop_reminder_needs_no_registry(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         r = self.ops("hook", "stop", env=env, stdin=json.dumps(
