@@ -37,6 +37,12 @@
       "source": "./plugins/fuzz",
       "description": "Fuzz testing with Hypothesis property tests: rules the code must keep for every input, thousands of generated inputs to break them, every failure pinned, and the properties left running in CI without flaking.",
       "version": "0.1.1"
+    },
+    {
+      "name": "pr-standards",
+      "source": "./plugins/pr-standards",
+      "description": "The owner's standard for pull request descriptions, as a skill to read before writing one and a hook that holds a pull request once if its description lacks the required headings or an AI disclosure.",
+      "version": "0.1.0"
     }
   ]
 }

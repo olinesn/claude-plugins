@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "pr-standards",
+  "version": "0.1.0",
+  "description": "The owner's standard for pull request descriptions, as a skill to read before writing one and a hook that holds a pull request once if its description lacks the required headings or an AI disclosure.",
+  "author": {
+    "name": "olinesn"
+  },
+  "license": "BSD-3-Clause",
+  "keywords": ["pull-requests", "documentation", "review", "hooks"]
+}

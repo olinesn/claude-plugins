@@ -44,6 +44,8 @@ jobs:
         run: python plugins/agentops/skills/prs/scripts/test_prs_status.py
       - name: fuzz
         run: python plugins/fuzz/skills/run/scripts/test_fuzz.py
+      - name: pr-standards
+        run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
       - name: hooks
         run: python tests/test_hooks.py
 
@@ -63,3 +65,5 @@ jobs:
         run: python plugins/agentops/skills/prs/scripts/test_prs_status.py
       - name: architect
         run: python plugins/architect/skills/review/scripts/test_digest.py
+      - name: pr-standards
+        run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
