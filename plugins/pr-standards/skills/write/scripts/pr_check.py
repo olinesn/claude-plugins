@@ -306,8 +306,7 @@ def check(data):
         return None
     source = "its pull request template" if template else "the default standard"
     reason = (f"Not opened yet: the description lacks {', '.join(gaps)} (required by {source}). "
-              "Rewrite it to the standard in the pr-standards:write skill, then open the pull request again: "
-              "the next call goes through.")
+              "Rewrite it to the standard in the pr-standards:write skill, then open the pull request again.")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
 

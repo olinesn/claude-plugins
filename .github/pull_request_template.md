@@ -16,6 +16,9 @@
 ## Not checked
 <!-- What wasn't tested -->
 
+## Docs
+<!-- What changed in the docs (READMEs, SKILL.md, CLAUDE.md), or that nothing needed to -->
+
 ## Version
 <!-- Each plugin whose version changed, from what to what, in plugin.json and marketplace.json; or "None: no plugin changed" -->
 

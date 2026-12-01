@@ -97,8 +97,9 @@ class Required(Base):
         cmd = f"gh pr create -t T --body {shlex.quote(BARE)}"
         reason = self.denied(bash(cmd, self.repo))
         for part in ('"What went wrong"', '"Change"', '"Checks run"', '"Not checked"', "AI disclosure",
-                     "pr-standards:write", "next call goes through"):
+                     "pr-standards:write", "open the pull request again"):
             self.assertIn(part, reason)
+        self.assertNotIn("goes through", reason)  # not advertised, so a session rewrites rather than retries
         self.assertIsNone(self.denied(bash(cmd, self.repo)))  # the second try goes through
         self.assertIsNotNone(self.denied(bash(cmd + " --head other", self.repo)))  # another PR: held once too
         self.assertIsNotNone(self.denied(bash(cmd, self.repo, sid="s2")))  # another session: held once too

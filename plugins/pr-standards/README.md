@@ -15,12 +15,14 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 
 ## Which headings are required
 
-- **The target repo's own template** (`.github/pull_request_template.md`, or `pull_request_template.md` at the root or in `docs/`): each of its headings, except those whose line says "optional", e.g. `## In short <!-- optional: larger changes -->`. So each repo sets its own extra sections. For a pull request to another repo than the one the session is in, the template is fetched with `gh api`.
+- **The target repo's own template** (`.github/pull_request_template.md`, or `pull_request_template.md` at the root or in `docs/`): each of its headings, except those whose line says "optional", e.g. `## In short <!-- optional: larger changes -->`. So each repo sets its own extra sections. For a pull request to another repo than the one the session is in, only that repo's `.github/pull_request_template.md` is fetched, with `gh api`; a template at its root or in `docs/` isn't found, so the default applies.
 - **Otherwise:** What went wrong, Change, Checks run, Not checked.
 - A few other names count: "Tests" for "Checks run", "Changes" for "Change", "Why" for "What went wrong".
 
 ## Limits
 
+- It checks pull requests as they're opened, not later edits to a description (`gh api -X PATCH .../pulls/N`).
+- The deny message doesn't say that the next call goes through, so a session rewrites the description rather than resending it.
 - It checks headings and the disclosure, not whether the content is good. The skill covers the rest.
 - A body the shell fills in (`--body "$BODY"`, `--body-file -` fed from a pipe) can't be read beforehand: it goes through, and the hook notes it in its log.
 - It never fails a session: it always exits 0, and problems go to `~/.pr-standards/hook.log`.

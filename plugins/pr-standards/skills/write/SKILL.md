@@ -5,7 +5,7 @@ description: The owner's standard for pull request descriptions - outcome title,
 
 # Writing a pull request description
 
-Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading or the AI disclosure, it denies the call once and lists what's missing. Rewrite the body, then open it again; the second call goes through even if something is still missing, so get it right rather than retrying.
+Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading or the AI disclosure, it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying.
 
 ## Which headings are required
 
