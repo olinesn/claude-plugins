@@ -19,6 +19,6 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
    Do not add your assessment, a summary, your plan's reasons or findings you expect. The architect builds the digest and takes the user's goal from the transcript itself. If the architect reports that it could not find the transcript, run it again with `Transcript: ~/.claude/projects/<cwd-slug>/<session-id>.jsonl` added to the brief.
 
-2. **Relay and respond.** Show the user the architect's report in full; do not summarize it. Then add a short section, **Executor response**, with one line for each finding: *adopt*, *decline* (with the reason) or *needs your call*. Be honest: if a finding is right, say so plainly.
+2. **Relay and respond.** Start with the header: the contents of `${CLAUDE_SKILL_DIR}/header.txt`, verbatim, in a plain code block (no language tag), so it keeps its alignment. Then show the user the architect's report in full; do not summarize it. Then add a short section, **Executor response**, with one line for each finding: *adopt*, *decline* (with the reason) or *needs your call*. Be honest: if a finding is right, say so plainly.
 
 3. **Do not change course on your own.** Speed-ups and fixes that keep the scope the same and that you marked *adopt* can be applied right away. Anything that changes the scope or the approach, or is listed under "Questions for the user", waits for the user's answer.
