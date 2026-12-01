@@ -52,16 +52,24 @@ class Hooks(unittest.TestCase):
                         if r.stdout.strip():
                             json.loads(r.stdout)  # anything a hook prints past SessionStart must be JSON
 
-    def test_in_lab_rule_reaches_sessions_from_either_plugin(self):
-        texts = {}
-        for name in ("architect", "agentops"):
-            root = os.path.join(ROOT, "plugins", name)
-            hooks = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["SessionStart"]
-            out = "".join(run(h["command"], root, self.home).stdout for g in hooks for h in g["hooks"])
-            self.assertIn("`In the lab:`", out, name)
-            texts[name] = open(os.path.join(root, "hooks", "in-lab.md")).read()
-        self.assertEqual(texts["architect"], texts["agentops"], "the two copies of in-lab.md must match")
+    def test_in_lab_rule_is_printed_by_agentops_only(self):
+        outs = {}
+        for path in PLUGINS:
+            root = os.path.dirname(os.path.dirname(path))
+            hooks = json.load(open(path))["hooks"].get("SessionStart", [])
+            outs[os.path.basename(root)] = "".join(run(h["command"], root, self.home).stdout
+                                                   for g in hooks for h in g["hooks"])
+        printing = sorted(name for name, out in outs.items() if "`In the lab:`" in out)
+        self.assertEqual(printing, ["agentops"])  # one copy per session, not one per plugin
 
+    def test_in_lab_rule_keeps_its_parts(self):
+        text = open(os.path.join(ROOT, "plugins", "agentops", "hooks", "in-lab.md")).read()
+        for part in ("`In the lab:`", "SSH or Remote Desktop", '"Coordinator: work across agents"',
+                     "mine: true", "send_message", "do not archive this session",
+                     "the rig or place", "what to tell which session afterwards", "the date it was first asked",
+                     "write only `In the lab: none.`", "claude-code-remote", "has_more", "Couldn't check",
+                     "not your other replies"):
+            self.assertIn(part, text)
 
 if __name__ == "__main__":
     unittest.main()

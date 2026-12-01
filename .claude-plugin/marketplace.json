@@ -12,7 +12,7 @@
       "name": "architect",
       "source": "./plugins/architect",
       "description": "An outside reviewer for agent sessions: reads the session transcript cold and reports speed-ups, blind spots, and implicit tradeoffs.",
-      "version": "0.1.6"
+      "version": "0.1.7"
     },
     {
       "name": "mutation",
@@ -30,7 +30,7 @@
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.11"
+      "version": "0.1.12"
     },
     {
       "name": "fuzz",
