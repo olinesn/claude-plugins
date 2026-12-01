@@ -162,6 +162,59 @@ class Required(Base):
                                            self.repo)))
 
 
+class Private(Base):
+    """Private names never reach GitHub or a commit message. Made-up names only: this repo is public."""
+
+    def setUp(self):
+        super().setUp()
+        self.names = os.path.join(self.home, "private-names.txt")
+        with open(self.names, "w") as f:
+            f.write("# machines by make and model\nBluefin rig => Acme Box 9000\nhost-zeta\n")
+        self._env = os.environ.get("PR_STANDARDS_PRIVATE_NAMES")
+        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self.names
+
+    def tearDown(self):
+        super().tearDown()
+        if self._env is None:
+            os.environ.pop("PR_STANDARDS_PRIVATE_NAMES", None)
+        else:
+            os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self._env
+
+    def held(self, command):
+        return self.denied(bash(command, self.repo))
+
+    def test_a_private_name_in_a_title_is_held_every_time_with_what_to_write(self):
+        cmd = f"gh pr create -t {shlex.quote('docs: measured on the Bluefin rig')} --body {shlex.quote(GOOD)}"
+        for _ in range(3):  # not once: it never goes through
+            reason = self.held(cmd)
+            self.assertIn('"Bluefin rig": write "Acme Box 9000" instead', reason)
+
+    def test_everywhere_a_session_publishes_text(self):
+        body = self.write("body.md", GOOD + "\nRan on host-zeta.\n")
+        for cmd in (f"gh pr create -t T --body-file {body}",
+                    "gh api repos/o/r/pulls -f title='on the bluefin-rig' -f head=x -f base=main -f body=ok",
+                    f"gh api -X PATCH repos/o/r/pulls/3 -F body=@{body}",
+                    "gh pr edit 3 --title 'two Bluefin rigs'",
+                    "gh pr comment 3 --body 'see host-zeta'",
+                    "git commit -qm 'docs: measured on the Bluefin rig'",
+                    f"git -C {self.repo} commit -F {body}"):
+            self.assertIsNotNone(self.held(cmd), cmd)
+        mcp = {"session_id": "s1", "cwd": self.repo, "tool_name": "mcp__github__create_pull_request",
+               "tool_input": {"owner": "o", "repo": "r", "title": "Bluefin rig", "body": GOOD}}
+        self.assertIsNotNone(self.denied(mcp))
+
+    def test_only_whole_names_and_only_publishing_commands(self):
+        for cmd in ("git commit -qm 'docs: the Bluefin session and its pulses'",  # the experiment, not the machine
+                    "git commit -qm 'host-zetas2 and bluefinrig'",  # parts of longer words
+                    "grep -r 'Bluefin rig' docs/",  # reading isn't publishing
+                    "cat notes-on-host-zeta.txt"):
+            self.assertIsNone(self.held(cmd), cmd)
+
+    def test_without_the_private_file_nothing_is_held_for_names(self):
+        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "none.txt")
+        self.assertIsNone(self.held("git commit -qm 'measured on the Bluefin rig'"))
+
+
 class Hook(Base):
     """The script as Claude Code runs it: it never fails, and prints nothing or JSON."""
 
@@ -177,6 +230,18 @@ class Hook(Base):
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         r = self.run_hook(event)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_a_private_name_is_held_by_the_script_too(self):
+        names = os.path.join(self.home, "names.txt")
+        with open(names, "w") as f:
+            f.write("Bluefin rig => Acme Box 9000\n")
+        env = dict(os.environ, PR_STANDARDS_HOME=self.home, PR_STANDARDS_PRIVATE_NAMES=names)
+        event = json.dumps(bash("git commit -qm 'measured on the Bluefin rig'", self.repo))
+        for _ in range(2):
+            r = subprocess.run([sys.executable, SCRIPT, "hook"], input=event, capture_output=True, text=True,
+                               env=env, cwd=self.repo, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("Acme Box 9000", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_never_fails_and_logs_problems(self):
         for stdin in ("", "{}", "not json", "[1]", json.dumps(bash("ls", self.repo)),

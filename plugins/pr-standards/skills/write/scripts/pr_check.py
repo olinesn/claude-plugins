@@ -7,6 +7,12 @@ the same pull request goes through. The required headings are those of the targe
 DEFAULT_HEADINGS when it has none. A heading whose line says "optional" (e.g. `## In short <!-- optional -->`) is
 not required.
 
+It also keeps private names out of what a session writes to GitHub or into a commit: pull request titles,
+descriptions and comments, issues, and commit messages. The names are in a private file of the owner's
+(~/.claude/private-names.txt, or $PR_STANDARDS_PRIVATE_NAMES), one per line as `name => what to write instead`;
+never in a repository, which would publish them. A call that contains one is denied every time, not once, with what to
+write instead.
+
 It never fails the session: it always exits 0, and problems go to ~/.pr-standards/hook.log.
 
     python3 pr_check.py hook < event.json
@@ -27,6 +33,11 @@ DISCLOSURE = re.compile(r"🤖|\bclaude code\b|(?<![a-z])(generated|written|draf
                         re.I)
 PULLS_PATH = re.compile(r"^/?repos/([^/\s]+)/([^/\s]+)/pulls/?$")
 UNKNOWN = object()  # a body this hook can't read (a shell variable, stdin): let the call through
+# Commands whose text ends up on GitHub or in a commit message
+PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|review)\b|\bgh\s+api\b[^\n]*"
+                        r"\b(pulls|issues|comments|releases)\b|\bgit\s+(-C\s+\S+\s+)?commit\b")
+# Flags that name a file whose text is published: --body-file/-F (gh pr, git commit), -F body=@f, --input f, --file
+FILE_FLAGS = ("--body-file", "-F", "--file", "--input")
 
 
 def iso():
@@ -276,6 +287,80 @@ def missing(body, template):
     return out
 
 
+# ---------------------------------------------------------------- private names
+
+def private_names():
+    """[(regex, name, what to write instead)] from the owner's private file; [] when there is none."""
+    path = os.environ.get("PR_STANDARDS_PRIVATE_NAMES") or os.path.join(os.path.expanduser("~"), ".claude",
+                                                                          "private-names.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name, _, instead = (p.strip() for p in line.partition("=>"))
+        words = [re.escape(w) for w in re.split(r"[\s_-]+", name) if w]
+        if words:
+            # whole words, any case, any spacing or hyphen between them, a plural allowed
+            out.append((re.compile(r"(?<![A-Za-z0-9])" + r"[\s_-]+".join(words) + r"s?(?![A-Za-z0-9])", re.I),
+                        name, instead))
+    return out
+
+
+def published_text(data, cwd):
+    """The text this tool call would publish (a command and the files it reads its text from), or None."""
+    tool = data.get("tool_name") or ""
+    args = data.get("tool_input") or {}
+    if tool.startswith("mcp__") and re.search(r"(pull_request|issue|comment|review)", tool):
+        return json.dumps(args, ensure_ascii=False)
+    command = args.get("command") if tool == "Bash" else None
+    if not isinstance(command, str) or not PUBLISHING.search(command):
+        return None
+    text = [command]
+    try:
+        words = shlex.split(command, comments=False)
+    except ValueError:
+        words = command.split()
+    for i, w in enumerate(words):
+        value = None
+        for flag in FILE_FLAGS:
+            if w == flag and i + 1 < len(words):
+                value = words[i + 1]
+            elif flag.startswith("--") and w.startswith(flag + "="):
+                value = w[len(flag) + 1:]
+        if value and "=@" in value:
+            value = value.split("=@", 1)[1]  # -F body=@file
+        elif value and "=" in value:
+            value = None  # -F key=value: the value is in the command already
+        if value and value != "-":
+            try:
+                text.append(read_file(value, cwd))
+            except OSError:
+                pass
+    return "\n".join(text)
+
+
+def private_check(data, cwd):
+    """A deny reason naming each private name this call would publish, or None."""
+    names = private_names()
+    if not names:
+        return None
+    text = published_text(data, cwd)
+    if not text:
+        return None
+    found = [(name, instead) for rx, name, instead in names if rx.search(text)]
+    if not found:
+        return None
+    said = "; ".join(f'"{n}": write "{i}" instead' if i else f'"{n}"' for n, i in found)
+    return ("Not sent: this would put a private name on GitHub or in a commit message (" + said + "). Name machines "
+            "by make and model, and leave out lab, people's and host names. Rewrite it, then run it again.")
+
+
 # ---------------------------------------------------------------- the hook
 
 def remind_once(key):
@@ -292,6 +377,11 @@ def remind_once(key):
 
 def check(data):
     """The hook's JSON answer, or None to let the call through."""
+    private = private_check(data, data.get("cwd") or os.getcwd())
+    if private:  # every time, not once: a private name never goes through
+        log(f"{data.get('session_id')}: held for a private name")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": private}}
     pr, cwd = pull_request(data)
     if not pr or pr["body"] is UNKNOWN:
         if pr:
