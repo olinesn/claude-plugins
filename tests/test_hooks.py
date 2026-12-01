@@ -67,7 +67,7 @@ class Hooks(unittest.TestCase):
         for part in ("`In the lab:`", "SSH or Remote Desktop", '"Coordinator: work across agents"',
                      "mine: true", "send_message", "do not archive this session",
                      "the rig or place", "what to tell which session afterwards", "the date it was first asked",
-                     "write only `In the lab: none.`", "claude-code-remote", "has_more", "Couldn't check",
+                     "no `In the lab: none.`", "claude-code-remote", "has_more", "Couldn't check",
                      "not your other replies"):
             self.assertIn(part, text)
 

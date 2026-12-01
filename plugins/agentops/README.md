@@ -35,13 +35,13 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 
 The plugin gives every session one rule (`hooks/in-lab.md`, read at session start), with or without a registry. An *in-lab step* is anything only the owner can do in person: a cable or other hardware, a calibration or recording at a rig, a console login, or something they must see on site. Steps done over SSH or Remote Desktop don't count. Before a session wraps up, archives itself or reports that nothing is left on its side, it:
 
-1. Lists each open in-lab step in its final message under a section titled exactly `In the lab:`. Each item gives the task, the rig or place, what to tell which session afterwards, and the date it was first asked.
-2. If any step is open, sends that same section with `send_message` to the cloud session titled "Coordinator: work across agents", if one exists. It looks with the claude-code-remote `list_sessions` (`mine: true`), reading every page: the desktop app's own session list only shows sessions on that computer. The coordinator keeps the owner's in-lab list. With nothing open, the section is just `In the lab: none.`, with no lookup.
+1. Lists each open in-lab step in its final message under a section titled exactly `In the lab:`. With none open, it writes nothing about it: no section, no `In the lab: none.` Each item gives the task, the rig or place, what to tell which session afterwards, and the date it was first asked.
+2. If any step is open, sends that same section with `send_message` to the cloud session titled "Coordinator: work across agents", if one exists. It looks with the claude-code-remote `list_sessions` (`mine: true`), reading every page: the desktop app's own session list only shows sessions on that computer. The coordinator keeps the owner's in-lab list. With nothing open, there's no lookup.
 3. Does not archive itself while an in-lab step is open and not handed off.
 
 Why: a session that archived itself with an open step at the rig left that step in no list anywhere, and the owner had to remember it alone.
 
-The hooks also remind a session at the moment the rule applies: once when a final message wraps up without the section, and once when a cloud session first tries to archive itself. The architect plugin's reviewer checks for open in-lab steps too.
+The hooks also remind a session at the moment the rule applies: once when a final message wraps up without the section, and once when a cloud session first tries to archive itself. Each reminder asks it to add the section only if a step is open. The architect plugin's reviewer checks for open in-lab steps too.
 
 ## Contents
 
@@ -53,7 +53,7 @@ The hooks also remind a session at the moment the rule applies: once when a fina
 | `skills/prs/SKILL.md` | `/agentops:prs`: the status of every open PR, and when agents should check it |
 | `skills/prs/scripts/prs_status.py` | One line per open PR: draft, `behind_by`, required checks, `mergeable_state`, verdict; `--update` brings behind PRs up to date. REST through `gh api`, standard library, Python 3.9+ |
 | `skills/prs/scripts/test_prs_status.py` | Its tests (`python3 test_prs_status.py`), run against a stub `gh` with no network |
-| `hooks/hooks.json` | SessionStart: say so when no registry is set up, and give the in-lab rule. Stop: update this session's trace, and remind once if a wrap-up has no `In the lab:` section. PreToolUse on `archive_session`: hold a session's first attempt to archive itself until it has written that section. SessionEnd: push the trace |
+| `hooks/hooks.json` | SessionStart: say so when no registry is set up, and give the in-lab rule. Stop: update this session's trace, and remind once if a wrap-up has no `In the lab:` section (to add it only if a step is open). PreToolUse on `archive_session`: hold a session's first attempt to archive itself once, for the same check. SessionEnd: push the trace |
 | `hooks/in-lab.md` | The in-lab rule, printed at session start; only this plugin prints it |
 
 ## License

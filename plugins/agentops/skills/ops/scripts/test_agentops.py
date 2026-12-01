@@ -296,7 +296,8 @@ class AgentOps(unittest.TestCase):
         r = json.loads(stop("All 3 PRs merged; nothing left on my side."))
         self.assertEqual(r["decision"], "block")
         self.assertIn("`In the lab:`", r["reason"])
-        self.assertIn("In the lab: none.", r["reason"])
+        self.assertNotIn("In the lab: none.", r["reason"])  # nothing open: nothing to write
+        self.assertIn("add nothing", r["reason"])
         self.assertLess(len(r["reason"]), 400)  # a short nudge; the rule itself came at session start
         self.assertEqual(stop("All 3 PRs merged; nothing left on my side."), "")  # once per session
         self.assertIn("block", stop("Archiving this session now.", sid="lab-2"))  # another session: its own once
@@ -337,6 +338,7 @@ class AgentOps(unittest.TestCase):
         out = json.loads(archive("session_ABC"))["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("`In the lab:`", out["permissionDecisionReason"])
+        self.assertIn("add nothing", out["permissionDecisionReason"])
         self.assertLess(len(out["permissionDecisionReason"]), 400)
         self.assertEqual(archive("session_ABC"), "")  # the next call goes through
         # a session that already wrote the section is never held
