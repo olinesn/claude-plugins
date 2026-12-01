@@ -41,7 +41,8 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 | `skills/prs/SKILL.md` | `/agentops:prs`: the status of every open PR, and when agents should check it |
 | `skills/prs/scripts/prs_status.py` | One line per open PR: draft, `behind_by`, required checks, `mergeable_state`, verdict; `--update` brings behind PRs up to date. REST through `gh api`, standard library, Python 3.9+ |
 | `skills/prs/scripts/test_prs_status.py` | Its tests (`python3 test_prs_status.py`), run against a stub `gh` with no network |
-| `hooks/hooks.json` | SessionStart: say so when no registry is set up. Stop: update this session's trace. SessionEnd: push it |
+| `hooks/hooks.json` | SessionStart: say so when no registry is set up, and give the in-lab rule. Stop: update this session's trace, and remind once if a wrap-up has no `In the lab:` section. PreToolUse on `archive_session`: hold a session's first attempt to archive itself until it has written that section. SessionEnd: push the trace |
+| `hooks/in-lab.md` | The in-lab rule; the same text as the architect plugin's copy (`tests/test_hooks.py` checks they match) |
 
 ## License
 

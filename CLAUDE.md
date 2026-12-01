@@ -11,3 +11,4 @@
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
 - For the architect plugin, run `python3 plugins/architect/skills/review/scripts/test_digest.py`.
+- If you change any plugin's hooks, run `python3 tests/test_hooks.py`.
