@@ -18,7 +18,10 @@ Coverage tells you which lines your tests ran. Mutation testing asks whether the
 ```
 /mutation:run campy/frametimes.py
 /mutation:run campy/syncmatch.py the matching window
+/mutation:run src/loader.mjs
 ```
+
+It works for Python and JavaScript/Node out of the box, and for other languages with a `--check` command that tells whether a file parses. Line coverage (`--coverage`) works with pytest only.
 
 Claude goes through these steps:
 1. Picks the tests that cover the file.
@@ -39,7 +42,7 @@ Tools such as mutmut generate every mechanical mutant they can (thousands per fi
 |---|---|
 | `skills/run/SKILL.md` | The `/mutation:run` workflow |
 | `skills/run/mutants.md` | How to write good mutants: where to put them, the operator catalog, the rules, and how to triage survivors |
-| `skills/run/scripts/mutate.py` | The harness: `baseline`, `run`, `report`. Standard-library Python and language-agnostic, with coverage for pytest |
+| `skills/run/scripts/mutate.py` | The harness: `baseline`, `run`, `report`. Standard-library Python and language-agnostic: syntax checks for Python and JS (or your own command), `--link` for `node_modules`, rounds kept for before-and-after reports, coverage for pytest only |
 | `skills/run/scripts/test_mutate.py` | The harness's own tests (`python3 test_mutate.py`) |
 
 ## License

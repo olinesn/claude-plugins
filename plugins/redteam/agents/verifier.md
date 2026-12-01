@@ -22,6 +22,7 @@ You are the **verifier**. Red-team agents are rewarded for finding breaks, so so
    - It reaches a state real code can't reach, such as monkeypatching internals into contradictory states or calling private functions in impossible orders.
    - The fault it injects can't happen in practice.
    - It depends on something specific to this machine that no real user would have, such as running as root.
+   - It tests a copy of the code (source text pasted into the test, or read and evaluated from a string) instead of importing the real module. Loader hooks that load the real file are fine.
 
    A condition that a real user's machine could have counts as realistic, even if this machine has it by accident. Examples are a missing optional tool or a slow disk.
 3. **Check the claim.** The broken promise has to actually be in the contract, docs or docstrings, or the behavior has to be plainly wrong. "I would have designed it differently" isn't a break.
@@ -38,7 +39,7 @@ Write `<out>/verified.json`, with one entry for each finding:
  "root_cause": "file:line and one sentence",
  "duplicate_of": null,
  "reason": "why it is or isn't real, in one or two sentences",
- "repro": "<out>/repro/environment-1_test.py",
+ "repro": "<out>/repro/environment-1/test_copy_midway.py",
  "run": "command"}
 ```
 

@@ -40,7 +40,7 @@ Leave out **arid** code, where a change is either harmless or caught by anything
 ## Rules for each mutant
 
 1. **One change only.** It is a first-order mutant: a single plausible slip, not a rewrite.
-2. **Realistic.** It is a bug a careful developer could write and a reviewer could miss. Don't break syntax; the harness discards mutants that don't compile.
+2. **Realistic.** It is a bug a careful developer could write and a reviewer could miss. Don't break syntax; the harness checks each mutated file parses (Python, JavaScript, or your `--check` command) and marks the ones that don't as invalid.
 3. **Not equivalent by design.** Before writing it, name one input whose observable result changes. If you can't name one, choose a different mutant. Common equivalent traps:
    - changing a value that is never used, or is overwritten right after;
    - swapping two statements that don't depend on each other;
