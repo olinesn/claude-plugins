@@ -25,21 +25,13 @@ The skill also tells the working agent to suggest a review at three points: afte
 
 ## In-lab steps
 
-The plugin also gives every session one rule (`hooks/in-lab.md`, read at session start). An *in-lab step* is anything only the owner can do in person: a cable or other hardware, a calibration or recording at a rig, a console login, or something they must see on site. Steps done over SSH or Remote Desktop don't count. Before a session wraps up, archives itself or reports that nothing is left on its side, it:
-
-1. Lists each open in-lab step in its final message under a section titled exactly `In the lab:`. Each item gives the task, the rig or place, what to tell which session afterwards, and the date it was first asked.
-2. If any step is open, sends that same section with `send_message` to the cloud session titled "Coordinator: work across agents", if one exists. It looks with the claude-code-remote `list_sessions` (`mine: true`), reading every page: the desktop app's own session list only shows sessions on that computer. The coordinator keeps the owner's in-lab list. With nothing open, the section is just `In the lab: none.`, with no lookup.
-3. Does not archive itself while an in-lab step is open and not handed off.
-
-Why: a session that archived itself with an open step at the rig left that step in no list anywhere, and the owner had to remember it alone. The architect also checks for this when it reviews a session that is wrapping up.
-
-With no open step, the session writes `In the lab: none.` The agentops plugin gives sessions the same rule and also reminds them at the moment it applies: once when a final message wraps up without the section, and once when a session first tries to archive itself. `tests/test_hooks.py` keeps the two copies of the rule the same.
+The in-lab rule (list steps that need the owner in person under `In the lab:` before wrapping up) comes from the agentops plugin. The architect only checks for it when it reviews a session that is wrapping up.
 
 ## Contents
 
 | Path | What it is |
 |---|---|
-| `hooks/session-start.md`, `hooks/in-lab.md` | The rules every session is given at start: when to offer a review, and how to hand off in-lab steps |
+| `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
 | `agents/architect.md` | The reviewer's rubric: how it works, what it must do, and the report format |
 | `skills/review/SKILL.md` | The `/architect:review` command |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, and caps the size |

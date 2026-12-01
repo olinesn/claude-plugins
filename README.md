@@ -17,10 +17,10 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 
 | Plugin | What it does |
 |---|---|
-| [architect](plugins/architect) | An outside reviewer for agent sessions. Run `/architect:review [focus]` and a fresh agent reads the session transcript cold, then reports speed-ups, blind spots and implicit tradeoffs. It also gives every session one rule: list open in-lab steps under `In the lab:` and hand them off before wrapping up. |
+| [architect](plugins/architect) | An outside reviewer for agent sessions. Run `/architect:review [focus]` and a fresh agent reads the session transcript cold, then reports speed-ups, blind spots and implicit tradeoffs. |
 | [mutation](plugins/mutation) | Targeted mutation testing. Run `/mutation:run <file>` to plant realistic bugs in one file, run its tests against each, and see which bugs they miss, with the test that would catch each one. |
 | [redteam](plugins/redteam) | Adversarial stress testing. Run `/redteam:attack <area>`: 4 red-team agents try to break the area's promises and prove each break with a failing test, a verifier keeps the real ones, and fixers open one PR per break. |
-| [agentops](plugins/agentops) | Your agent registry, object store, session traces, metrics and workflow runner, in a private git repo. `/agentops:ops`, or the `agentops` CLI. |
+| [agentops](plugins/agentops) | Your agent registry, object store, session traces, metrics and workflow runner, in a private git repo. `/agentops:ops`, or the `agentops` CLI. It also gives every session the in-lab rule: list steps that need you in person under `In the lab:` and hand them off before wrapping up. |
 | [fuzz](plugins/fuzz) | Fuzz testing with Hypothesis. Run `/fuzz:run <module>` to write rules the code must keep for every input, let thousands of generated inputs try to break them, pin each failure, and leave the properties running in CI without flaking. |
 
 ## Adding a plugin
