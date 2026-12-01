@@ -16,8 +16,8 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 ## Which headings are required
 
 - **The target repo's own template** (`.github/pull_request_template.md`, or `pull_request_template.md` at the root or in `docs/`): each of its headings, except those whose line says "optional", e.g. `## In short <!-- optional: larger changes -->`. So each repo sets its own extra sections. For a pull request to another repo than the one the session is in, only that repo's `.github/pull_request_template.md` is fetched, with `gh api`; a template at its root or in `docs/` isn't found, so the default applies.
-- **Otherwise:** What went wrong, Change, Checks run, Not checked.
-- A few other names count: "Tests" for "Checks run", "Changes" for "Change", "Why" for "What went wrong".
+- **Otherwise:** Why, Change, Checks run, Not checked.
+- A few other names count: "Tests" for "Checks run", "Changes" for "Change", "What went wrong" (a fix) for "Why", and the other way round, so templates from before 0.1.2 still work.
 
 ## Limits
 

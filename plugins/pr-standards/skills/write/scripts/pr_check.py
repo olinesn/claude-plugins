@@ -14,10 +14,12 @@ It never fails the session: it always exits 0, and problems go to ~/.pr-standard
 import json, os, re, shlex, subprocess, sys, time
 
 HOME = os.environ.get("PR_STANDARDS_HOME") or os.path.join(os.path.expanduser("~"), ".pr-standards")
-DEFAULT_HEADINGS = ["What went wrong", "Change", "Checks run", "Not checked"]
+DEFAULT_HEADINGS = ["Why", "Change", "Checks run", "Not checked"]
 # Other names a heading may go by in the body
 ALIASES = {"checks run": ["tests", "checks", "tests run"], "change": ["changes"],
-           "what went wrong": ["why", "problem"], "not checked": ["not tested"]}
+           "what went wrong": ["why", "problem"], "not checked": ["not tested"],
+           # a fix says what went wrong; a planned change says what it's for: either fills "Why"
+           "why": ["what went wrong", "problem", "motivation", "what its for", "background"]}
 TEMPLATE_PATHS = [".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md",
                   "pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
                   "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md"]

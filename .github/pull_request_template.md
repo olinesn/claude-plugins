@@ -1,9 +1,9 @@
 <!-- Title: the outcome in plain words, with its key number when there is one. If an AI tool wrote this description, say so in its first line -->
 
-## In short <!-- optional: larger changes. What it's for, what went wrong, the fix in one sentence, the result -->
+## In short <!-- optional: larger changes. What it's for, why (what went wrong, or what was asked for), the change in one sentence, the result -->
 
-## What went wrong
-<!-- The observed behavior with its evidence, and how it was found -->
+## Why
+<!-- A fix: what went wrong, with its evidence, and how it was found. A feature or other planned change: what it's for, who asked for it, and what it makes possible -->
 
 ## Change
 <!-- One bullet per change, naming files and functions -->

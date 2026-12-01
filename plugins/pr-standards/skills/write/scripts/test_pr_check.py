@@ -93,10 +93,24 @@ class Required(Base):
     def test_a_good_body_goes_through(self):
         self.assertIsNone(self.denied(bash(f"gh pr create -t T --body {shlex.quote(GOOD)}", self.repo)))
 
+    def test_why_and_what_went_wrong_fill_each_other(self):
+        # a planned feature has nothing that "went wrong": "Why" fills that heading, and a fix's "What went
+        # wrong" still fills "Why" (the default and the repos' templates since 0.1.2)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pr_check_mod", os.path.join(HERE, "pr_check.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertTrue(mod.has_heading("Why", ["What went wrong"]))
+        self.assertTrue(mod.has_heading("What went wrong", ["Why"]))
+        self.assertTrue(mod.has_heading("Why", ["Why"]))
+        self.assertFalse(mod.has_heading("Why", ["Change"]))
+        self.assertIn("Why", mod.DEFAULT_HEADINGS)
+        self.assertNotIn("What went wrong", mod.DEFAULT_HEADINGS)
+
     def test_lists_what_is_missing_and_holds_once_per_pull_request(self):
         cmd = f"gh pr create -t T --body {shlex.quote(BARE)}"
         reason = self.denied(bash(cmd, self.repo))
-        for part in ('"What went wrong"', '"Change"', '"Checks run"', '"Not checked"', "AI disclosure",
+        for part in ('"Why"', '"Change"', '"Checks run"', '"Not checked"', "AI disclosure",
                      "pr-standards:write", "open the pull request again"):
             self.assertIn(part, reason)
         self.assertNotIn("goes through", reason)  # not advertised, so a session rewrites rather than retries
