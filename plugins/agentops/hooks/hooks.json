@@ -1,5 +1,5 @@
 {
-  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each",
+  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open",
   "hooks": {
     "Stop": [
       {

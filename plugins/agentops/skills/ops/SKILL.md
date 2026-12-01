@@ -36,7 +36,7 @@ Within the policy, the plugin's hooks save a trace of each session automatically
 
 A trace holds the numbers (time, tokens, models, tools, errors, the skills and subagents used, and the versions of the installed plugins) plus a **redacted digest** of the transcript, stored as an object. Raw transcripts are never stored. Hook problems go to `~/.agentops/hook.log` and never fail the session.
 
-The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a registry): every session gets it at start; a final message that reads like a wrap-up but has no `In the lab:` section is sent back once to add it; and a cloud session's first call to archive itself is held, once, until it has written that section (or `In the lab: none.`). Archiving another session is never held.
+The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a registry): every session gets it at start; a final message that reads like a wrap-up but has no `In the lab:` section is sent back once, to add the section if a step is open (and nothing if none is); and a cloud session's first call to archive itself is held once, for the same check. A session with no open step writes nothing about it. Archiving another session is never held.
 
 `agentops trace --session <id>` traces a session by hand.
 
