@@ -11,7 +11,7 @@ PLUGINS = sorted(glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "hooks.js
 
 def run(command, plugin_root, home, stdin="{}"):
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin_root, HOME=home, AGENTOPS_HOME=os.path.join(home, ".agentops"))
-    for k in ("AGENTOPS_REGISTRY", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID"):
+    for k in ("PR_STANDARDS_HOME", "AGENTOPS_REGISTRY", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID"):
         env.pop(k, None)
     return subprocess.run(["bash", "-c", command], env=env, input=stdin, capture_output=True, text=True,
                           cwd=home, timeout=60)
@@ -25,6 +25,7 @@ class Hooks(unittest.TestCase):
         names = [os.path.basename(os.path.dirname(os.path.dirname(p))) for p in PLUGINS]
         self.assertIn("architect", names)
         self.assertIn("agentops", names)
+        self.assertIn("pr-standards", names)
 
     def test_session_start_prints_each_plugins_rules(self):
         for path in PLUGINS:
@@ -70,6 +71,27 @@ class Hooks(unittest.TestCase):
                      "no `In the lab: none.`", "claude-code-remote", "has_more", "Couldn't check",
                      "not your other replies"):
             self.assertIn(part, text)
+
+    def test_pr_standards_holds_a_bare_pull_request_once(self):
+        path = os.path.join(ROOT, "plugins", "pr-standards", "hooks", "hooks.json")
+        root = os.path.dirname(os.path.dirname(path))
+        groups = json.load(open(path))["hooks"]["PreToolUse"]
+        bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]]
+        self.assertEqual(len(bash), 1)
+        self.assertTrue(any(g["matcher"] == "mcp__.*__create_pull_request" for g in groups))
+
+        def event(command):
+            return json.dumps({"session_id": "s", "cwd": self.home, "tool_name": "Bash",
+                               "tool_input": {"command": command}})
+        self.assertEqual(run(bash[0], root, self.home, event("ls -la")).stdout, "")
+        first = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        out = json.loads(first.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("Not checked", out["permissionDecisionReason"])
+        again = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
+        self.assertEqual((again.returncode, again.stdout), (0, ""))  # held once, then through
+
 
 if __name__ == "__main__":
     unittest.main()

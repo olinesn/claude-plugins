@@ -1,0 +1,27 @@
+{
+  "description": "pr-standards: before a session opens a pull request (gh pr create, a gh api POST to .../pulls, or a GitHub MCP create_pull_request), check its description for the required headings and an AI disclosure; if any are missing, deny that call once and say what's missing; the next call goes through",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__create_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
