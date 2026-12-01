@@ -3,7 +3,7 @@
 
 Each SessionStart command must exit 0, and each plugin with a SessionStart hook must print something, since that
 output is the rule the session gets. Every other hook must exit 0 on an empty event and print nothing or JSON."""
-import glob, json, os, subprocess, tempfile, unittest
+import glob, json, os, re, subprocess, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGINS = sorted(glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "hooks.json")))
@@ -78,7 +78,9 @@ class Hooks(unittest.TestCase):
         groups = json.load(open(path))["hooks"]["PreToolUse"]
         bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]]
         self.assertEqual(len(bash), 1)
-        self.assertTrue(any(g["matcher"] == "mcp__.*__create_pull_request" for g in groups))
+        for tool in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
+                     "mcp__github__add_issue_comment"):  # where a title, description or comment is written
+            self.assertTrue(any(re.fullmatch(g["matcher"], tool) for g in groups), tool)
 
         def event(command):
             return json.dumps({"session_id": "s", "cwd": self.home, "tool_name": "Bash",

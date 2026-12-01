@@ -1,5 +1,5 @@
 {
-  "description": "pr-standards: before a session opens a pull request (gh pr create, a gh api POST to .../pulls, or a GitHub MCP create_pull_request), check its description for the required headings and an AI disclosure; if any are missing, deny that call once and say what's missing; the next call goes through",
+  "description": "pr-standards: before a session opens a pull request (gh pr create, a gh api POST to .../pulls, or a GitHub MCP create_pull_request), check its description for the required headings and an AI disclosure; if any are missing, deny that call once and say what's missing; the next call goes through. Also deny, every time, a pull request, issue, comment or commit message that contains a name from the owner's private list (~/.claude/private-names.txt), saying what to write instead",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__create_pull_request",
+        "matcher": "mcp__.*__(create_pull_request|update_pull_request|create_issue|add_issue_comment|create_pending_pull_request_review|add_comment_to_pending_review)",
         "hooks": [
           {
             "type": "command",
