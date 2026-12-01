@@ -1,4 +1,4 @@
-<!-- Title: the outcome in plain words, with its key number when there is one. If an AI tool wrote this description, say so at the end -->
+<!-- Title: the outcome in plain words, with its key number when there is one. If an AI tool wrote this description, say so in its first line -->
 
 ## In short <!-- optional: larger changes. What it's for, what went wrong, the fix in one sentence, the result -->
 
