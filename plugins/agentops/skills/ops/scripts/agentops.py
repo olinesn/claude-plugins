@@ -614,7 +614,11 @@ def cmd_sync(a):
 LAB_TITLE = "In the lab:"
 ADD_SECTION = ("Add it now: just `In the lab: none.` if nothing needs the owner there in person; otherwise the list and "
                "the hand-off to the coordinator, as the in-lab rule from session start says.")
-WRAP_UP = re.compile(r"\barchiv(e|es|ed|ing)\b|nothing (else |more )?(is )?(left|remaining|to do)|"
+# Archiving counts only when it's about this session ("archiving this session", "can be archived"), not any
+# mention of the word ("the archive reminders", "archive_session")
+WRAP_UP = re.compile(r"\b(archiv(e|ing) (this|the) session|(this |the )?session (can|could|may|will) be archived|"
+                     r"(ready|safe|fine|ok) to (be )?archive|i('ll| will) archive( it)?\b|archiving (it )?now)|"
+                     r"nothing (else |more )?(is )?(left|remaining|to do)|"
                      r"no (more|further) (work|steps)|\bwrap(ping)? (this |it )?up\b|that'?s everything|"
                      r"all (\w+ )?(prs|pull requests) (are |have been )?merged|"
                      r"(work|task|everything) is (done|complete|finished)", re.I)
