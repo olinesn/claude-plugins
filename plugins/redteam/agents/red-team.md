@@ -27,8 +27,9 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
 
 1. Read the contract, then the target code. Find where each promise is actually enforced, and where it only looks enforced.
 2. For each idea, ask **can this really happen?** Prefer failures the real world produces, such as a full disk, a killed process, a missing tool, odd but legal input or a slow share. Don't monkeypatch internals into states that real code paths can't reach. When you inject a fault, inject it at a boundary the world controls: the filesystem, a subprocess, the clock, the environment, or an OS error raised from an I/O call.
-3. **Prove it.** Write a pytest test (or the project's equivalent) that drives the code through its real entry points and **fails on the current code**, with an assertion that names the broken promise. Run it and watch it fail. Run it twice more to make sure it fails every time. A finding with no reproducer that fails is not a finding.
+3. **Prove it.** Write a test in the project's own framework, naming and location (`tests/test_*.py` for pytest, `tests/test-*.mjs` or `*.test.js` for Node, `*_test.go` for Go: copy what the repo's existing tests do) that drives the code through its real entry points and **fails on the current code**, with an assertion that names the broken promise. Run it and watch it fail. Run it twice more to make sure it fails every time. A finding with no reproducer that fails is not a finding.
    - Assert the broken promise itself, not some state that a correct fix would change anyway. For example, don't read a folder's mode after the promise says it should be gone. A reproducer that still fails after a correct fix sends the fixer in circles.
+   - **Import the real module.** The test must load the code under test from the repo, the way the project's own tests do, never a copy of its source text pasted into the test or evaluated from a string. A copy can drift from the code and proves nothing about it, and the verifier rejects it. If the module is hard to load (an ES module with side effects, a browser-only file), use the platform's hooks rather than copying: in Node, a loader hook (`module.register` or `--import`) or a `data:` URL that re-exports the file; in Python, `importlib` and `monkeypatch` at an I/O boundary.
    - Say in the finding what the reproducer needs: root, a mount, a missing tool, or a particular OS. The verifier and the fixer can then tell a real limit from an accident of this machine.
 4. Check that the failure is the *code's* fault and not your test's. Read the traceback. If the test fails because of how you set it up, fix the test or drop the idea.
 5. Stop at your budget, or when your lens has nothing more worth trying. Don't pad.
@@ -37,7 +38,7 @@ You must **not** fix the code or edit files outside your worktree. Don't change 
 
 ## Output
 
-For each finding, copy its test file to `<out>/repro/<lens>-<n>_test.py`. It must be self-contained, and runnable from a clean checkout once it is placed in the repo's test folder. Then write `<out>/findings/<lens>.json`, a list of entries like this:
+For each finding, copy its test file into its own folder, `<out>/repro/<lens>-<n>/`, keeping the project's own file name (e.g. `test_copy_midway.py` or `test-copy-midway.mjs`). It must be self-contained, and runnable from a clean checkout once it is placed in the repo's test folder. Then write `<out>/findings/<lens>.json`, a list of entries like this:
 
 ```json
 {"id": "environment-1",
@@ -45,8 +46,8 @@ For each finding, copy its test file to `<out>/repro/<lens>-<n>_test.py`. It mus
  "severity": "S1",
  "contract": "C2: local files are deleted only after the copy is checked byte for byte",
  "realistic": "why this happens in real use, e.g. a network share dropping during a long copy",
- "repro": "<out>/repro/environment-1_test.py",
- "run": "the command that runs just this test, from the repo root, with the test placed in tests/",
+ "repro": "<out>/repro/environment-1/test_copy_midway.py",
+ "run": "the command that runs just this test, from the repo root, with the test placed where the project keeps its tests (say where, e.g. tests/)",
  "observed": "what happened",
  "expected": "what the contract says should happen"}
 ```

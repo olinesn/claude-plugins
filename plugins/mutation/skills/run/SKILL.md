@@ -17,6 +17,8 @@ Keep the user posted with one short line as each step starts and ends. They shou
   - Remove in-run parallelism such as `-n`. The harness runs mutants in parallel instead.
   - Keep the project's marker filters, e.g. `-m "not alone"`.
   - Use the interpreter the project installs into, e.g. its venv's `python`.
+  - **Node:** chain the test files with `&&`, so the run stops at the first failing file: `node tests/test-parse.mjs && node tests/test-io.mjs`. With the built-in runner, `node --test --test-concurrency=1 tests/test-parse.mjs tests/test-io.mjs` also works, but it runs every file before it reports, so `&&` is faster per mutant.
+- **Shared folders:** the workspace copies leave out `node_modules` (and `.venv`, `venv`), so a JS test that loads a package, such as a Playwright browser tier, fails there. Pass `--link node_modules` to `baseline` to symlink the repo's own folder into each workspace instead. Linked folders are shared, so the target must not be inside one.
 - **Out directory:** a scratch directory **outside the repo**, e.g. `<scratchpad>/mutation/<repo>-<file stem>/`. The harness never writes into the repo.
 
 ## 2. Baseline
@@ -26,7 +28,18 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target <f
   --tests "<test command>" --out <out> --jobs <N> --rounds 2 --coverage
 ```
 
-It copies the repo into N workspaces and runs the tests in all of them at once, twice, under the same load the mutants will see. It then empties the target, which the tests must fail; this is the **canary**. It also records which lines of the target the tests run.
+Node example:
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target src/parse.mjs \
+  --tests "node tests/test-parse.mjs && node tests/test-loader.mjs" --out <out> --jobs <N> --rounds 2 \
+  --link node_modules
+```
+
+It copies the repo into N workspaces and runs the tests in all of them at once, twice, under the same load the mutants will see. It then empties the target, which the tests must fail; this is the **canary**. With `--coverage` it also records which lines of the target the tests run.
+
+- **`--coverage` works with pytest only** (the command must be `<python> -m pytest ...`). For other test commands it is skipped with a note, and the report has no "line not covered" detail. Read the target's tests yourself to see what they reach.
+- **Syntax check:** before the tests, each mutated file must parse: `.py` is compiled and `.js`/`.mjs`/`.cjs` goes through `node --check`. For other languages pass `--check "<command> {file}"` (non-zero exit means it doesn't parse), e.g. `--check "npx tsc --noEmit --allowJs {file}"`. A mutant that fails it is **invalid**, never killed, so a syntax error can't inflate the score.
 
 - **NOT READY (flaky or failing):** a test that fails without a mutant would also "kill" mutants falsely.
   - If it is the project's own failure, stop and tell the user.
@@ -44,7 +57,9 @@ Read `${CLAUDE_SKILL_DIR}/mutants.md` and follow it. Most importantly, **write t
 python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py run --out <out> --mutants <out>/mutants.json
 ```
 
-Each mutant is applied in a workspace, compiled, tested with a timeout, and restored. Outcomes are **killed**, **timeout** (counted as caught), **survived**, or **invalid** (didn't apply or didn't compile; not counted). Re-run single mutants with `--only M3,M7`.
+Each mutant is applied in a workspace, syntax-checked, tested with a timeout, and restored. Outcomes are **killed**, **timeout** (counted as caught), **survived**, or **invalid** (didn't apply or didn't parse; not counted). Re-run single mutants with `--only M3,M7`.
+
+Each `run` is kept as a **round** in `<out>/rounds.json`. `results.json` holds every mutant's latest outcome, and the report shows the score after each round, so re-running survivors later doesn't lose the earlier score.
 
 **Two tiers when the full test set is slow.** Look at each test file's time first: run the set once with `--junitxml`, or use timings you already have. Don't start a long baseline before you know you need it.
 1. Baseline the target's own fast unit tests and run every mutant against them. Most mutants die here in seconds.
@@ -68,7 +83,9 @@ Show the user the score and the survivors, each with its diff and gap. Call it a
 
 For each real gap, write a test in the project's style that checks **behavior**, not the mutated line itself. Then verify it:
 1. It passes on the real code: run it in the repo.
-2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`.
+2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`. `--sync` takes paths relative to the repo root or absolute paths inside it. If the new test lives in a file the test command doesn't run yet, pass `--tests` with it added.
+
+Then run `report` again: its **Rounds** table shows the score before and after, and which mutants the new tests killed.
 
 A new test that doesn't kill its mutant isn't finished. Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.
 

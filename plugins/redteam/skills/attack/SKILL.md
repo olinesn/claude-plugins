@@ -55,9 +55,13 @@ Show the user its verdict table: what was confirmed, rejected or duplicated, and
 
 ## 4. Fix (one PR per confirmed finding)
 
-Fix confirmed findings rated S1–S3. At most 5 run at once; if there are more, tell the user and fix the most severe first. Leave S4 and `needs-human` items to the user, and list them in the final report.
+Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the user, and list them in the final report.
 
-For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <base>`. Then start the `fixer` agents in a single message, in the background, each briefed with:
+**How many at once.** Fixers share this machine, so tie their number to its CPUs. Give each fixer a number of test workers (1 is usually right: CI runs the full suite), then run at most `nproc` ÷ that number of fixers at once, and never more than 5. With 4 CPUs and 1 worker each, that's 4. If there are more findings than that, tell the user and fix the most severe first.
+
+**Stack fixes that touch the same file.** Group the findings by the file in each `root_cause`, and also by any doc section two fixes would both edit (for example one module's paragraph in the docs). Different groups run in parallel. Within a group, fixers run **one after another**, each stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Otherwise each squash merge leaves the next PR in conflict: on luc3d, six fixes to one parser and one docs paragraph cost four extra rounds of conflict fixing. Tell the owner the merge order for each stack, and that stacked PRs must be merged **strictly in order** (each one after the one below it), or with merge commits rather than squash. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+
+For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<start>` is the base, or for a stacked fix the previous fixer's branch once that fixer has pushed it. Then start the `fixer` agents for the first finding of each group in a single message, in the background, each briefed with:
 
 ```
 Worktree: <out>/wt/fix-<id>
@@ -65,20 +69,22 @@ Finding: <its entry from verified.json, pasted whole>
 Contract: <out>/contract.md
 Repo: <owner/name>   Base: <base branch>
 Test command: <command>
+Test workers: <n>
 PR status: python3 <path>/prs_status.py
 ```
 
+and for a stacked fix also `Stacked on: redteam/<previous id> (PR #<n>)`. Start the next fixer in a stack when the previous one has opened its PR.
+
 Fixers open each PR as a **draft** and mark it ready for review only once the fix is final and its CI passes, so a temporary or diagnostic commit never sits on a PR the owner might merge. Tell the owner that only PRs marked ready are for review.
 
-Fixers run at the same time on one machine, so keep their test workers together at or below its CPU count (`nproc`): tell each fixer how many it may use. The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
-
-If two fixes touch the same lines, say so in both PRs. The owner merges them one at a time.
+The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
 
 While fixers run and the owner merges:
 - **Every time the owner says a PR was merged, and at each check-in, run `prs-status <owner/name> --head-prefix redteam/`** (or, without agentops, read each PR's `behind_by`, check runs and `mergeable_state` with `gh api`). A merge can leave every other PR behind its base or in conflict, and a check can fail while nobody is looking: find these before the owner has to tell you. Report each PR's verdict in one line.
 - **After each merge, tell every fixer still running that the base moved** (SendMessage), naming the files the merged PR touched, so it merges the new base before its PR. A fixer that has already finished doesn't hear this: for its PR, `behind: update` means merging the base in (`prs-status --update` does this when there's no conflict), and `conflict` means resolving it in that PR's worktree.
 - **Follow the repo's rules for anything a merged PR changes beyond code.** Some repos publish pages from their docs and ask for a republish after each merge (campy's `CLAUDE.md` does).
-- **Check each PR's CI.** When a fixer's PR fails CI, send the failure back to that fixer, with the log's failing assertion. Don't fix it yourself in parallel.
+- **Check each PR's CI.** When a fixer's PR fails CI, send the failure back to that fixer, with the log's failing assertion. Don't fix it yourself in parallel. A check that keeps running far longer than usual is a hang: tell its fixer, which finds the test that hangs.
+- **After a batch of PRs is merged, check the base branch's own CI** (`gh api repos/<owner>/<repo>/commits/<base>/check-runs --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`). PRs that each pass CI alone can break the base once merged together; on campy this needed a follow-up fix. If the base fails, tell the owner which merged PRs touched the failing tests, and fix it in a new PR.
 
 ## 5. Report and clean up
 

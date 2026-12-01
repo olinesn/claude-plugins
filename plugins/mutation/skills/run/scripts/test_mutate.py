@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for mutate.py on a toy project. Run: python3 test_mutate.py"""
-import json, os, subprocess, sys, tempfile, textwrap, unittest
+import json, os, shutil, subprocess, sys, tempfile, textwrap, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MUTATE = os.path.join(HERE, "mutate.py")
@@ -101,9 +101,25 @@ class Harness(unittest.TestCase):
         self.assertEqual(json.load(open(os.path.join(out, "results.json")))["M1"]["outcome"], "survived")
         open(os.path.join(root, "test_calc.py"), "a").write(
             "\ndef test_below():\n    assert clamp(-5, 0, 10) == 0\n")
-        r = sh("run", "--out", out, "--mutants", mpath, "--sync", "test_calc.py")
+        # an absolute path inside the root works too (it used to raise shutil.SameFileError)
+        r = sh("run", "--out", out, "--mutants", mpath, "--sync", os.path.join(root, "test_calc.py"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("synced test_calc.py", r.stdout)
         self.assertEqual(json.load(open(os.path.join(out, "results.json")))["M1"]["outcome"], "killed")
+        # both rounds are kept, and the report shows the score before and after
+        rounds = json.load(open(os.path.join(out, "rounds.json")))
+        self.assertEqual([x["results"]["M1"]["outcome"] for x in rounds], ["survived", "killed"])
+        self.assertEqual(rounds[1]["synced"], ["test_calc.py"])
+        r = sh("report", "--out", out, "--mutants", mpath)
+        self.assertIn("## Rounds", r.stdout)
+        self.assertIn("| 1 | 1 |", r.stdout)
+        self.assertRegex(r.stdout, r"\| 1 \|.*\| 0% \(0/1\) \|")
+        self.assertRegex(r.stdout, r"\| 2 \|.*\| 100% \(1/1\) \|")
+        self.assertIn("round 2: M1 survived → killed by `test_below`", r.stdout)
+        # a path outside the root is refused, not copied
+        r = sh("run", "--out", out, "--mutants", mpath, "--sync", os.path.join(tempfile.mkdtemp(), "x.py"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not inside", r.stderr)
 
     def test_flaky_baseline_is_refused(self):
         counter = tempfile.mktemp()
@@ -144,6 +160,83 @@ class Harness(unittest.TestCase):
         res = json.load(open(os.path.join(out, "results.json")))
         self.assertEqual(res["A"]["outcome"], "invalid")
         self.assertEqual(res["B"]["outcome"], "killed")
+
+    def test_custom_check_marks_mutant_invalid_not_killed(self):
+        root, out = project(), tempfile.mkdtemp()
+        # a check that rejects any file containing "BAD"
+        check = f'{sys.executable} -c "import sys; sys.exit(\'BAD\' in open(sys.argv[1]).read())" {{file}}'
+        self.assertEqual(sh("baseline", "--root", root, "--target", "calc.py", "--tests", PYTEST,
+                            "--out", out, "--jobs", "1", "--rounds", "1", "--check", check).returncode, 0)
+        mpath = os.path.join(out, "mutants.json")
+        json.dump([{"id": "C1", "file": "calc.py", "find": "return lo", "replace": "return hi  # BAD"},
+                   {"id": "C2", "file": "calc.py", "find": "return lo", "replace": "return hi"}],
+                  open(mpath, "w"))
+        sh("run", "--out", out, "--mutants", mpath)
+        res = json.load(open(os.path.join(out, "results.json")))
+        self.assertEqual(res["C1"]["outcome"], "invalid")
+        self.assertIn("syntax check", res["C1"]["why"])
+        self.assertEqual(res["C2"]["outcome"], "killed")
+        self.assertEqual(open(os.path.join(root, "calc.py")).read(), CALC)
+        # --check none on run turns it off: the same mutant now reaches the tests
+        sh("run", "--out", out, "--mutants", mpath, "--only", "C1", "--check", "none")
+        self.assertEqual(json.load(open(os.path.join(out, "results.json")))["C1"]["outcome"], "killed")
+
+    def test_link_puts_shared_folder_in_each_workspace(self):
+        root, out = project(TESTS + textwrap.dedent("""
+            def test_needs_node_modules():
+                assert open("node_modules/pkg/marker").read() == "ok"
+            """)), tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "node_modules", "pkg"))
+        open(os.path.join(root, "node_modules", "pkg", "marker"), "w").write("ok")
+        args = ["baseline", "--root", root, "--target", "calc.py", "--tests", PYTEST, "--out", out,
+                "--jobs", "2", "--rounds", "1"]
+        # without --link the copy leaves node_modules out and the baseline fails
+        self.assertEqual(sh(*args).returncode, 1)
+        r = sh(*args, "--link", "node_modules")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for ws in json.load(open(os.path.join(out, "baseline.json")))["workspaces"]:
+            self.assertTrue(os.path.islink(os.path.join(ws, "node_modules")))
+        # a second baseline rebuilds the workspaces: removing a link must not delete the repo's folder
+        self.assertEqual(sh(*args, "--link", "node_modules").returncode, 0)
+        self.assertEqual(open(os.path.join(root, "node_modules", "pkg", "marker")).read(), "ok")
+        self.assertNotEqual(sh(*args, "--link", "nope").returncode, 0)
+
+
+NODE = shutil.which("node")
+CALC_JS = "export function clamp(x, lo, hi) {\n  if (x < lo) return lo;\n  if (x > hi) return hi;\n  return x;\n}\n"
+TEST_JS = textwrap.dedent("""\
+    import assert from "node:assert/strict";
+    import { clamp } from "../src/calc.mjs";
+    assert.equal(clamp(-5, 0, 10), 0);
+    assert.equal(clamp(50, 0, 10), 10);
+    console.log("ok");
+    """)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Node(unittest.TestCase):
+    def test_js_mutant_that_does_not_parse_is_invalid_not_killed(self):
+        root, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "src")); os.makedirs(os.path.join(root, "tests"))
+        open(os.path.join(root, "src", "calc.mjs"), "w").write(CALC_JS)
+        open(os.path.join(root, "tests", "test-calc.mjs"), "w").write(TEST_JS)
+        r = sh("baseline", "--root", root, "--target", "src/calc.mjs", "--tests",
+               "node tests/test-calc.mjs && node tests/test-calc.mjs", "--out", out, "--jobs", "2", "--rounds", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mpath = os.path.join(out, "mutants.json")
+        json.dump([{"id": "J1", "file": "src/calc.mjs", "find": "if (x < lo) return lo;",
+                    "replace": "if (x < lo) return lo;;}"},
+                   {"id": "J2", "file": "src/calc.mjs", "find": "return lo;", "replace": "return hi;"},
+                   {"id": "J3", "file": "src/calc.mjs", "find": "x > hi", "replace": "x >= hi"}],
+                  open(mpath, "w"))
+        sh("run", "--out", out, "--mutants", mpath, "--timeout", "30")
+        res = json.load(open(os.path.join(out, "results.json")))
+        self.assertEqual(res["J1"]["outcome"], "invalid", res["J1"])
+        self.assertIn("node --check", res["J1"]["why"])
+        self.assertEqual(res["J2"]["outcome"], "killed")
+        self.assertEqual(res["J3"]["outcome"], "survived")
+        r = sh("report", "--out", out, "--mutants", mpath)
+        self.assertIn("Targeted mutation score: 50%", r.stdout)
 
 
 if __name__ == "__main__":

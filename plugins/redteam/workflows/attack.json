@@ -1,6 +1,6 @@
 {
   "name": "attack",
-  "description": "Red-team one area: 4 attackers in parallel, a verifier, then one fixer (and PR) per confirmed S1-S3 finding. Write the contract first (see the redteam:attack skill) and pass its path.",
+  "description": "Red-team one area: 4 attackers in parallel, a verifier, then one fixer (and PR) per confirmed S1-S3 finding, 2 at a time with 1 test worker each. Write the contract first (see the redteam:attack skill) and pass its path. This workflow does not stack fixes to the same file; when several confirmed findings share a file, run the fix phase from the skill instead.",
   "inputs": {
     "repo": "a git checkout you can push from",
     "base": "the commit or branch to attack and to branch fixes from",
@@ -38,12 +38,12 @@
       "as": "finding",
       "where": {"verdict": "confirmed", "severity": ["S1", "S2", "S3"]},
       "max_items": 5,
-      "max_parallel": 5,
+      "max_parallel": 2,
       "timeout_s": 3600,
       "continue_on_error": true,
       "setup": "git -C {{inputs.repo}} worktree add -b redteam/{{finding.id}} {{inputs.out}}/wt/fix-{{finding.id}} {{inputs.base}}",
       "cwd": "{{inputs.out}}/wt/fix-{{finding.id}}",
-      "prompt": "Worktree: {{inputs.out}}/wt/fix-{{finding.id}}\nFinding: {{finding}}\nContract: {{inputs.contract}}\nRepo: {{inputs.github}}   Base: {{inputs.base}}\nTest command: {{inputs.tests}}"
+      "prompt": "Worktree: {{inputs.out}}/wt/fix-{{finding.id}}\nFinding: {{finding}}\nContract: {{inputs.contract}}\nRepo: {{inputs.github}}   Base: {{inputs.base}}\nTest command: {{inputs.tests}}\nTest workers: 1"
     }
   ]
 }
