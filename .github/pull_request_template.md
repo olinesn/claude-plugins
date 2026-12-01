@@ -1,4 +1,4 @@
-<!-- Title: the outcome in plain words, with its key number when there is one. Standard: /pr-standards:write -->
+<!-- Title: the outcome in plain words, with its key number when there is one. If an AI tool wrote this description, say so at the end -->
 
 ## In short <!-- optional: larger changes. What it's for, what went wrong, the fix in one sentence, the result -->
 
@@ -21,6 +21,3 @@
 
 ## Version
 <!-- Each plugin whose version changed, from what to what, in plugin.json and marketplace.json; or "None: no plugin changed" -->
-
----
-🤖 Generated with Claude Code
