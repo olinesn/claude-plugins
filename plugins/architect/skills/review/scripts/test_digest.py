@@ -91,6 +91,23 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("1740s", gaps[0])  # the 29-min wait before LATER REQUEST
         self.assertIn("time waiting on the user", out)
 
+    def test_model_and_effort_reported(self):
+        # every assistant reply records its model and effort; the header and each subagent line report them
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        lines = open(proj).read().splitlines()
+        for i, (model, effort) in enumerate([("claude-opus-5-5", "medium")] * 2 + [("claude-sonnet-5-5", "high")]):
+            lines.append(json.dumps({"type": "assistant", "timestamp": f"2026-01-01T00:5{i}:00Z", "effort": effort,
+                                     "message": {"role": "assistant", "model": model, "content": "reply"}}))
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+        out = self.run_digest().stdout
+        header = [line for line in out.splitlines() if line.startswith("model and effort (main session)")]
+        self.assertTrue(header)
+        self.assertIn("claude-opus-5-5 at medium effort (2 replies", header[0])
+        self.assertIn("claude-sonnet-5-5 at high effort (1 replies, from step", header[0])
+        # the fixture's own replies carry no model: reported as unknown, not dropped
+        self.assertIn("? at ? effort", header[0])
+
     def test_earlier_reviews_kept_whole_and_listed(self):
         # The next review checks what became of each finding, so the architect's report and the executor's
         # relay of it ("Executor response") must survive both the per-step clip and the fit to --max-chars
