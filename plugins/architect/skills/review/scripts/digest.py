@@ -10,8 +10,9 @@ With no transcript argument, finds ~/.claude/projects/*/$CLAUDE_CODE_SESSION_ID.
 If the session id is set but no file matches, it exits rather than guess.
 
 Output: a header with stats (wall time, tool-call counts, errors, repeated
-calls, slowest gaps) followed by numbered steps. Step numbers are stable, so the
-architect can cite them as evidence ("step 42"). USER steps are never shortened.
+calls, slowest gaps, earlier architect reviews) followed by numbered steps. Step
+numbers are stable, so the architect can cite them as evidence ("step 42").
+USER steps and earlier architect reviews (REVIEW) are never shortened.
 """
 import json, os, re, sys, glob, argparse
 from collections import Counter
@@ -87,8 +88,24 @@ def is_event(text):
     return text.lstrip().startswith(EVENT_STARTS) or "[SYSTEM NOTIFICATION - NOT USER INPUT]" in text[:300]
 
 
+# An earlier architect review: the architect's own report (its Agent result), and the executor's relay of it,
+# which ends with an "Executor response". The next review checks what became of each finding, so both are
+# kept whole. REVIEW_CHARS only guards against a runaway message.
+REVIEW_CHARS = 20_000
+
+
+def is_architect_call(inp):
+    return "architect" in str(inp.get("subagent_type", ""))
+
+
+def is_review_relay(text):
+    # the relay carries the report in full ("## Verdict" first) and ends with the executor's answers
+    return "Verdict" in text and "Executor response" in text
+
+
 def parse(path, result_chars, stats, sidechain_ok):
-    """Return a list of steps: (gap_seconds, kind, text). kind: USER (the person), EVENT, AGENT, CALL, RESULT."""
+    """Return a list of steps: (gap_seconds, kind, text).
+    kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay)."""
     steps, names, prev = [], {}, None
     with open(path) as f:
         for line in f:
@@ -126,11 +143,14 @@ def parse(path, result_chars, stats, sidechain_ok):
                     if not txt:
                         continue
                     who = "AGENT" if e["type"] == "assistant" else "EVENT" if is_event(txt) else "USER"
-                    n = {"USER": 4000, "AGENT": 2500, "EVENT": 600}[who]
-                    steps.append((dt, who, f"{who}: {clip(txt, n)}"))
+                    if who == "AGENT" and is_review_relay(txt):
+                        steps.append((dt, "REVIEW", f"REVIEW (executor's relay and response): {clip(txt, REVIEW_CHARS)}"))
+                    else:
+                        n = {"USER": 4000, "AGENT": 2500, "EVENT": 600}[who]
+                        steps.append((dt, who, f"{who}: {clip(txt, n)}"))
                 elif kind == "tool_use":
                     name, inp = b.get("name"), b.get("input", {})
-                    names[b.get("id")] = name
+                    names[b.get("id")] = "Agent:architect" if name == "Agent" and is_architect_call(inp) else name
                     stats["tools"][name] += 1
                     sig = name + json.dumps(inp, sort_keys=True)
                     stats["calls"][sig] += 1
@@ -140,10 +160,14 @@ def parse(path, result_chars, stats, sidechain_ok):
                     err = b.get("is_error")
                     stats["errors"] += bool(err)
                     tool = names.get(b.get("tool_use_id"), "?")
-                    # subagent reports are the substance of delegated work: keep more of them
-                    n = max(result_chars, 4000) if tool == "Agent" else result_chars
-                    tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
-                    steps.append((dt, "RESULT", f"{tag}: {clip(result_text(b.get('content')), n)}"))
+                    text = result_text(b.get("content"))
+                    if tool == "Agent:architect" and not err and "Verdict" in text:
+                        steps.append((dt, "REVIEW", f"REVIEW (architect's report): {clip(text, REVIEW_CHARS)}"))
+                    else:
+                        # subagent reports are the substance of delegated work: keep more of them
+                        n = max(result_chars, 4000) if tool.startswith("Agent") else result_chars
+                        tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
+                        steps.append((dt, "RESULT", f"{tag}: {clip(text, n)}"))
                 # private reasoning (thinking) is not persisted with content; nothing to show
                 dt = 0
     return steps
@@ -174,7 +198,7 @@ def subagent_line(sf):
 
 
 def fit(steps, max_chars, keep_recent=40):
-    """Shorten older non-USER steps until the total fits; the most recent steps stay whole."""
+    """Shorten older steps until the total fits. USER and REVIEW steps, and the most recent steps, stay whole."""
     total = sum(len(s) for _, _, s in steps)
     if total <= max_chars:
         return steps, False
@@ -183,7 +207,7 @@ def fit(steps, max_chars, keep_recent=40):
         if total <= max_chars:
             break
         dt, kind, s = out[i]
-        if kind != "USER" and len(s) > 240:
+        if kind not in ("USER", "REVIEW") and len(s) > 240:
             short = clip(s, 200)
             total -= len(s) - len(short)
             out[i] = (dt, kind, short)
@@ -231,6 +255,10 @@ def main():
     background = sum(d for d, k, _ in steps if k == "EVENT")
     if background:
         out.append(f"time waiting on background work (task notifications, agents' reports): {background/60:.1f} min")
+    reviews = [i for i, (_, k, _) in enumerate(steps, 1) if k == "REVIEW"]
+    if reviews:
+        out.append("earlier architect reviews in this session (kept whole; check what became of each finding): " +
+                   ", ".join(f"step {i}" for i in reviews))
     if sub_files:
         out.append(f"subagents ({len(sub_files)}" + (", transcripts appended in full" if a.include_subagents
                    else "; --include-subagents appends their transcripts") + "):")

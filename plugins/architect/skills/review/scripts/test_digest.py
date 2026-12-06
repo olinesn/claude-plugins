@@ -91,6 +91,33 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("1740s", gaps[0])  # the 29-min wait before LATER REQUEST
         self.assertIn("time waiting on the user", out)
 
+    def test_earlier_reviews_kept_whole_and_listed(self):
+        # The next review checks what became of each finding, so the architect's report and the executor's
+        # relay of it ("Executor response") must survive both the per-step clip and the fit to --max-chars
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        lines = open(proj).read().splitlines()
+        report = "## Verdict\nOn track.\n" + "x" * 6000 + "\nLAST FINDING OF THE REPORT"
+        relay = report + "\n**Executor response**\n" + "y" * 3000 + "\n1. adopt: LAST RESPONSE LINE"
+        call = {"type": "tool_use", "id": "t1", "name": "Agent",
+                "input": {"subagent_type": "architect:architect", "prompt": "Focus: general review"}}
+        result = {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": report}]}
+        lines.insert(2, json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:02:00Z",
+                                    "message": {"role": "assistant", "content": [call]}}))
+        lines.insert(3, json.dumps({"type": "user", "timestamp": "2026-01-01T00:04:00Z",
+                                    "message": {"role": "user", "content": [result]}}))
+        lines.insert(4, msg("assistant", relay, "2026-01-01T00:05:00Z"))
+        # padding after the review, so fit() has older steps to shorten
+        for i in range(60):
+            lines.append(msg("assistant", f"later step {i} " + "z" * 600, f"2026-01-01T01:{i:02d}:00Z"))
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+        out = self.run_digest("--max-chars", "20000").stdout
+        self.assertIn("REVIEW (architect's report)", out)
+        self.assertIn("LAST FINDING OF THE REPORT", out)
+        self.assertIn("REVIEW (executor's relay and response)", out)
+        self.assertIn("LAST RESPONSE LINE", out)
+        self.assertIn("earlier architect reviews in this session", out)
+
 
 
 if __name__ == "__main__":

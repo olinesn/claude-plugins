@@ -19,9 +19,19 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 /architect:review retro
 ```
 
-The working agent starts the architect with nothing but a focus. The architect builds a digest of the transcript and takes the goal word for word from the user's messages. That way the working agent's own summary of its work can't steer the review. The working agent shows the report in full and answers each finding with *adopt*, *decline* (with a reason) or *needs your call*. It applies adopted fixes that keep the scope the same, and leaves anything that changes scope for the user.
+The working agent starts the architect with nothing but a focus. The architect builds a digest of the transcript and takes the goal word for word from the user's messages. That way the working agent's own summary of its work can't steer the review. The working agent shows the report in full and answers each finding with *adopt*, *decline* (with a reason) or *needs your call*. It checks a finding's facts before adopting it, and applies adopted fixes that keep the scope the same. Anything that changes scope goes to the user as a question with choices (at most 3, recommended option first).
 
-The skill also tells the working agent to suggest a review at three points: after writing a plan, after going around the same problem two or three times, and before calling a multi-step build done.
+What the architect checks besides speed and blind spots:
+
+- **Follow-through on the last review.** A second review in the same session starts with what became of the first one: adopted findings that were never done, user answers that weren't followed, and questions still unanswered. The digest keeps earlier reviews whole for this.
+- **Pull requests and checks.** Every pull request the session opened: passing, up to date, watched.
+- **The user's standing rules.** The user's and project's CLAUDE.md and memory, especially for pull requests and privacy.
+- **Facts.** Each finding that rests on a checkable fact says whether the architect checked it or is inferring.
+- **Lessons.** A lesson "for next time" counts only once it is written where a later session will read it.
+
+The skill also tells the working agent to suggest a review at three points: as a choice when asking the user to approve a plan, after going around the same problem two or three times, and before marking a pull request ready or asking for a merge (not after it is merged).
+
+In a cloud session the plugin must be installed by the environment's setup script. Without it, `/architect:review` says the plugin is missing rather than improvising a reviewer.
 
 ## In-lab steps
 
@@ -34,7 +44,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
 | `agents/architect.md` | The reviewer's rubric: how it works, what it must do, and the report format |
 | `skills/review/SKILL.md` | The `/architect:review` command |
-| `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, and caps the size |
+| `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), and caps the size |
 
 `digest.py` can also run on its own, as a quick look back at any session:
 
