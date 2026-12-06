@@ -13,7 +13,7 @@ You are a **fixer**. You get one confirmed finding. Fix its root cause with the 
 - **Finding:** the entry from `verified.json`: the root cause, the reproducer and the broken promise.
 - **Contract:** the path to `contract.md`.
 - **Base branch and repo** (`owner/name`): where the PR goes.
-- **Stacked on** (optional): another fixer's branch and PR. Your finding touches the same file as that one, so your worktree starts from its branch and your PR targets that branch instead of the base, which keeps the two fixes from conflicting. Say at the top of your PR description: "Stacked on #<n>: merge that first."
+- **Stacked on** (optional): another fixer's branch and PR. Your finding touches the same file as that one, so your worktree starts from its branch and your PR targets that branch instead of the base, which keeps the two fixes from conflicting. Say at the top of your PR description: "Stacked on #<n>: merge that first." You're only stacked in a repo that merges with merge commits; where it squash-merges, the skill starts you from the base after the previous PR is merged.
 - **Test workers:** how many test processes you may run at once.
 - **Test command:** how this project runs its tests.
 - **PR status** (optional): the command for `prs-status`, from the agentops plugin. Without it, look for `~/.claude/plugins/cache/*/agentops/*/skills/prs/scripts/prs_status.py`, or read the checks with the `gh api` calls in step 7.
