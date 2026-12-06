@@ -53,15 +53,18 @@ Test command: <command>
 
 Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Rejections are useful too; they show the attackers' ideas that didn't hold.
 
-## 4. Fix (one PR per confirmed finding)
+## 4. Fix (one PR per confirmed finding, or per group of findings that share a file)
 
 Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the user, and list them in the final report.
 
 **How many at once.** Fixers share this machine, so tie their number to its CPUs. Give each fixer a number of test workers (1 is usually right: CI runs the full suite), then run at most `nproc` ÷ that number of fixers at once, and never more than 5. With 4 CPUs and 1 worker each, that's 4. If there are more findings than that, tell the user and fix the most severe first.
 
-**Stack fixes that touch the same file.** Group the findings by the file in each `root_cause`, and also by any doc section two fixes would both edit (for example one module's paragraph in the docs). Different groups run in parallel. Within a group, fixers run **one after another**, each stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Otherwise each squash merge leaves the next PR in conflict: on luc3d, six fixes to one parser and one docs paragraph cost four extra rounds of conflict fixing. Tell the owner the merge order for each stack, and that stacked PRs must be merged **strictly in order** (each one after the one below it), or with merge commits rather than squash. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+**Group fixes that touch the same file.** Group the findings by the file in each `root_cause`, and also by any doc section two fixes would both edit (for example one module's paragraph in the docs). Different groups run in parallel. Separate PRs for findings in one group conflict with each other: on luc3d, six fixes to one parser and one docs paragraph cost four extra rounds of conflict fixing. How to keep them apart depends on how the repo merges, so **find out first:** `gh api repos/<owner>/<repo> --jq '[.allow_squash_merge, .allow_merge_commit, .allow_rebase_merge] | @tsv'`.
 
-For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<start>` is the base, or for a stacked fix the previous fixer's branch once that fixer has pushed it. Then start the `fixer` agents for the first finding of each group in a single message, in the background, each briefed with:
+- **Squash merges allowed (the usual case), or the fields don't print:** give each group **one fixer and one PR**. The fixer fixes the group's findings one at a time, each with its own regression test and its own commit, and the PR lists every finding. Don't stack PRs here. When the PR below a stack is squash-merged, the next PR still carries the original commits, which conflict with the squashed one, and it has to be rebuilt by hand; this cost about 25 minutes of restacking in one campy session, and left another PR in conflict.
+- **Only merge commits (no squash):** you may instead stack: fixers in a group run one after another, each one's worktree starting from the previous fixer's branch, with its PR targeting that branch. Tell the owner each stack's merge order, and that stacked PRs must be merged strictly in order with merge commits. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+
+A single finding, or a group, gets one worktree: run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<id>` is the finding's id (for a group, the first finding's id), and `<start>` is the base, or for a stacked fix the previous fixer's branch once that fixer has pushed it. Then start the `fixer` agents in a single message, in the background, each briefed with:
 
 ```
 Worktree: <out>/wt/fix-<id>
@@ -73,7 +76,7 @@ Test workers: <n>
 PR status: python3 <path>/prs_status.py
 ```
 
-and for a stacked fix also `Stacked on: redteam/<previous id> (PR #<n>)`. Start the next fixer in a stack when the previous one has opened its PR.
+For a group, the brief has one `Finding:` line per finding, in the order to fix them. For a stacked fix it also has `Stacked on: redteam/<previous id> (PR #<n>)`; start the next fixer in a stack when the previous one has opened its PR.
 
 Fixers open each PR as a **draft** and mark it ready for review only once the fix is final and its CI passes, so a temporary or diagnostic commit never sits on a PR the owner might merge. Tell the owner that only PRs marked ready are for review.
 

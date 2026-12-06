@@ -1,6 +1,6 @@
 {
   "name": "attack",
-  "description": "Red-team one area: 4 attackers in parallel, a verifier, then one fixer (and PR) per confirmed S1-S3 finding, 2 at a time with 1 test worker each. Write the contract first (see the redteam:attack skill) and pass its path. This workflow does not stack fixes to the same file; when several confirmed findings share a file, run the fix phase from the skill instead.",
+  "description": "Red-team one area: 4 attackers in parallel, a verifier, then one fixer (and PR) per confirmed S1-S3 finding, 2 at a time with 1 test worker each. Write the contract first (see the redteam:attack skill) and pass its path. This workflow does not group fixes to the same file; when several confirmed findings share a file, run the fix phase from the skill instead, so they share one PR.",
   "inputs": {
     "repo": "a git checkout you can push from",
     "base": "the commit or branch to attack and to branch fixes from",
