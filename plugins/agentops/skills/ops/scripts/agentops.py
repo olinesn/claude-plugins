@@ -52,9 +52,34 @@ def config():
 
 def registry_path(required=True):
     p = os.environ.get("AGENTOPS_REGISTRY") or config().get("registry")
+    if p and os.environ.get("CLAUDE_CODE_REMOTE") and not os.environ.get("AGENTOPS_REGISTRY"):
+        p = private_clone(p)
     if required and (not p or not os.path.isdir(p)):
         sys.exit("no registry: run `agentops init --remote <git url>` first")
     return p
+
+
+def private_clone(checkout):
+    """In a cloud session, the registry the config names is often a checkout the session itself works in, and the
+    environment's Stop check flags every change in that checkout (uncommitted, untracked or unpushed). agentops
+    writes a trace there at each Stop, so it raced that check every turn and set off a false alarm. Work in a clone
+    of our own instead, made once from the checkout's remote; the checkout stays as it was. Falls back to the
+    checkout if the clone can't be made."""
+    clone = os.path.join(HOME, "registry")
+    if os.path.realpath(checkout) == os.path.realpath(clone) or os.path.isdir(os.path.join(clone, ".git")):
+        return clone
+    r = subprocess.run(["git", "-C", checkout, "remote", "get-url", "origin"], capture_output=True, text=True)
+    url = r.stdout.strip() if r.returncode == 0 else ""
+    if not url:
+        return checkout
+    try:
+        r = subprocess.run(["git", "clone", "-q", url, clone], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode:
+        subprocess.run(["rm", "-rf", clone])
+        return checkout
+    return clone
 
 
 def write_json(path, obj):
@@ -327,6 +352,45 @@ def redact(text):
 def find_transcript(session_id):
     hits = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
     return max(hits, key=os.path.getmtime) if hits else None
+
+
+def model_effort(path):
+    """{(model, effort, per-turn effort): replies} for one transcript: what each reply actually ran on."""
+    out = Counter()
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("type") == "assistant":
+                out[((e.get("message") or {}).get("model") or "?", e.get("effort") or "?",
+                     e.get("perTurnEffort") or "?")] += 1
+    return out
+
+
+def cmd_effort(a):
+    """Which model and effort a session's replies (and its subagents') actually ran on, from its transcript: to
+    check that a setting chosen in the app reached the session."""
+    sid = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    path = a.transcript or (sid and find_transcript(sid))
+    if not path or not os.path.exists(path):
+        sys.exit("no transcript: pass a session id, --transcript, or run inside a session")
+
+    def show(label, counts):
+        print(label)
+        for (model, effort, turn), n in counts.most_common():
+            print(f"  {model}  effort {effort}  per-turn {turn}  ({n} replies)")
+        if not counts:
+            print("  (no replies)")
+    show(f"session {os.path.basename(path)[:-len('.jsonl')]}", model_effort(path))
+    for sf in sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl"))):
+        try:
+            meta = json.load(open(sf[:-len(".jsonl")] + ".meta.json"))
+        except (OSError, ValueError):
+            meta = {}
+        show(f"subagent {meta.get('agentType', '?')}: {meta.get('description', os.path.basename(sf))}",
+             model_effort(sf))
 
 
 def clip(s, n):
@@ -1208,6 +1272,10 @@ def main():
     p.add_argument("--transcript")
     p.add_argument("--cwd")
     p.set_defaults(fn=cmd_trace)
+    p = sub.add_parser("effort", help="which model and effort a session actually ran on")
+    p.add_argument("session", nargs="?", help="session id (default: this session)")
+    p.add_argument("--transcript", help="a transcript's path instead of a session id")
+    p.set_defaults(fn=cmd_effort)
     p = sub.add_parser("hook")
     p.add_argument("event", choices=("start", "stop", "end", "archive"))
     p.set_defaults(fn=cmd_hook)

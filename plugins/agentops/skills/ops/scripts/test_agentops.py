@@ -214,6 +214,42 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "-C", self.reg, "status", "--porcelain"], capture_output=True,
                                         text=True).stdout, "")
 
+    def test_a_cloud_session_leaves_its_working_checkout_alone(self):
+        # The cloud environment's Stop check flags any change in the session's working checkout. When the config
+        # names a checkout of the registry (the session works in it), a cloud session writes to a clone of its own
+        checkout = os.path.join(self.tmp, "checkout")
+        subprocess.run(["git", "clone", "-q", self.remote, checkout], check=True)
+        cfg = os.path.join(self.home, ".agentops", "config.json")
+        json.dump(dict(json.load(open(cfg)), registry=checkout), open(cfg, "w"))
+        subprocess.run(["rm", "-rf", self.reg])  # the init's clone; the cloud session must make its own
+        head = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+        path = self.write_session("c-2", sub=False)
+        cloud = dict(self.env, CLAUDE_CODE_REMOTE="true")
+        self.ops("hook", "stop", stdin=json.dumps({"session_id": "c-2", "transcript_path": path, "cwd": self.tmp}),
+                 env=cloud)
+        # nothing written or committed in the checkout, not even for the moment before a push: the old code
+        # committed the trace there and pushed it a few seconds later, and the Stop check saw that commit
+        status = subprocess.run(["git", "-C", checkout, "status", "--porcelain"], capture_output=True, text=True)
+        self.assertEqual(status.stdout, "")
+        self.assertEqual(subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True,
+                                        text=True).stdout, head)
+        self.assertTrue(any("c-2" in f for f in self.remote_files()))  # the trace still reached the remote
+        # on a computer, the configured registry is used as it is
+        self.ops("event", "x.local", "--set", "n=1")
+        self.assertTrue(glob.glob(os.path.join(checkout, "events", "*", "*", "*.json")))
+
+    def test_effort_shows_what_each_reply_ran_on(self):
+        path = self.write_session("e-1")
+        with open(path, "a") as f:
+            for _ in range(2):
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-11-29T10:02:00Z", "effort": "medium",
+                                    "perTurnEffort": "medium", "message": {"model": "claude-opus-5-5",
+                                                                          "content": "x"}}) + "\n")
+        out = self.ops("effort", "--transcript", path).stdout
+        self.assertIn("claude-opus-5-5  effort medium  per-turn medium  (2 replies)", out)
+        self.assertIn("claude-x  effort ?  per-turn ?", out)  # older transcripts don't record effort
+        self.assertIn("subagent redteam:verifier: verify", out)
+
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         self.ops("hook", "end", stdin="{}", env=env)

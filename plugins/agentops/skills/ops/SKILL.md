@@ -33,12 +33,15 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 Within the policy, the plugin's hooks save a trace of each session automatically:
 - **Each turn (Stop):** the session's trace is updated in the local clone.
 - **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed. **In a cloud session it's pushed every turn**, because its container can be reclaimed at any time without a SessionEnd.
+- **In a cloud session, agentops works in its own clone** (`~/.agentops/registry`, made once from the configured registry's remote), never in the checkout the config names. That checkout is often the repo the session itself works in, and the environment's Stop check flags any change there, so writing traces into it set off a false "unpushed commit" alarm every turn. The checkout is left as it was (it can fall behind; `agentops` commands read the clone). `AGENTOPS_REGISTRY` still overrides this.
 
 A trace holds the numbers (time, tokens, models, tools, errors, the skills and subagents used, and the versions of the installed plugins) plus a **redacted digest** of the transcript, stored as an object. Raw transcripts are never stored. Hook problems go to `~/.agentops/hook.log` and never fail the session.
 
 The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a registry): every session gets it at start; a final message that reads like a wrap-up but has no `In the lab:` section is sent back once, to add the section if a step is open (and nothing if none is); and a cloud session's first call to archive itself is held once, for the same check. A session with no open step writes nothing about it. Archiving another session is never held.
 
 `agentops trace --session <id>` traces a session by hand.
+
+`agentops effort [<session id>]` shows which model, effort and per-turn effort each reply actually ran on, for the session and each of its subagents, read from the transcript (default: this session; `--transcript <path>` for a file). Use it to check that an effort chosen in the app reached the session.
 
 ## Metrics
 
