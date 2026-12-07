@@ -1,0 +1,28 @@
+# Model and effort: starting points for each phase
+
+Last checked: 7 December 2026, against Anthropic's model guidance for Claude Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5. Update this file, not the rubric, when models change. These are starting points, not measurements on this toolkit's work.
+
+The architect reads this file for step 3b of its method.
+
+| Phase | Model and effort | Why |
+|---|---|---|
+| Brainstorming, open questions, choosing an approach | Fable 5.2 at High | The deepest reasoning, on short work where its heavier use adds little. Extra only for a problem High didn't crack |
+| Research: reading code, docs, logs, the web | Lead on Opus 5.5 at High; reading subagents on Sonnet 5.5 at Medium, or Haiku 5.5 for plain search and extraction | Reading volume drives the use; the lead decides what matters |
+| Plan and design | Opus 5.5 at Extra; Fable 5.2 at High when the plan is costly to undo | Mistakes here are the most expensive |
+| Building | Opus 5.5 at Extra; Sonnet 5.5 at Medium for mechanical edits (renames, config, docs) | Coding and agentic work gain the most from effort |
+| Debugging after two or three failed tries | Step up: Fable 5.2 at High, or Opus 5.5 at Max | Going around in circles costs more than the bigger model |
+| Writing tests; mutation and red-team attacks; verifying findings | Opus 5.5 at High; verifiers at Extra | Judgment about what can break; a wrong verdict wastes a fix |
+| Running tests, CI and pull request upkeep, status checks, coordination | Sonnet 5.5 at Medium; Haiku 5.5 for listing and summarising | Routine, many steps, little judgment |
+| Pull request descriptions, docs, reports | Sonnet 5.5 at High; Opus 5.5 at High for a report the user will act on | Clear writing, little reasoning |
+| Architect review | Opus 5.5 at High | Reads a long record and judges it |
+
+## What a switch trades
+
+- **On a subscription** (the owner's case), a bigger model or a higher effort uses more of the plan's usage limits and takes longer per reply. A lighter one leaves more room for the rest of the day's work and answers faster.
+- **On the API**, the same choice is paid per token. Relative to Opus 5.5: Fable 5.2 costs about twice as much, Sonnet 5.5 about half, and Haiku 5.5 about a fortieth.
+- Effort changes how much the model thinks, and so how long a reply takes and how much it uses. It matters most for coding and long agentic work, least for routine steps.
+
+## When to switch
+
+- **At a phase boundary:** a new session, or a subagent given its own model and effort. Switching mid-session throws away the cache of what the session has read so far.
+- **Check that the setting arrived.** The transcript records the model and effort each reply actually ran on (the digest's "model and effort" line, or `agentops effort`). An app setting that doesn't show up there didn't take effect.

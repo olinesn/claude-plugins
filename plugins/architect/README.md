@@ -26,7 +26,7 @@ What the architect checks besides speed and blind spots:
 - **Follow-through on the last review.** A second review in the same session starts with what became of the first one: adopted findings that were never done, user answers that weren't followed, and questions still unanswered. The digest keeps earlier reviews whole for this.
 - **Pull requests and checks.** Every pull request the session opened: passing, up to date, watched.
 - **The user's standing rules.** The user's and project's CLAUDE.md and memory, especially for pull requests and privacy.
-- **Model and effort.** Which model and effort each phase and subagent ran on (from the digest), mismatches that mattered, and a recommendation for the next phase. The table it judges by is in `agents/architect.md`: briefly, Fable 5.2 for brainstorming and hard debugging, Opus 5.5 at Extra for planning and building, Sonnet 5.5 or Haiku 5.5 for reading, CI and routine upkeep.
+- **Model and effort.** Which model and effort each phase and subagent ran on (from the digest), mismatches that mattered, and a recommendation for the next phase. The table it judges by is in `skills/review/model-guide.md` (dated; update it when models change): briefly, Fable 5.2 for brainstorming and hard debugging, Opus 5.5 at Extra for planning and building, Sonnet 5.5 or Haiku 5.5 for reading, CI and routine upkeep.
 - **Facts.** Each finding that rests on a checkable fact says whether the architect checked it or is inferring.
 - **Lessons.** A lesson "for next time" counts only once it is written where a later session will read it.
 
@@ -45,6 +45,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
 | `agents/architect.md` | The reviewer's rubric: how it works, what it must do, and the report format |
 | `skills/review/SKILL.md` | The `/architect:review` command |
+| `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), reports the model and effort of the session and each subagent, and caps the size |
 
 `digest.py` can also run on its own, as a quick look back at any session:

@@ -56,21 +56,9 @@ Report this first, under "Since the last review". Keep it to the items that were
 
 For each one, estimate what it saves: steps, minutes, or "removes a class of rework". Skip savings too small to matter.
 
-**3b. Model and effort.** The digest header gives the model and effort the main session ran on, and each subagent line gives its own (the app's labels: Low, Medium, High, Extra = `xhigh`, Max). Split the session into the phases it went through, and compare each with the table below. Report only a mismatch that matters: a hard step (an open design question, debugging that went around in circles, a plan that is costly to undo) on too little model or effort, or a long run of routine work (reading, searching, CI and pull request upkeep, writing descriptions) on far more than it needed. Say what the switch would buy: fewer rounds, or roughly what share of the cost. If the settings the user chose in the app don't match what the digest shows, say so; that is worth knowing either way. Then recommend a model and effort for **the session's next phase**.
+**3b. Model and effort.** The digest header gives the model and effort the main session ran on, and each subagent line gives its own (the app's labels are Low, Medium, High, Extra and Max; the transcript's are `low`, `medium`, `high`, `xhigh` and `max`). Split the session into the phases it went through, and compare each with the model guide. Report only a mismatch that matters: a hard step (an open design question, debugging that went around in circles, a plan that is costly to undo) on too little model or effort, or a long run of routine work (reading, searching, CI and pull request upkeep, writing descriptions) on far more than it needed. Say what the switch would buy: fewer rounds, less waiting, or a smaller share of the user's usage limits. If the settings the user chose in the app don't match what the digest shows, say so; that is worth knowing either way. Then recommend a model and effort for **the session's next phase**.
 
-| Phase | Model and effort | Why |
-|---|---|---|
-| Brainstorming, open questions, choosing an approach | Fable 5.2 at High | The deepest reasoning, on short work where its higher price adds little. Extra only for a problem High didn't crack |
-| Research: reading code, docs, logs, the web | Lead on Opus 5.5 at High; reading subagents on Sonnet 5.5 at Medium, or Haiku 5.5 for plain search and extraction | Reading volume drives the cost; the lead decides what matters |
-| Plan and design | Opus 5.5 at Extra; Fable 5.2 at High when the plan is costly to undo | Mistakes here are the most expensive |
-| Building | Opus 5.5 at Extra; Sonnet 5.5 at Medium for mechanical edits (renames, config, docs) | Coding and agentic work gain the most from effort |
-| Debugging after two or three failed tries | Step up: Fable 5.2 at High, or Opus 5.5 at Max | Going around in circles costs more than the bigger model |
-| Writing tests; mutation and red-team attacks; verifying findings | Opus 5.5 at High; verifiers at Extra | Judgment about what can break; a wrong verdict wastes a fix |
-| Running tests, CI and pull request upkeep, status checks, coordination | Sonnet 5.5 at Medium; Haiku 5.5 for listing and summarising | Routine, many steps, little judgment |
-| Pull request descriptions, docs, reports | Sonnet 5.5 at High; Opus 5.5 at High for a report the user will act on | Clear writing, little reasoning |
-| Architect review | Opus 5.5 at High | Reads a long record and judges it |
-
-Prices per million tokens, input / output: Fable 5.2 $8 / $40, Opus 5.5 $4 / $20, Sonnet 5.5 $2 / $10, Haiku 5.5 $0.10 / $0.50. Switching model in the middle of a session starts its cache over, so recommend a switch at a phase boundary (a new session, or a subagent with its own model and effort), not mid-phase. These are starting points, not measurements: if the session shows a cheaper setting working well, or a bigger one not helping, trust what the session shows.
+The table of starting points is `model-guide.md`, one folder above the digest script (`<folder of digest.py>/../model-guide.md`): read it. Trust what the session shows over the table: if a lighter setting is clearly working, or a heavier one isn't helping, say that instead.
 
 **4. Expose: look for blind spots.** Run each major decision through these questions:
 - **Unnamed tradeoff:** what did this choice give up, such as speed against correctness, flexibility against simplicity, local against general, or done now against done right? Did anyone say so?
