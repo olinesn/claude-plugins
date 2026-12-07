@@ -118,6 +118,11 @@ def parse(path, result_chars, stats, sidechain_ok):
             queued = e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command"
             if e.get("type") not in ("user", "assistant") and not queued:
                 continue
+            if e.get("type") == "assistant":
+                # which model answered, at what effort: one count per reply, and the step where each pair first ran
+                pair = ((e.get("message") or {}).get("model") or "?", e.get("effort") or "?")
+                stats.setdefault("models", Counter())[pair] += 1
+                stats.setdefault("model_first", {}).setdefault(pair, len(steps) + 1)
             t = ts(e.get("timestamp", ""))
             if t:
                 stats["first"] = stats["first"] or t
@@ -183,6 +188,17 @@ def subagent_files(path):
     return sorted(found.values(), key=os.path.getmtime)
 
 
+def model_summary(st):
+    """'claude-opus-5-5 at medium (152 replies)', with the step where each later pair first appears."""
+    pairs = st.get("models") or {}
+    first = st.get("model_first") or {}
+    parts = []
+    for (model, effort), n in sorted(pairs.items(), key=lambda kv: first.get(kv[0], 0)):
+        where = f", from step {first[(model, effort)]}" if len(pairs) > 1 else ""
+        parts.append(f"{model} at {effort} effort ({n} replies{where})")
+    return "; ".join(parts) or "not recorded"
+
+
 def subagent_line(sf):
     """One line for a subagent: who, what it was asked, how long, how much it did."""
     try:
@@ -194,7 +210,8 @@ def subagent_line(sf):
     parse(sf, 0, st, sidechain_ok=True)
     wall = (st["last"] - st["first"]).total_seconds() if st["first"] else 0
     return (f"- {meta.get('agentType', '?')}: {meta.get('description', os.path.basename(sf))}: "
-            f"{wall/60:.1f} min, {sum(st['tools'].values())} tool calls, {st['errors']} errors")
+            f"{wall/60:.1f} min, {sum(st['tools'].values())} tool calls, {st['errors']} errors; "
+            f"{model_summary(st)}")
 
 
 def fit(steps, max_chars, keep_recent=40):
@@ -227,6 +244,7 @@ def main():
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     steps = parse(path, a.result_chars, stats, sidechain_ok=False)
+    main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path)
     if a.include_subagents:
@@ -239,6 +257,7 @@ def main():
     out = [f"# Session digest\nsource: {path}\nsteps: {len(steps)}  wall time: {wall/60:.1f} min  "
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
+    out.append("model and effort (main session): " + main_models)
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")
