@@ -11,7 +11,8 @@ It also keeps private names out of what a session writes to GitHub or into a com
 descriptions and comments, issues, and commit messages. The names are in a private file of the owner's
 (~/.claude/private-names.txt, or $PR_STANDARDS_PRIVATE_NAMES), one per line as `name => what to write instead`;
 never in a repository, which would publish them. A call that contains one is denied every time, not once, with what to
-write instead.
+write instead. In a shell command line only the text its publishing commands publish is checked (published_parts),
+not the ssh or cd beside them; a publishing command it can't read with confidence has the whole line checked.
 
 It never fails the session: it always exits 0, and problems go to ~/.pr-standards/hook.log.
 
@@ -312,8 +313,476 @@ def private_names():
     return out
 
 
+class Unsure(Exception):
+    """A command this hook can't read with confidence: it then checks the whole command line."""
+
+
+SHELL_OPS = ("<<<", "<<-", "&>>", "&&", "||", "|&", ";;", "<<", ">>", ">|", "<>", "<&", ">&", "&>",
+             "<", ">", "&", "|", ";", "\n", "(", ")")
+SEPARATORS = ("&&", "||", "|&", ";;", "&", "|", ";", "\n", "(", ")")
+
+
+class _Reader:
+    """Reads a bash command line as far as this hook needs: its simple commands, with their words, redirects and
+    heredocs. Raises Unsure where it can't follow the shell."""
+
+    def __init__(self, s, i, close):
+        self.s, self.i, self.close = s, i, close  # close: ")" inside $( ... ), else None
+        self.segs, self.pending, self.depth = [], [], 0
+        self.cur, self.target = None, None  # the word being read; a redirect waiting for its word
+        self.seg = self._new(i, False)
+
+    @staticmethod
+    def _new(start, piped):
+        return {"start": start, "end": start, "words": [], "redirects": [], "heredocs": [], "piped": piped}
+
+    def _add(self, text, sure=True, quoted=False):
+        if self.cur is None:
+            self.cur = [[], True, False]
+        self.cur[0].append(text)
+        self.cur[1] = self.cur[1] and sure
+        self.cur[2] = self.cur[2] or quoted
+
+    def _end_word(self):
+        if self.cur is None:
+            return
+        text, sure, quoted = "".join(self.cur[0]), self.cur[1], self.cur[2]
+        self.cur = None
+        if self.target in ("<<", "<<-"):  # its body starts after the next newline, expanded unless quoted
+            self.pending.append((text, self.target == "<<-", not quoted, self.seg))
+        if self.target:
+            self.seg["redirects"].append((self.target, text, sure))
+        else:
+            self.seg["words"].append((text, sure))
+        self.target = None
+
+    def _end_seg(self, end):
+        self._end_word()
+        if self.target:
+            raise Unsure("a redirect without its target")
+        self.seg["end"] = end
+        if self.seg["words"] or self.seg["redirects"]:
+            self.segs.append(self.seg)
+
+    def _heredocs(self):
+        s = self.s
+        for delim, strip, expands, seg in self.pending:
+            lines = []
+            while True:
+                if self.i >= len(s):
+                    raise Unsure("a heredoc without its end")
+                j = s.find("\n", self.i)
+                j = len(s) if j < 0 else j
+                line, self.i = s[self.i:j], j + 1
+                if (line.lstrip("\t") if strip else line) == delim:
+                    break
+                lines.append(line)
+            body = "\n".join(lines)
+            seg["heredocs"].append((body, not (expands and re.search(r"[$`]", body))))
+        self.pending = []
+
+    def _dollar(self, quoted=False):
+        s, i = self.s, self.i
+        nxt = s[i + 1:i + 2]
+        if nxt == "(":
+            inner, end = _Reader(s, i + 2, ")").run()
+            self._add(s[i:end], sure=_cat_heredoc(inner))
+            self.i = end
+        elif nxt == "{":
+            j, depth = i + 2, 1
+            while depth:
+                if j >= len(s):
+                    raise Unsure("an open ${")
+                depth += {"{": 1, "}": -1}.get(s[j], 0)
+                j += 1
+            self._add(s[i:j], sure=False)
+            self.i = j
+        elif nxt == "'" and not quoted:  # $'...'
+            j = i + 2
+            while j < len(s) and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            if j >= len(s):
+                raise Unsure("an open $'")
+            self._add(s[i:j + 1], sure=False)
+            self.i = j + 1
+        elif nxt == '"' and not quoted:  # $"...": a "..." string
+            self.i += 1
+        elif nxt and (nxt.isalnum() or nxt in "_@*#?$!-"):
+            name = re.match(r"[A-Za-z_][A-Za-z0-9_]*|.", s[i + 1:]).group()
+            self._add(s[i:i + 1 + len(name)], sure=False)
+            self.i = i + 1 + len(name)
+        else:
+            self._add("$")
+            self.i += 1
+
+    def _backtick(self):
+        s, j = self.s, self.i + 1
+        while j < len(s) and s[j] != "`":
+            j += 2 if s[j] == "\\" else 1
+        if j >= len(s):
+            raise Unsure("an open `")
+        self._add(s[self.i:j + 1], sure=False)
+        self.i = j + 1
+
+    def _double(self):
+        s = self.s
+        self.i += 1
+        self._add("", quoted=True)
+        while True:
+            if self.i >= len(s):
+                raise Unsure('an open "')
+            c = s[self.i]
+            if c == '"':
+                self.i += 1
+                return
+            if c == "\\" and s[self.i + 1:self.i + 2] in ('$', '`', '"', "\\", "\n"):
+                if s[self.i + 1] != "\n":
+                    self._add(s[self.i + 1])
+                self.i += 2
+            elif c == "$":
+                self._dollar(quoted=True)
+            elif c == "`":
+                self._backtick()
+            else:
+                self._add(c)
+                self.i += 1
+
+    def run(self):
+        """([simple command], the index after `close`)."""
+        s, n = self.s, len(self.s)
+        while self.i < n:
+            c = s[self.i]
+            if c in " \t\r":
+                self._end_word()
+                self.i += 1
+            elif c == "\\":
+                if self.i + 1 >= n:
+                    raise Unsure("a trailing backslash")
+                if s[self.i + 1] != "\n":  # else a line continuation
+                    self._add(s[self.i + 1], quoted=True)
+                self.i += 2
+            elif c == "'":
+                j = s.find("'", self.i + 1)
+                if j < 0:
+                    raise Unsure("an open '")
+                self._add(s[self.i + 1:j], quoted=True)
+                self.i = j + 1
+            elif c == '"':
+                self._double()
+            elif c == "$":
+                self._dollar()
+            elif c == "`":
+                self._backtick()
+            elif c == "#" and self.cur is None:  # a comment, to the end of the line
+                j = s.find("\n", self.i)
+                self.i = n if j < 0 else j
+            else:
+                op = next((o for o in SHELL_OPS if s.startswith(o, self.i)), None)
+                if op is None:
+                    self._add(c)
+                    self.i += 1
+                    continue
+                if op[0] in "<>" and self.cur is not None and not self.cur[2] and "".join(self.cur[0]).isdigit():
+                    self.cur = None  # 2>&1: a file descriptor, not a word
+                start, self.i = self.i, self.i + len(op)
+                if op not in SEPARATORS:
+                    self._end_word()
+                    if self.target:
+                        raise Unsure("two redirects in a row")
+                    self.target = op
+                    continue
+                self._end_seg(start)
+                if op == ")":
+                    if not self.depth:
+                        if self.close != ")" or self.pending:
+                            raise Unsure("an unmatched )")
+                        return self.segs, self.i
+                    self.depth -= 1
+                elif op == "(":
+                    self.depth += 1
+                if op == "\n" and self.pending:
+                    self._heredocs()
+                self.seg = self._new(self.i, op in ("|", "|&"))
+        self._end_seg(n)
+        if self.close or self.depth or self.pending:
+            raise Unsure("an open $(, ( or heredoc")
+        return self.segs, n
+
+
+def _cat_heredoc(segs):
+    """True for the inside of $(cat <<'EOF' ... EOF): its output is the heredoc's text, all there in the command."""
+    return (len(segs) == 1 and segs[0]["words"] == [("cat", True)] and len(segs[0]["heredocs"]) == 1
+            and segs[0]["heredocs"][0][1] and all(op in ("<<", "<<-") for op, _, _ in segs[0]["redirects"]))
+
+
+def shell_segments(command):
+    """The simple commands of a shell command line, split at && || ; | & ( ) and newlines outside quotes,
+    substitutions and heredocs: [{"words": [(text, sure)], "redirects": [(op, text, sure)], "heredocs":
+    [(text, sure)], "piped", "start", "end"}]. A word is sure when what the shell makes of it is all in its text: no
+    variable or command substitution, except $(cat <<'EOF' ... EOF). Raises Unsure where it can't follow."""
+    return _Reader(command, 0, None).run()[0]
+
+
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+# Words in front of a command that leave it the same command
+LEADING = {"!", "{", "if", "then", "elif", "else", "do", "while", "until", "time", "command", "exec"}
+# Commands that change what later commands see in ways this hook can't follow
+ENV_CHANGERS = {"export", "source", ".", "eval", "alias", "set", "declare", "typeset", "readonly", "local"}
+GIT_GLOBAL_FLAGS = {"--no-pager", "-P", "-p", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs",
+                    "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
+                    "--no-advice"}
+# git commit's options that take a value, as short letters where they have one
+COMMIT_VALUES = {"--message": "m", "--file": "F", "--reuse-message": "C", "--reedit-message": "c",
+                 "--template": "t", "--author": "", "--date": "", "--cleanup": "", "--fixup": "", "--squash": "",
+                 "--trailer": "", "--pathspec-from-file": ""}
+COMMIT_FLAGS = {"--all", "--patch", "--signoff", "--no-signoff", "--no-verify", "--verify", "--edit", "--no-edit",
+                "--include", "--only", "--interactive", "--verbose", "--quiet", "--null", "--dry-run", "--short",
+                "--branch", "--porcelain", "--long", "--status", "--no-status", "--amend", "--no-post-rewrite",
+                "--allow-empty", "--allow-empty-message", "--reset-author", "--no-gpg-sign", "--pathspec-file-nul",
+                "--ahead-behind", "--no-ahead-behind"}
+COMMIT_OPTIONAL = {"--gpg-sign", "--untracked-files"}  # a value only after =
+# The gh commands that publish: (short options that take a value, short options that don't)
+GH_SHORT = {("pr", "create"): ("aBbFHlmprTtR", "defw"), ("pr", "edit"): ("BbFmtR", ""),
+            ("pr", "comment"): ("bFR", "ew"), ("pr", "review"): ("bFR", "acr"),
+            ("issue", "create"): ("abFlmpTtR", "ew"), ("issue", "edit"): ("bFmtR", ""),
+            ("issue", "comment"): ("bFR", "ew"), ("release", "create"): ("nFtR", "dp"),
+            ("release", "edit"): ("nFtR", "")}
+GH_LONG_VALUES = {"--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project",
+                  "--recover", "--reviewer", "--template", "--title", "--repo", "--add-assignee", "--add-label",
+                  "--add-project", "--add-reviewer", "--remove-assignee", "--remove-label", "--remove-project",
+                  "--remove-reviewer", "--discussion-category", "--notes", "--notes-file", "--notes-start-tag",
+                  "--target", "--tag"}
+GH_LONG_FLAGS = {"--draft", "--dry-run", "--editor", "--fill", "--fill-first", "--fill-verbose",
+                 "--no-maintainer-edit", "--web", "--remove-milestone", "--create-if-none", "--delete-last",
+                 "--edit-last", "--yes", "--approve", "--comment", "--request-changes", "--fail-on-no-commits",
+                 "--generate-notes", "--latest", "--notes-from-tag", "--prerelease", "--verify-tag"}
+API_SHORT = {"X": "--method", "H": "--header", "q": "--jq", "t": "--template", "p": "--preview",
+             "f": "--raw-field", "F": "--field"}
+API_LONG_VALUES = set(API_SHORT.values()) | {"--hostname", "--cache", "--input"}
+API_LONG_FLAGS = {"--include", "--paginate", "--silent", "--slurp", "--verbose"}
+
+
+def _options(rest, short_values, short_flags, long_values, long_flags, short_optional="", gh=False):
+    """Walks a command's arguments: yields (option, value) for each option that takes a value, (option, None) for
+    each that doesn't, and (None, word) for each other argument. Short options are their letter, and may be grouped
+    (-qam). short_optional letters take the rest of their word, if any (git's -S[keyid]); with gh, -F=file is
+    -F file. Raises Unsure on an option it doesn't know."""
+    j = 0
+    while j < len(rest):
+        a = rest[j]
+        j += 1
+        if a == "--":
+            for w in rest[j:]:
+                yield None, w
+            return
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in long_flags:
+                yield name, None
+                continue
+            if name not in long_values:
+                raise Unsure(f"an option it doesn't know: {name}")
+            if not eq:
+                if j >= len(rest):
+                    raise Unsure(f"{name} without its value")
+                val, j = rest[j], j + 1
+            yield name, val
+        elif a.startswith("-") and len(a) > 1:
+            for k in range(1, len(a)):
+                ch = a[k]
+                if ch in short_values:
+                    val = a[k + 1:]
+                    if gh and val.startswith("="):
+                        val = val[1:]
+                    if not val:
+                        if j >= len(rest):
+                            raise Unsure(f"-{ch} without its value")
+                        val, j = rest[j], j + 1
+                    yield ch, val
+                    break
+                if ch in short_optional:
+                    yield ch, None
+                    break
+                if ch not in short_flags:
+                    raise Unsure(f"an option it doesn't know: -{ch}")
+                yield ch, None
+        else:
+            yield None, a
+
+
+def _file(path, cwd, command):
+    """The text of a file a command publishes. Unsure when it can't be read, or when the command line might write
+    it first: its name appears elsewhere in the line."""
+    name = os.path.basename(path.rstrip("/"))
+    if not name or len(re.findall(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", command)) > 1:
+        raise Unsure(f"the command line may write {name} first")
+    full = os.path.expanduser(path)
+    if not os.path.isabs(full):
+        if cwd is None:
+            raise Unsure("a relative path from a directory it can't follow")
+        full = os.path.join(cwd, full)
+    try:
+        with open(full, errors="replace") as f:
+            return f.read()
+    except OSError as e:
+        raise Unsure(f"{type(e).__name__} on a published file") from e
+
+
+def _stdin(seg, cwd, command):
+    """The text a command reads on stdin: its heredoc, here-string or `< file`."""
+    if seg["piped"]:
+        raise Unsure("stdin from the command before it")
+    texts = [b for b, _ in seg["heredocs"]] + [t for op, t, _ in seg["redirects"] if op == "<<<"]
+    texts += [_file(t, cwd, command) for op, t, _ in seg["redirects"] if op == "<"]
+    if not texts:
+        raise Unsure("stdin from outside the command line")
+    return texts
+
+
+def _cd(path, cwd):
+    """The directory after `cd path`, or None when it can't tell."""
+    if not path or path.startswith("-"):
+        return None
+    path = os.path.expanduser(path)
+    return path if os.path.isabs(path) else (os.path.join(cwd, path) if cwd else None)
+
+
+def _git_commit(args, seg, cwd, command):
+    """What `git [global options] commit ...` publishes (args after "git"): its message, from -m, -F and a
+    heredoc, and its other values: --author, --trailer, pathspecs. Not -C's directory."""
+    out, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        a, name = args[i], args[i].partition("=")[0]
+        if a in GIT_GLOBAL_FLAGS:
+            i += 1
+        elif a in ("-C", "-c", "--git-dir", "--work-tree"):
+            if i + 1 >= len(args):
+                raise Unsure(f"git {a} without its value")
+            if a == "-C":
+                cwd = _cd(args[i + 1], cwd)
+            elif a == "-c":  # config can set the author
+                out.append(args[i + 1])
+            i += 2
+        elif name in ("--git-dir", "--work-tree"):
+            i += 1
+        else:
+            raise Unsure(f"git {a}")
+    if args[i:i + 1] != ["commit"]:
+        raise Unsure("a git command other than commit")
+    given = edit = False
+    long_values = {k: v or k for k, v in COMMIT_VALUES.items()}
+    for opt, val in _options(args[i + 1:], "mFCct", "apsneiovqz", set(long_values), COMMIT_FLAGS | COMMIT_OPTIONAL,
+                             short_optional="Su"):
+        opt = long_values.get(opt, opt)
+        if opt is None:
+            out.append(val)  # a pathspec: committed as a path
+        elif val is None:  # a flag
+            edit |= opt in ("e", "--edit")
+            given |= opt == "--no-edit"
+        elif opt == "m":
+            out.append(val)
+            given = True
+        elif opt == "F":
+            out += _stdin(seg, cwd, command) if val == "-" else [_file(val, cwd, command)]
+            given = True
+        elif opt == "c":
+            raise Unsure("a message edited in an editor")
+        else:
+            out.append(val)
+            given |= opt == "C" or (opt == "--fixup" and not val.startswith(("amend:", "reword:")))
+    if edit or not given:
+        raise Unsure("the message comes from an editor")
+    return out
+
+
+def _gh(args, seg, cwd, command):
+    """What `gh pr|issue|release <action> ...` publishes (args after "gh"): every value but the repo it goes to,
+    and the text of its body or notes file."""
+    if (args[0], args[1]) not in GH_SHORT:
+        raise Unsure(f"gh {args[0]} {args[1]}")
+    values, flags = GH_SHORT[(args[0], args[1])]
+    out = []
+    for opt, val in _options(args[2:], values, flags, GH_LONG_VALUES, GH_LONG_FLAGS, gh=True):
+        if val is None or opt in ("R", "--repo"):  # a flag; where it goes, not what it says
+            continue
+        if opt in ("F", "--body-file", "--notes-file"):
+            out += _stdin(seg, cwd, command) if val == "-" else [_file(val, cwd, command)]
+        else:
+            out.append(val)
+    return out
+
+
+def _gh_api(args, seg, cwd, command):
+    """What `gh api ...` publishes (args after "gh api"): its fields and --input. Not the endpoint, the method,
+    headers or --jq."""
+    out, endpoint = [], False
+    for opt, val in _options(args, "XHqtpfF", "i", API_LONG_VALUES, API_LONG_FLAGS, gh=True):
+        if val is None:
+            continue
+        opt = API_SHORT.get(opt, opt)
+        if opt is None:
+            if endpoint:
+                out.append(val)
+            endpoint = True
+        elif opt == "--field" and val.partition("=")[2].startswith("@"):
+            path = val.partition("=")[2][1:]
+            out += _stdin(seg, cwd, command) if path == "-" else [_file(path, cwd, command)]
+        elif opt in ("--raw-field", "--field"):
+            out.append(val)
+        elif opt == "--input":
+            out += _stdin(seg, cwd, command) if val == "-" else [_file(val, cwd, command)]
+    return out
+
+
+def _segment_publishes(seg, lead, cwd, command):
+    """What one publishing command publishes. Unsure when any of it is in a variable or a substitution, or the
+    command isn't one it can read."""
+    if not all(ok for _, ok in seg["words"]) or not all(ok for *_, ok in seg["redirects"]) \
+            or not all(ok for _, ok in seg["heredocs"]):
+        raise Unsure("a variable or command substitution")
+    words = [w for w, _ in seg["words"]]
+    out = [w for w in words[:lead] if ASSIGNMENT.match(w)]  # GIT_EDITOR=... can change the message
+    out += [b for b, _ in seg["heredocs"]] + [t for op, t, _ in seg["redirects"] if op == "<<<"]
+    args = words[lead:]
+    if args[:1] == ["git"]:
+        return out + _git_commit(args[1:], seg, cwd, command)
+    if args[:2] == ["gh", "api"]:
+        return out + _gh_api(args[2:], seg, cwd, command)
+    if len(args) >= 3 and args[0] == "gh":
+        return out + _gh(args[1:], seg, cwd, command)
+    raise Unsure("a publishing command inside another command")
+
+
+def published_parts(command, cwd):
+    """The texts the publishing commands of a shell command line publish: commit messages, titles, bodies,
+    comments and the files they're read from. Commands that publish nothing (ssh, scp, cd) aren't included.
+    Raises Unsure when it can't read a publishing command with confidence."""
+    out, publishes, env = [], False, False
+    for seg in shell_segments(command):
+        words = [w for w, _ in seg["words"]]
+        lead = 0
+        while lead < len(words) and (ASSIGNMENT.match(words[lead]) or words[lead] in LEADING):
+            lead += 1
+        first = words[lead] if lead < len(words) else ""
+        env |= first in ENV_CHANGERS
+        raw = command[seg["start"]:seg["end"]] + "".join("\n" + b for b, _ in seg["heredocs"])
+        if PUBLISHING.search(raw) or PUBLISHING.search(" ".join(words)):
+            publishes = True
+            out += _segment_publishes(seg, lead, cwd, command)
+        elif first in ("cd", "pushd"):
+            ok = all(sure for _, sure in seg["words"])
+            cwd = _cd(words[lead + 1] if ok and lead + 1 < len(words) else "", cwd)
+        elif first == "popd":
+            cwd = None
+    if not publishes or env:
+        raise Unsure("no publishing command found" if not publishes else "a command that changes the environment")
+    return out
+
+
 def published_text(data, cwd):
-    """The text this tool call would publish (a command and the files it reads its text from), or None."""
+    """The text this tool call would publish, or None. For a shell command line: only what its publishing commands
+    publish (published_parts), or, when it can't read one of them with confidence, the whole line and the files
+    it names, as before 0.1.5."""
     tool = data.get("tool_name") or ""
     args = data.get("tool_input") or {}
     if tool.startswith("mcp__") and re.search(r"(pull_request|issue|comment|review)", tool):
@@ -321,6 +790,17 @@ def published_text(data, cwd):
     command = args.get("command") if tool == "Bash" else None
     if not isinstance(command, str) or not PUBLISHING.search(command):
         return None
+    try:
+        return "\n".join(published_parts(command, cwd))
+    except Unsure:
+        pass
+    except Exception as e:  # a fault here must not let a name through: check the whole line
+        log(f"published_parts: {type(e).__name__}: {e}; checking the whole command")
+    return whole_command_text(command, cwd)
+
+
+def whole_command_text(command, cwd):
+    """A command line and the text of the files it publishes from (--body-file, -F, --file, --input)."""
     text = [command]
     try:
         words = shlex.split(command, comments=False)

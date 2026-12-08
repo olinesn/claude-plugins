@@ -27,9 +27,16 @@ class Base(unittest.TestCase):
         self._remote = pr_check.remote_template
         pr_check.remote_template = lambda repo: self.remote_calls.append(repo) or self.remote_answer
         self.remote_answer = None
+        # never the owner's real list: a test that needs names writes its own file
+        self._names_env = os.environ.get("PR_STANDARDS_PRIVATE_NAMES")
+        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "no-private-names.txt")
 
     def tearDown(self):
         pr_check.remote_template = self._remote
+        if self._names_env is None:
+            os.environ.pop("PR_STANDARDS_PRIVATE_NAMES", None)
+        else:
+            os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self._names_env
 
     def write(self, rel, text):
         path = os.path.join(self.repo, rel)
@@ -162,26 +169,26 @@ class Required(Base):
                                            self.repo)))
 
 
-class Private(Base):
-    """Private names never reach GitHub or a commit message. Made-up names only: this repo is public."""
+class Names(Base):
+    """A made-up private list. Made-up names only: this repo is public."""
 
     def setUp(self):
         super().setUp()
         self.names = os.path.join(self.home, "private-names.txt")
         with open(self.names, "w") as f:
             f.write("# machines by make and model\nBluefin rig => Acme Box 9000\nhost-zeta\n")
-        self._env = os.environ.get("PR_STANDARDS_PRIVATE_NAMES")
-        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self.names
-
-    def tearDown(self):
-        super().tearDown()
-        if self._env is None:
-            os.environ.pop("PR_STANDARDS_PRIVATE_NAMES", None)
-        else:
-            os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self._env
+        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = self.names  # Base puts the variable back afterwards
 
     def held(self, command):
         return self.denied(bash(command, self.repo))
+
+    def private(self, command):
+        """The private-names check alone, without the heading check."""
+        return pr_check.private_check(bash(command, self.repo), self.repo)
+
+
+class Private(Names):
+    """Private names never reach GitHub or a commit message."""
 
     def test_a_private_name_in_a_title_is_held_every_time_with_what_to_write(self):
         cmd = f"gh pr create -t {shlex.quote('docs: measured on the Bluefin rig')} --body {shlex.quote(GOOD)}"
@@ -213,6 +220,133 @@ class Private(Base):
     def test_without_the_private_file_nothing_is_held_for_names(self):
         os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "none.txt")
         self.assertIsNone(self.held("git commit -qm 'measured on the Bluefin rig'"))
+
+
+class PublishedOnly(Names):
+    """Only what a command publishes is checked, not the ssh, scp or cd run beside it. What it can't read with
+    confidence it checks whole, as before 0.1.5."""
+
+    def assertHeldByTheReader(self, cmd):
+        """Held, and for the name in what the command publishes, not only by the whole-line fallback."""
+        self.assertIsNotNone(self.private(cmd), cmd)
+        self.assertRegex("\n".join(pr_check.published_parts(cmd, self.repo)), r"(?i)host-zeta|bluefin rig", cmd)
+
+    def test_a_name_only_beside_what_is_published_goes_through(self):
+        # Before 0.1.5 each of these was held for the name in the ssh, scp, cd or ls next to a clean commit or comment
+        msg = self.write("msg.md", "A clean message.\n")
+        for cmd in ("ssh host-zeta 'ls /data' && git commit -m 'clean message'",
+                    "scp host-zeta:/tmp/x.csv . && git add x.csv && git commit -qm \"clean\"",
+                    "ssh host-zeta uptime\ngit commit -F - <<'EOF'\nA clean message, it's fine.\nEOF",
+                    "git commit -m \"$(cat <<'EOF'\nA clean message, it's fine.\nEOF\n)\" && "
+                    "ssh host-zeta 'cd ~/r && git pull'",
+                    f"cd {self.repo} && ssh host-zeta ls; git commit -F msg.md",
+                    "git -C /tmp/host-zeta-copy commit -m clean 2>&1 | tail -3",
+                    "ls ~/Bluefin-rig-notes || true; gh pr comment 3 --body 'clean'",
+                    f"ssh host-zeta ls && gh pr create -t T --body-file {msg}",
+                    "gh pr create -R o/host-zeta-tools -t T --body 'clean'",
+                    "gh api repos/o/r/pulls/3/comments --jq '.[].body' | grep -i host-zeta",
+                    "rsync -a host-zeta:/data/ ./data/ && gh api repos/o/r/issues/3/comments -f body='clean'"):
+            self.assertIsNone(self.private(cmd), cmd)
+
+    def test_a_name_in_a_commit_message_is_still_held(self):
+        for cmd in ("ssh host-other ls && git commit -m 'measured on host-zeta'",
+                    "git add . && git commit -qam 'docs: on the Bluefin rig'",
+                    "git commit --message='Ran on host-zeta'",
+                    "git commit -m 'clean' -m 'Ran on host-zeta.'",
+                    "git commit -m clean --trailer 'Tested-on: host-zeta'",
+                    "GIT_EDITOR='sed -i s/x/host-zeta/' git commit -m x"):
+            self.assertHeldByTheReader(cmd)
+
+    def test_a_name_in_a_heredoc_is_still_held(self):
+        for cmd in ("ssh host-other ls && git commit -F - <<'EOF'\nRan on host-zeta, it's done.\nEOF",
+                    "git commit -m \"$(cat <<'EOF'\nRan on the Bluefin rig.\n\nCo-Authored-By: x\nEOF\n)\"",
+                    "git commit -F- <<EOF\nRan on host-zeta\nEOF",
+                    "gh pr comment 3 --body-file - <<'EOF'\nsee host-zeta\nEOF",
+                    "cd /tmp && gh pr create -t T --body \"$(cat <<'EOF'\n## Why\nRan on host-zeta.\nEOF\n)\""):
+            self.assertHeldByTheReader(cmd)
+
+    def test_a_name_in_a_body_file_is_still_held(self):
+        self.write("sub/body.md", GOOD + "\nRan on host-zeta.\n")
+        for cmd in ("ssh host-other ls && gh pr create -t T --body-file sub/body.md",
+                    "gh pr create -t T --body-file=sub/body.md",
+                    "cd sub && gh issue comment 3 -F body.md",
+                    "gh pr review 3 -r -F sub/body.md",  # -r takes no value in a review: -F is the body file
+                    "gh pr create -dF sub/body.md -t T",  # -d is a flag, and -F its body file
+                    "gh release create v1 -n x --notes-file sub/body.md",
+                    "git commit -F sub/body.md",
+                    "git commit --file=sub/body.md"):
+            self.assertHeldByTheReader(cmd)
+
+    def test_a_name_in_a_gh_api_comment_body_is_still_held(self):
+        self.write("body.md", "see host-zeta\n")
+        self.write("in.json", json.dumps({"body": "see host-zeta"}))
+        for cmd in ("gh api repos/o/r/issues/3/comments -f body='see host-zeta'",
+                    "ssh host-other ls && gh api repos/o/r/issues/3/comments -F body=@body.md",
+                    "gh api -X POST repos/o/r/pulls/3/comments --input in.json",
+                    "gh api repos/o/r/issues/3/comments -F body=@- <<'EOF'\nsee host-zeta\nEOF",
+                    "gh api --method=POST repos/o/r/issues/3/comments --raw-field=body='host-zeta'"):
+            self.assertHeldByTheReader(cmd)
+
+    def test_what_it_cannot_read_is_checked_whole(self):
+        self.write("msg.txt", "A clean old message.\n")
+        for cmd in ("MSG='Ran on host-zeta'; git commit -m \"$MSG\"",  # set in a command that doesn't publish
+                    "ssh host-zeta 'cd r && git commit -m clean'",  # a commit inside another command
+                    "echo 'Ran on host-zeta' | git commit -F -",  # its message from a pipe
+                    "echo 'Ran on host-zeta' > msg.txt && git commit -F msg.txt",  # a file the line writes first
+                    "export GIT_AUTHOR_NAME=host-zeta && git commit -m clean",
+                    "ssh host-zeta ls && git commit --amend",  # the message from an editor
+                    "ssh host-zeta ls && git commit --mess clean",  # an abbreviated option
+                    "ssh host-zeta ls && git commit -m \"$(cat <<EOF\nclean $X\nEOF\n)\"",  # an expanding heredoc
+                    "ssh host-zeta ls && git commit -m \"clean $(date)\"",
+                    "ssh host-zeta ls && git commit -m 'clean",  # unbalanced quotes
+                    "ssh host-zeta ls && gh pr comment 3 --body \"$BODY\""):
+            self.assertIsNotNone(self.private(cmd), cmd)
+            with self.assertRaises(pr_check.Unsure, msg=cmd):
+                pr_check.published_parts(cmd, self.repo)
+
+    def test_a_fault_in_the_reader_checks_the_whole_command(self):
+        def broken(command, cwd):
+            raise RuntimeError("a bug")
+        real = pr_check.published_parts
+        pr_check.published_parts = broken
+        try:
+            self.assertIsNotNone(self.private("ssh host-zeta ls && git commit -m clean"))
+        finally:
+            pr_check.published_parts = real
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertIn("RuntimeError", f.read())
+
+
+class Shell(unittest.TestCase):
+    """How the hook reads a command line: enough of bash to tell its commands, words and heredocs apart."""
+
+    def words(self, command):
+        return [[w for w, _ in seg["words"]] for seg in pr_check.shell_segments(command)]
+
+    def test_splits_where_bash_does(self):
+        self.assertEqual(self.words("a && b || c; d | e & f\ng"), [["a"], ["b"], ["c"], ["d"], ["e"], ["f"], ["g"]])
+        self.assertEqual(self.words("echo 'x && y' \"a;b\" c\\;d # it's a comment\nls 2>&1 >/dev/null"),
+                         [["echo", "x && y", "a;b", "c;d"], ["ls"]])
+        self.assertEqual(self.words("git add . &&\n  git commit -m x"), [["git", "add", "."], ["git", "commit", "-m", "x"]])
+
+    def test_a_heredoc_belongs_to_its_command(self):
+        segs = pr_check.shell_segments("git commit -F - <<'EOF' && git push\nit's \"odd\" && here\nEOF\nls")
+        self.assertEqual([[w for w, _ in s["words"]] for s in segs],
+                         [["git", "commit", "-F", "-"], ["git", "push"], ["ls"]])
+        self.assertEqual(segs[0]["heredocs"], [("it's \"odd\" && here", True)])
+
+    def test_which_words_are_all_there(self):
+        def sure(command):
+            return [ok for seg in pr_check.shell_segments(command) for _, ok in seg["words"]]
+        self.assertEqual(sure("git commit -m \"$(cat <<'EOF'\nit's done)\nEOF\n)\""), [True] * 4)
+        for cmd in ('echo "$X"', "echo $(date)", "echo `date`", "echo ${X:-a}", "echo $'a\\nb'",
+                    "echo \"$(cat <<EOF\n$X\nEOF\n)\""):
+            self.assertFalse(all(sure(cmd)), cmd)
+
+    def test_what_it_cannot_follow(self):
+        for cmd in ("echo 'open", 'echo "open', "cat <<EOF\nno end", "echo )", "echo $(open", "ls >"):
+            with self.assertRaises(pr_check.Unsure, msg=cmd):
+                pr_check.shell_segments(cmd)
 
 
 class Hook(Base):

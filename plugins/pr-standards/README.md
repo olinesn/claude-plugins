@@ -32,6 +32,8 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
   ```
 
 - **Matching:** whole words, in any case, with spaces, hyphens or underscores between them, plural allowed. "Bluefin rig" matches "bluefin-rig" and "Bluefin rigs", but not "Bluefin session".
+- **What's checked:** only what a command publishes. In a shell command line that means, in each `git commit`, `gh pr|issue|release create|edit|comment|review` and `gh api` call: the commit message (`-m`, `-F`, a heredoc on `-F -`, `--author`, `--trailer`, pathspecs), a title, body, notes or comment (`--title`, `--body`, `--body-file`, `-f`/`-F body=`, `-F body=@file`, `--input`), and the files and heredocs they read it from. The rest of the line isn't checked: `ssh host-zeta … && git commit -m "clean"` goes through. Neither is where the text goes: a `cd` or `git -C` directory, `--repo`, the `gh api` endpoint, headers or `--jq`. Before 0.1.5 the whole line was checked, so such a line was held.
+- **When it can't tell, it checks the whole line**, as before 0.1.5: a variable or command substitution in a publishing command (other than `$(cat <<'EOF' … EOF)`, whose text is all there), a heredoc that expands, stdin from a pipe, a file the same line names elsewhere (it may write it first), a message from an editor (`--amend` alone), an option it doesn't know, a publishing command inside another (`ssh host 'git commit …'`, `sudo`, `xargs`), a line that runs `export`, `source` or `eval`, and quoting it can't follow.
 - **Keep the list private:** on your own machines, never in a repository, since a list in a public repo would publish the names it protects. Cloud sessions can get it from the environment's setup script.
 - **Without the file,** nothing is checked for names.
 
@@ -42,7 +44,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 - It checks headings and the disclosure, not whether the content is good. The skill covers the rest.
 - A body the shell fills in (`--body "$BODY"`, `--body-file -` fed from a pipe) can't be read beforehand: it goes through, and the hook notes it in its log.
 - It never fails a session: it always exits 0, and problems go to `~/.pr-standards/hook.log`.
-- **Private names:** commits made before the list existed, or with a message the hook can't read (an editor, a variable), aren't checked; neither is `git push` of commits already made.
+- **Private names:** commits made before the list existed, or with a message the hook can't read (an editor, a variable), aren't checked; neither is `git push` of commits already made, nor a file fed on stdin from a pipe or into `xargs`.
 
 ## Tests
 
