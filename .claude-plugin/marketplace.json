@@ -42,7 +42,7 @@
       "name": "pr-standards",
       "source": "./plugins/pr-standards",
       "description": "The owner's standard for pull request descriptions, as a skill to read before writing one and a hook that holds a pull request once if its description lacks the required headings or an AI disclosure, and holds, every time, any pull request, comment or commit message with a name from the owner's private list.",
-      "version": "0.1.3"
+      "version": "0.1.4"
     }
   ]
 }

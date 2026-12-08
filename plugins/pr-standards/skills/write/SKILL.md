@@ -25,7 +25,12 @@ The hook checks only headings and the disclosure. The rest of this standard is y
 4. **For larger changes, "In short"** in plain language: what it's for, why (what went wrong, or what was asked for), the change in one sentence (an analogy helps), and the result.
 5. **Evidence with specifics:** measured numbers, in a table when there are several, with the date, time and machine (make and model). "Faster" is not evidence; "25.6 → 114.8 MB/s, 3 runs each, 30 November 14:10, GMKtec EVO-X2" is.
 6. **"Change":** each concrete change as its own bullet, naming the files and functions.
-7. **"Checks run"** (or "Tests"): each check on its own line with its result and test count. Name the new test and say that it fails before the fix and passes after. Say which platforms and Python versions it ran on. Explain any flaky CI rerun.
+7. **"Checks run"** (or "Tests"): each check on its own line with its result and test count. Say which platforms and Python versions it ran on. Explain any flaky CI rerun.
+   - **A fix:** name its new test, and say that it fails before the fix and passes after.
+   - **New behaviour:** name the test that runs it.
+   - **Neither possible:** give the reason in one or two sentences. "N/A" or "none" is not a reason.
+   - **No test and no reason needed** for docs-only changes, typo fixes, reverts (link the reverted pull request) and version bumps.
+   - **Never skip, loosen or delete a test to make CI pass.** A test that is itself wrong is fixed in its own commit, which gives the reason, and "Checks run" says so.
 8. **"Not checked":** an honest list of what wasn't tested: hardware, platforms, live sessions, other Python versions. "Nothing" is rarely true.
 9. **"Docs":** what changed in the docs, or that nothing needed to (some repos' CLAUDE.md require this section).
 10. **"Version"**, where plugins or packages are versioned: which versions changed, from what to what.
