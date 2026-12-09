@@ -221,6 +221,72 @@ class Private(Names):
         os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "none.txt")
         self.assertIsNone(self.held("git commit -qm 'measured on the Bluefin rig'"))
 
+    def test_git_options_before_commit_still_publish_its_message(self):
+        # before 0.1.6 only `git commit` and `git -C <dir> commit` counted: these went through unchecked
+        for cmd in ("git -c user.name=x commit -m 'Ran on host-zeta'",
+                    "git -c 'user.name=A B' commit -qm 'measured on the Bluefin rig'",
+                    "git --no-pager commit -m 'Ran on host-zeta'",
+                    "git -P -C sub commit -m 'Ran on host-zeta'",
+                    "git --git-dir=.git --work-tree=. commit -m 'Ran on host-zeta'",
+                    "git --git-dir .git --namespace x -c commit.gpgsign=false commit -m 'Ran on host-zeta'",
+                    "git -c core.hooksPath=/dev/null commit -F - <<'EOF'\nRan on host-zeta, it's done.\nEOF"):
+            self.assertIsNotNone(self.held(cmd), cmd)
+        for cmd in ("git -c color.ui=never log --grep host-zeta",  # reading isn't publishing
+                    "git --no-pager log --grep host-zeta commit.py",
+                    "git -c commit.gpgsign=false show host-zeta-notes"):
+            self.assertIsNone(self.held(cmd), cmd)
+
+    def test_a_merge_commit_message_is_checked(self):
+        # gh pr merge writes --subject and --body (or --body-file) into the merge commit; before 0.1.6 unchecked
+        self.write("merge.md", "Squashed; ran on host-zeta.\n")
+        for cmd in ("gh pr merge 3 --squash --subject 'docs: measured on the Bluefin rig'",
+                    "gh pr merge 3 -s -t 'Ran on host-zeta'",
+                    "gh pr merge 3 --merge --body 'Ran on host-zeta'",
+                    "gh pr merge 3 -s -b 'Ran on host-zeta'",
+                    f"gh pr merge 3 --squash --body-file {os.path.join(self.repo, 'merge.md')}",
+                    "gh pr merge 3 -s -F merge.md"):
+            self.assertIsNotNone(self.held(cmd), cmd)
+        self.assertIsNone(self.held("gh pr merge 3 --squash --subject 'docs: clean' --delete-branch"))
+
+    def test_a_comment_left_on_closing_or_reopening_is_checked(self):
+        # --comment on close and reopen posts a comment; before 0.1.6 unchecked
+        for cmd in ("gh pr close 3 --comment 'superseded; ran on host-zeta'",
+                    "gh issue close 3 -c 'fixed on the Bluefin rig' --reason completed",
+                    "gh issue reopen 3 --comment 'back on host-zeta'",
+                    "gh pr reopen 3 -c 'host-zeta again'"):
+            self.assertIsNotNone(self.held(cmd), cmd)
+        self.assertIsNone(self.held("gh pr close 3 --comment 'superseded by #4'"))
+
+    def test_a_file_fed_on_stdin_or_through_cat_is_read(self):
+        # before 0.1.6 the text of these files was never read: only the command line was checked
+        self.write("msg.md", "Ran on host-zeta.\n")
+        self.write("sub/notes.md", "measured on the Bluefin rig\n")
+        for cmd in ("cat msg.md | gh pr comment 3 -F -",
+                    "cat -s sub/notes.md | git commit -F -",
+                    "cat sub/notes.md - | gh issue comment 3 --body-file=-",
+                    "cat msg.md|gh pr comment 3 -F -",
+                    "gh pr comment 3 --body-file - < msg.md",
+                    "git commit -F - <msg.md",
+                    "git commit -F - 0< 'sub/notes.md'",
+                    "xargs git commit -m < msg.md",
+                    "cat msg.md | xargs -0 git commit -m",
+                    "xargs -a msg.md git commit -m",
+                    "xargs --arg-file=sub/notes.md -0 git commit -m",
+                    "gh api repos/o/r/issues/3/comments -F body=@- < msg.md",
+                    "git commit -m \"$(cat msg.md)\"",
+                    "git commit -m \"$(< sub/notes.md)\"",
+                    "git commit -m \"`cat msg.md`\"",
+                    "gh pr comment 3 --body-file <(cat sub/notes.md)",
+                    "sed 's/^/> /' < msg.md | gh pr comment 3 -F -"):
+            self.assertIsNotNone(self.held(cmd), cmd)
+        self.write("clean.md", "A clean message.\n")
+        for cmd in ("cat clean.md | gh pr comment 3 -F -", "xargs git commit -m < clean.md",
+                    "git commit -m \"$(cat clean.md)\"",
+                    "cat msg.md; git commit -m clean",  # cat's output goes to the screen, not into the commit
+                    "cat msg.md || git commit -m clean",
+                    "git commit -F - < missing.md"):
+            self.assertIsNone(self.held(cmd), cmd)
+
     def test_only_regular_files_are_read_from_stdin(self):
         # a pipe or device named on stdin could block the hook; it's left unread, and the hook returns at once
         fifo = os.path.join(self.repo, "fifo")
@@ -356,6 +422,7 @@ class PublishedOnly(Names):
             "git commit -F - <<'A' && gh pr comment 3 -F - <<'B'\nclean\nA\nhost-zeta\nB",
             "git commit -m \"$(cat <<'EOF'\nok\nEOF\n)\" && git commit -m \"$(printf host-zeta)\"",
             'git commit -m `echo host-zeta`', 'git commit -m "${X:-host-zeta}"',
+            'cat named.txt | gh pr comment 3 -F -', 'xargs git commit -m < named.txt',  # read since 0.1.6
         ]
         let_through = [
             'git commit -m x # on host-zeta', 'git commit -m x\nssh host-zeta ls',
@@ -368,6 +435,39 @@ class PublishedOnly(Names):
         for cmd in held:
             self.assertIsNotNone(self.private(cmd), cmd)
         for cmd in let_through:
+            self.assertIsNone(self.private(cmd), cmd)
+
+    def test_merge_close_reopen_and_cat_pipes_are_read_by_the_reader(self):
+        # since 0.1.6: the reader reads these itself, so a name beside them goes through and a name in them is held
+        self.write("clean.md", "A clean message.\n")
+        self.write("named.md", "Ran on host-zeta.\n")
+        for cmd in ("gh pr merge 3 --squash --subject 'Ran on host-zeta' --delete-branch",
+                    "gh pr merge 3 -s -t clean -b 'on the Bluefin rig'", "gh pr merge 3 --auto -m -F named.md",
+                    "gh pr close 3 --comment='superseded; ran on host-zeta' -d",
+                    "gh issue close 3 -r completed -c 'host-zeta fixed'", "gh issue reopen 3 --comment host-zeta",
+                    "ssh host-other ls && cat named.md | gh pr comment 3 -F -",
+                    "cat -s clean.md named.md | git commit -F -",
+                    "cat <<'EOF' | gh issue comment 3 --body-file -\nRan on host-zeta.\nEOF",
+                    "git -c user.name=x --namespace n commit -m 'Ran on host-zeta'",
+                    "git --config-env=user.name=HOSTZ commit -m 'on host-zeta'"):
+            self.assertHeldByTheReader(cmd)
+        for cmd in ("ssh host-zeta ls && gh pr merge 3 --squash --subject 'docs: clean' --delete-branch",
+                    "ssh host-zeta ls; gh pr close 3 --comment 'superseded by #4'",
+                    "scp host-zeta:/x . && cat clean.md | gh pr comment 3 -F -",
+                    "ssh host-zeta ls && git --no-pager -c core.pager=cat commit -m clean"):
+            self.assertIsNone(self.private(cmd), cmd)
+        for cmd in ("cat named.md - | gh pr comment 3 -F -",  # cat's own stdin: from outside the line
+                    "tail -3 named.md | gh pr comment 3 -F -", "cat named.md > x | git commit -F -"):
+            with self.assertRaises(pr_check.Unsure, msg=cmd):
+                pr_check.published_parts(cmd, self.repo)
+
+    def test_when_the_whole_line_is_checked_every_file_fed_on_it_is_read(self):
+        # fails closed on purpose: once the reader can't follow a line ($MSG), every `< f` and `cat f |` on it is
+        # read, even one feeding a command that publishes nothing; a line it can read checks only what it publishes
+        self.write("notes.md", "Measured on host-zeta.\n")
+        for cmd in ('wc -l < notes.md && git commit -m "$MSG"', 'cat notes.md | grep -c x; git commit -m "$MSG"'):
+            self.assertIsNotNone(self.private(cmd), cmd)
+        for cmd in ("wc -l < notes.md && git commit -m clean", "cat notes.md | grep -c x; git commit -m clean"):
             self.assertIsNone(self.private(cmd), cmd)
 
     def test_a_fault_in_the_reader_checks_the_whole_command(self):
@@ -413,6 +513,64 @@ class Shell(unittest.TestCase):
         for cmd in ("echo 'open", 'echo "open', "cat <<EOF\nno end", "echo )", "echo $(open", "ls >"):
             with self.assertRaises(pr_check.Unsure, msg=cmd):
                 pr_check.shell_segments(cmd)
+
+
+class Compare(unittest.TestCase):
+    """compare.py: what the private-names check holds at a git ref and in the working copy, names masked."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo = os.path.join(self.tmp, "repo")
+        scripts = os.path.join(self.repo, "s")
+        os.makedirs(scripts)
+        with open(os.path.join(HERE, "pr_check.py")) as f:
+            self.code = f.read()
+        old = self.code.replace("|merge|close|reopen)", ")")  # a version that didn't read merge, close or reopen
+        self.assertNotEqual(old, self.code)
+        with open(os.path.join(HERE, "compare.py")) as f, open(os.path.join(scripts, "compare.py"), "w") as g:
+            g.write(f.read())
+        self.write("s/pr_check.py", old)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        self.write("s/pr_check.py", self.code)
+        self.write("names.txt", "host-zeta\n")
+        self.env = dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=os.path.join(self.repo, "names.txt"),
+                        PR_STANDARDS_HOME=os.path.join(self.tmp, "home-pr"))
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def compare(self, *args, env=None):
+        r = subprocess.run([sys.executable, os.path.join(self.repo, "s", "compare.py"), "--ref", "HEAD", *args],
+                           capture_output=True, text=True, env=env or self.env, cwd=self.repo, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_counts_per_group_and_lists_what_changed_with_names_masked(self):
+        self.write("cmds.json", json.dumps({"merge": ["gh pr merge 3 -s -t 'Ran on host-zeta'",
+                                                      "gh pr merge 3 -s -t clean"],
+                                            "commit": ["git commit -m 'Ran on host-zeta'", "git commit -m clean"]}))
+        out = self.compare("--cwd", self.repo, "cmds.json")
+        self.assertIn("merge: 2 commands, held on HEAD 0, here 1", out)
+        self.assertIn("commit: 2 commands, held on HEAD 1, here 1", out)
+        self.assertIn("1 changed:", out)
+        self.assertIn("merge: False -> True: gh pr merge 3 -s -t 'Ran on <NAME>'", out)
+        self.assertNotIn("host-zeta", out)
+
+    def test_takes_commands_from_recent_transcripts(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(home, ".claude", "projects", "p"))
+        lines = [{"cwd": self.repo, "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                             "input": {"command": c}}]}}
+                 for c in ("gh pr close 3 --comment 'host-zeta'", "ls", "gh pr close 3 --comment 'host-zeta'")]
+        with open(os.path.join(home, ".claude", "projects", "p", "s.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(x) for x in lines) + "\nnot json\n")
+        out = self.compare("--transcripts", env=dict(self.env, HOME=home))
+        self.assertIn("transcripts: 2 commands, held on HEAD 0, here 1", out)  # the same command counts once
+        self.assertIn("True: gh pr close 3 --comment '<NAME>'", out)
+        self.assertNotIn("host-zeta", out)
 
 
 class Hook(Base):

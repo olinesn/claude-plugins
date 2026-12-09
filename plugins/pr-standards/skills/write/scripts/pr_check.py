@@ -12,7 +12,8 @@ descriptions and comments, issues, and commit messages. The names are in a priva
 (~/.claude/private-names.txt, or $PR_STANDARDS_PRIVATE_NAMES), one per line as `name => what to write instead`;
 never in a repository, which would publish them. A call that contains one is denied every time, not once, with what to
 write instead. In a shell command line only the text its publishing commands publish is checked (published_parts),
-not the ssh or cd beside them; a publishing command it can't read with confidence has the whole line checked.
+not the ssh or cd beside them; a publishing command it can't read with confidence has the whole line checked, with the
+files the line feeds to its commands (`< file`, `cat file |`, "$(cat file)", `xargs -a file`).
 
 It never fails the session: it always exits 0, and problems go to ~/.pr-standards/hook.log.
 
@@ -34,12 +35,23 @@ DISCLOSURE = re.compile(r"🤖|\bclaude code\b|(?<![a-z])(generated|written|draf
                         re.I)
 PULLS_PATH = re.compile(r"^/?repos/([^/\s]+)/([^/\s]+)/pulls/?$")
 UNKNOWN = object()  # a body this hook can't read (a shell variable, stdin): let the call through
-# Commands whose text ends up on GitHub or in a commit message
-PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|review)\b|\bgh\s+api\b[^\n]*"
-                        r"\b(pulls|issues|comments|releases)\b|\bgit\s+(-C\s+\S+\s+)?commit\b")
+# One shell word, quotes and all
+WORD = r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()<>`])+"""
+# git's global options that take the next word as their value (`-c k=v`, `--git-dir .git`); the others are one word
+GIT_VALUE_OPTIONS = r"(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env))(?=\s)"
+# Commands whose text ends up on GitHub or in a commit message: gh pr merge's --subject and --body make the merge
+# commit's message, close and reopen post their --comment, and git's global options may come before `commit`
+PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|review|merge|close|reopen)\b"
+                        r"|\bgh\s+api\b[^\n]*\b(pulls|issues|comments|releases)\b"
+                        rf"|\bgit\s+(?:(?:{GIT_VALUE_OPTIONS}\s+{WORD}|(?!{GIT_VALUE_OPTIONS})-{WORD})\s+)*commit\b")
 # Flags that name a file whose text is published: --body-file/-F (gh pr, git commit), -F body=@f, --input f, --file
 FILE_FLAGS = ("--body-file", "-F", "--file", "--input")
-MAX_FED = 8 << 20  # characters read of each file whose text a command publishes
+# Files whose text a command line feeds to a command: on stdin (`< file`, not <<, <<< or <( )), through `cat` into a
+# pipe, $( ), ` ` or <( ), and as xargs' argument file
+STDIN_FILE = re.compile(rf"(?<![<>])<(?![<>&(])\s*({WORD})")
+CAT_INTO = re.compile(rf"(?:^|(?<=[;&|(`\n]))\s*cat((?:\s+{WORD})+?)\s*(?=\|(?!\|)|\)|`)")
+XARGS_FILE = re.compile(rf"\bxargs\b[^;&|\n]*?\s(?:-a\s*|--arg-file(?:=|\s+))({WORD})")
+MAX_FED = 8 << 20  # characters read of each such file
 
 
 def iso():
@@ -549,7 +561,15 @@ GH_SHORT = {("pr", "create"): ("aBbFHlmprTtR", "defw"), ("pr", "edit"): ("BbFmtR
             ("pr", "comment"): ("bFR", "ew"), ("pr", "review"): ("bFR", "acr"),
             ("issue", "create"): ("abFlmpTtR", "ew"), ("issue", "edit"): ("bFmtR", ""),
             ("issue", "comment"): ("bFR", "ew"), ("release", "create"): ("nFtR", "dp"),
-            ("release", "edit"): ("nFtR", "")}
+            ("release", "edit"): ("nFtR", ""), ("pr", "merge"): ("AbFtR", "dmrs"), ("pr", "close"): ("cR", "d"),
+            ("pr", "reopen"): ("cR", ""), ("issue", "close"): ("crR", ""), ("issue", "reopen"): ("cR", "")}
+# Long options whose meaning depends on the command: --comment is a flag of `gh pr review`, and takes the comment
+# in close and reopen; merge's --subject and --author-email go into the merge commit
+GH_LONG_EXTRA = {("pr", "merge"): {"--subject", "--author-email", "--match-head-commit"},
+                 ("pr", "close"): {"--comment"}, ("pr", "reopen"): {"--comment"},
+                 ("issue", "close"): {"--comment", "--reason", "--duplicate-of"}, ("issue", "reopen"): {"--comment"}}
+GH_EXTRA_FLAGS = {("pr", "merge"): {"--admin", "--auto", "--delete-branch", "--disable-auto", "--merge", "--rebase",
+                                    "--squash"}, ("pr", "close"): {"--delete-branch"}}
 GH_LONG_VALUES = {"--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project",
                   "--recover", "--reviewer", "--template", "--title", "--repo", "--add-assignee", "--add-label",
                   "--add-project", "--add-reviewer", "--remove-assignee", "--remove-label", "--remove-project",
@@ -634,13 +654,31 @@ def _file(path, cwd, command):
 
 
 def _stdin(seg, cwd, command):
-    """The text a command reads on stdin: its heredoc, here-string or `< file`."""
-    if seg["piped"]:
-        raise Unsure("stdin from the command before it")
+    """The text a command reads on stdin: its heredoc, here-string or `< file`, or the files or heredoc of a
+    `cat` piped into it."""
     texts = [b for b, _ in seg["heredocs"]] + [t for op, t, _ in seg["redirects"] if op == "<<<"]
     texts += [_file(t, cwd, command) for op, t, _ in seg["redirects"] if op == "<"]
+    if seg["piped"]:  # both, when a redirect comes with the pipe: bash takes the redirect, and either may be read
+        texts += _cat_before(seg, cwd, command)
     if not texts:
         raise Unsure("stdin from outside the command line")
+    return texts
+
+
+def _cat_before(seg, cwd, command):
+    """The text of `cat [options] file... |` or `cat <<EOF |` piped into seg: its files or heredoc. Unsure for
+    anything else before the pipe, or a cat that reads its own stdin (`-`, or no file and no heredoc)."""
+    before = seg.get("before")
+    if not before or before["piped"] or not all(ok for _, ok in before["words"]) \
+            or not all(ok for *_, ok in before["redirects"]) or not all(ok for _, ok in before["heredocs"]):
+        raise Unsure("stdin from the command before it")
+    words = [w for w, _ in before["words"]]
+    files = [w for w in words[1:] if w == "-" or not w.startswith("-")]
+    if words[:1] != ["cat"] or "-" in files or any(op not in ("<<", "<<-") for op, _, _ in before["redirects"]):
+        raise Unsure("stdin from the command before it")
+    texts = [_file(f, cwd, command) for f in files] + [b for b, _ in before["heredocs"]]
+    if not texts:
+        raise Unsure("cat reads stdin from outside the command line")
     return texts
 
 
@@ -660,15 +698,18 @@ def _git_commit(args, seg, cwd, command):
         a, name = args[i], args[i].partition("=")[0]
         if a in GIT_GLOBAL_FLAGS:
             i += 1
-        elif a in ("-C", "-c", "--git-dir", "--work-tree"):
+        elif a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"):
             if i + 1 >= len(args):
                 raise Unsure(f"git {a} without its value")
             if a == "-C":
                 cwd = _cd(args[i + 1], cwd)
-            elif a == "-c":  # config can set the author
+            elif a in ("-c", "--config-env"):  # config can set the author
                 out.append(args[i + 1])
             i += 2
-        elif name in ("--git-dir", "--work-tree"):
+        elif name in ("--git-dir", "--work-tree", "--namespace", "--super-prefix"):
+            i += 1
+        elif name == "--config-env":
+            out.append(a)
             i += 1
         else:
             raise Unsure(f"git {a}")
@@ -706,8 +747,10 @@ def _gh(args, seg, cwd, command):
     if (args[0], args[1]) not in GH_SHORT:
         raise Unsure(f"gh {args[0]} {args[1]}")
     values, flags = GH_SHORT[(args[0], args[1])]
+    extra = GH_LONG_EXTRA.get((args[0], args[1]), set())
+    long_flags = (GH_LONG_FLAGS - extra) | GH_EXTRA_FLAGS.get((args[0], args[1]), set())
     out = []
-    for opt, val in _options(args[2:], values, flags, GH_LONG_VALUES, GH_LONG_FLAGS, gh=True):
+    for opt, val in _options(args[2:], values, flags, GH_LONG_VALUES | extra, long_flags, gh=True):
         if val is None or opt in ("R", "--repo"):  # a flag; where it goes, not what it says
             continue
         if opt in ("F", "--body-file", "--notes-file"):
@@ -762,8 +805,9 @@ def published_parts(command, cwd):
     """The texts the publishing commands of a shell command line publish: commit messages, titles, bodies,
     comments and the files they're read from. Commands that publish nothing (ssh, scp, cd) aren't included.
     Raises Unsure when it can't read a publishing command with confidence."""
-    out, publishes, env = [], False, False
+    out, publishes, env, before = [], False, False, None
     for seg in shell_segments(command):
+        seg["before"], before = before, seg  # what a pipe feeds it
         words = [w for w, _ in seg["words"]]
         lead = 0
         while lead < len(words) and (ASSIGNMENT.match(words[lead]) or words[lead] in LEADING):
@@ -824,7 +868,25 @@ def whole_command_text(command, cwd):
             value = None  # -F key=value: the value is in the command already
         if value and value != "-":
             text.append(fed_text(value, cwd))
+    for path in fed_files(command):
+        text.append(fed_text(path, cwd))
     return "\n".join(text)
+
+
+def fed_files(command):
+    """The files a command line feeds to its commands, whose text a publishing command may publish:
+    `cat f | gh pr comment 3 -F -`, `xargs git commit -m < f`, `git commit -m "$(cat f)"`, `xargs -a f ...`."""
+    words = [m.group(1) for rx in (STDIN_FILE, XARGS_FILE) for m in rx.finditer(command)]
+    words += [w for m in CAT_INTO.finditer(command) for w in re.findall(WORD, m.group(1))]
+    out = []
+    for w in words:
+        try:
+            parts = shlex.split(w)
+        except ValueError:
+            parts = [w]
+        if len(parts) == 1 and parts[0] and not parts[0].startswith("-"):  # not an option or `-`, stdin itself
+            out.append(parts[0])
+    return out
 
 
 def fed_text(path, cwd):
