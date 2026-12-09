@@ -99,8 +99,10 @@ def literal(value):
 def read_file(path, cwd):
     path = os.path.expanduser(path)
     path = path if os.path.isabs(path) else os.path.join(cwd, path)
+    if os.path.exists(path) and not os.path.isfile(path):  # a pipe or device could block the hook
+        raise OSError(f"not a regular file: {path}")  # as for a missing file: logged, and let through
     with open(path, errors="replace") as f:
-        return f.read()
+        return f.read(MAX_FED)
 
 
 def flag_values(words, i, names):

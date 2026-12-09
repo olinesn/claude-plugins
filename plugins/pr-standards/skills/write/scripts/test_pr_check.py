@@ -298,6 +298,18 @@ class Private(Names):
                                capture_output=True, text=True, env=env, cwd=self.repo, timeout=15)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), cmd)
 
+    def test_a_description_from_a_pipe_or_device_does_not_block_the_heading_check(self):
+        # the heading check read --body-file, -F body=@ and --input with a plain open(): a FIFO blocked the hook
+        fifo = os.path.join(self.repo, "fifo")
+        os.mkfifo(fifo)
+        env = dict(os.environ, PR_STANDARDS_HOME=self.home)
+        for cmd in ("gh pr create -t T --body-file fifo", "gh pr create -t T -F /dev/zero",
+                    "gh api repos/o/r/pulls -f title=T -f head=x -f base=main -F body=@fifo",
+                    "gh api -X POST repos/o/r/pulls --input fifo"):
+            r = subprocess.run([sys.executable, SCRIPT, "hook"], input=json.dumps(bash(cmd, self.repo)),
+                               capture_output=True, text=True, env=env, cwd=self.repo, timeout=15)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), cmd)
+
 
 class PublishedOnly(Names):
     """Only what a command publishes is checked, not the ssh, scp or cd run beside it. What it can't read with
