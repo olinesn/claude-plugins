@@ -21,7 +21,7 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 
 ## Private names
 
-The hook also keeps private names off GitHub and out of commit messages. It holds a session's pull request titles and descriptions, comments, issues and `git commit` messages, every time, not once, while one contains a name from the owner's private list, and says what to write instead.
+The hook also keeps private names off GitHub and out of commit messages. It holds a session's pull request titles and descriptions, comments, issues, `git commit` messages and merge commit messages, every time, not once, while one contains a name from the owner's private list, and says what to write instead.
 
 - **The list:** `~/.claude/private-names.txt` (or the file in `$PR_STANDARDS_PRIVATE_NAMES`), one name per line, with what to write instead after `=>`. Lines starting with `#` are comments. For example, with made-up names:
 
@@ -32,6 +32,8 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
   ```
 
 - **Matching:** whole words, in any case, with spaces, hyphens or underscores between them, plural allowed. "Bluefin rig" matches "bluefin-rig" and "Bluefin rigs", but not "Bluefin session".
+- **Which commands:** `git commit`, also with git's global options before it (`git -c k=v commit`, `git --no-pager commit`, `git -C dir commit`); `gh pr` and `gh issue` `create`, `edit`, `comment`, `close` and `reopen` (their `--comment`); `gh pr review` and `gh pr merge` (its `--subject` and `--body` make the merge commit's message); `gh release create` and `edit`; `gh api` calls to pulls, issues, comments or releases; and the GitHub MCP tools that write pull requests, issues and comments. Before 0.1.6, global options before `commit`, `gh pr merge`, `close` and `reopen` weren't checked at all.
+- **What's read:** the whole command line, the files it publishes from (`--body-file`, `-F`, `--input`, `-F body=@file`), and, since 0.1.6, the files it feeds to a command: on stdin (`gh pr comment 3 -F - < f`, `xargs git commit -m < f`), through `cat` into a pipe or a substitution (`cat f | gh pr comment 3 -F -`, `git commit -m "$(cat f)"`, `$(< f)`, `<(cat f)`), and as xargs' argument file (`xargs -a f`). Only regular files are read, up to 8 MiB each: a pipe or device could block the hook.
 - **Keep the list private:** on your own machines, never in a repository, since a list in a public repo would publish the names it protects. Cloud sessions can get it from the environment's setup script.
 - **Without the file,** nothing is checked for names.
 
@@ -42,7 +44,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 - It checks headings and the disclosure, not whether the content is good. The skill covers the rest.
 - A body the shell fills in (`--body "$BODY"`, `--body-file -` fed from a pipe) can't be read beforehand: it goes through, and the hook notes it in its log.
 - It never fails a session: it always exits 0, and problems go to `~/.pr-standards/hook.log`.
-- **Private names:** commits made before the list existed, or with a message the hook can't read (an editor, a variable), aren't checked; neither is `git push` of commits already made.
+- **Private names:** commits made before the list existed, or with a message the hook can't read (an editor, a variable), aren't checked; neither is `git push` of commits already made. Nor are: a file that reaches the command through something other than `cat` or `<` (`tail f | gh pr comment 3 -F -`), a file named relative to a `cd` earlier on the same line, a git alias for `commit` (`git ci`), tag and notes messages (`git tag -m`, `git notes add -m`), `gh api graphql` mutations, and the GitHub MCP tool that merges a pull request.
 
 ## Tests
 

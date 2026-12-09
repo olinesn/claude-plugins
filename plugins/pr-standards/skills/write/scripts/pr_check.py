@@ -11,7 +11,8 @@ It also keeps private names out of what a session writes to GitHub or into a com
 descriptions and comments, issues, and commit messages. The names are in a private file of the owner's
 (~/.claude/private-names.txt, or $PR_STANDARDS_PRIVATE_NAMES), one per line as `name => what to write instead`;
 never in a repository, which would publish them. A call that contains one is denied every time, not once, with what to
-write instead.
+write instead. In a shell command line that publishes, the line is checked with the files it publishes from and the
+files it feeds to its commands (`< file`, `cat file |`, "$(cat file)", `xargs -a file`).
 
 It never fails the session: it always exits 0, and problems go to ~/.pr-standards/hook.log.
 
@@ -33,11 +34,23 @@ DISCLOSURE = re.compile(r"🤖|\bclaude code\b|(?<![a-z])(generated|written|draf
                         re.I)
 PULLS_PATH = re.compile(r"^/?repos/([^/\s]+)/([^/\s]+)/pulls/?$")
 UNKNOWN = object()  # a body this hook can't read (a shell variable, stdin): let the call through
-# Commands whose text ends up on GitHub or in a commit message
-PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|review)\b|\bgh\s+api\b[^\n]*"
-                        r"\b(pulls|issues|comments|releases)\b|\bgit\s+(-C\s+\S+\s+)?commit\b")
+# One shell word, quotes and all
+WORD = r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()<>`])+"""
+# git's global options that take the next word as their value (`-c k=v`, `--git-dir .git`); the others are one word
+GIT_VALUE_OPTIONS = r"(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env))(?=\s)"
+# Commands whose text ends up on GitHub or in a commit message: gh pr merge's --subject and --body make the merge
+# commit's message, close and reopen post their --comment, and git's global options may come before `commit`
+PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|review|merge|close|reopen)\b"
+                        r"|\bgh\s+api\b[^\n]*\b(pulls|issues|comments|releases)\b"
+                        rf"|\bgit\s+(?:(?:{GIT_VALUE_OPTIONS}\s+{WORD}|(?!{GIT_VALUE_OPTIONS})-{WORD})\s+)*commit\b")
 # Flags that name a file whose text is published: --body-file/-F (gh pr, git commit), -F body=@f, --input f, --file
 FILE_FLAGS = ("--body-file", "-F", "--file", "--input")
+# Files whose text a command line feeds to a command: on stdin (`< file`, not <<, <<< or <( )), through `cat` into a
+# pipe, $( ), ` ` or <( ), and as xargs' argument file
+STDIN_FILE = re.compile(rf"(?<![<>])<(?![<>&(])\s*({WORD})")
+CAT_INTO = re.compile(rf"(?:^|(?<=[;&|(`\n]))\s*cat((?:\s+{WORD})+?)\s*(?=\|(?!\|)|\)|`)")
+XARGS_FILE = re.compile(rf"\bxargs\b[^;&|\n]*?\s(?:-a\s*|--arg-file(?:=|\s+))({WORD})")
+MAX_FED = 8 << 20  # characters read of each such file
 
 
 def iso():
@@ -342,7 +355,38 @@ def published_text(data, cwd):
                 text.append(read_file(value, cwd))
             except OSError:
                 pass
+    for path in fed_files(command):
+        text.append(fed_text(path, cwd))
     return "\n".join(text)
+
+
+def fed_files(command):
+    """The files a command line feeds to its commands, whose text a publishing command may publish:
+    `cat f | gh pr comment 3 -F -`, `xargs git commit -m < f`, `git commit -m "$(cat f)"`, `xargs -a f ...`."""
+    words = [m.group(1) for rx in (STDIN_FILE, XARGS_FILE) for m in rx.finditer(command)]
+    words += [w for m in CAT_INTO.finditer(command) for w in re.findall(WORD, m.group(1))]
+    out = []
+    for w in words:
+        try:
+            parts = shlex.split(w)
+        except ValueError:
+            parts = [w]
+        if len(parts) == 1 and parts[0] and not parts[0].startswith("-"):  # not an option or `-`, stdin itself
+            out.append(parts[0])
+    return out
+
+
+def fed_text(path, cwd):
+    """The text of a file fed to a command, or "" when it isn't a regular file: a pipe or device could block."""
+    path = os.path.expanduser(path)
+    path = path if os.path.isabs(path) else os.path.join(cwd, path)
+    try:
+        if os.path.isfile(path):
+            with open(path, errors="replace") as f:
+                return f.read(MAX_FED)
+    except OSError:
+        pass
+    return ""
 
 
 def private_check(data, cwd):
