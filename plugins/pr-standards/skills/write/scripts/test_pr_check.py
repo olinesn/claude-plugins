@@ -221,6 +221,17 @@ class Private(Names):
         os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "none.txt")
         self.assertIsNone(self.held("git commit -qm 'measured on the Bluefin rig'"))
 
+    def test_only_regular_files_are_read_from_stdin(self):
+        # a pipe or device named on stdin could block the hook; it's left unread, and the hook returns at once
+        fifo = os.path.join(self.repo, "fifo")
+        os.mkfifo(fifo)
+        env = dict(os.environ, PR_STANDARDS_HOME=self.home)
+        for cmd in ("gh pr comment 3 -F - < fifo", "cat fifo | git commit -F -", "git commit -F - < /dev/zero",
+                    "gh pr comment 3 -F fifo", "ssh host-other ls && git commit -F fifo"):
+            r = subprocess.run([sys.executable, SCRIPT, "hook"], input=json.dumps(bash(cmd, self.repo)),
+                               capture_output=True, text=True, env=env, cwd=self.repo, timeout=15)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), cmd)
+
 
 class PublishedOnly(Names):
     """Only what a command publishes is checked, not the ssh, scp or cd run beside it. What it can't read with

@@ -39,6 +39,7 @@ PUBLISHING = re.compile(r"\bgh\s+(pr|issue|release)\s+(create|edit|comment|revie
                         r"\b(pulls|issues|comments|releases)\b|\bgit\s+(-C\s+\S+\s+)?commit\b")
 # Flags that name a file whose text is published: --body-file/-F (gh pr, git commit), -F body=@f, --input f, --file
 FILE_FLAGS = ("--body-file", "-F", "--file", "--input")
+MAX_FED = 8 << 20  # characters read of each file whose text a command publishes
 
 
 def iso():
@@ -621,9 +622,11 @@ def _file(path, cwd, command):
         if cwd is None:
             raise Unsure("a relative path from a directory it can't follow")
         full = os.path.join(cwd, full)
+    if os.path.exists(full) and not os.path.isfile(full):  # a pipe or device could block the hook
+        raise Unsure("a published file that isn't a regular file")
     try:
         with open(full, errors="replace") as f:
-            return f.read()
+            return f.read(MAX_FED)
     except OSError as e:
         raise Unsure(f"{type(e).__name__} on a published file") from e
 
@@ -818,11 +821,21 @@ def whole_command_text(command, cwd):
         elif value and "=" in value:
             value = None  # -F key=value: the value is in the command already
         if value and value != "-":
-            try:
-                text.append(read_file(value, cwd))
-            except OSError:
-                pass
+            text.append(fed_text(value, cwd))
     return "\n".join(text)
+
+
+def fed_text(path, cwd):
+    """The text of a file fed to a command, or "" when it isn't a regular file: a pipe or device could block."""
+    path = os.path.expanduser(path)
+    path = path if os.path.isabs(path) else os.path.join(cwd, path)
+    try:
+        if os.path.isfile(path):
+            with open(path, errors="replace") as f:
+                return f.read(MAX_FED)
+    except OSError:
+        pass
+    return ""
 
 
 def private_check(data, cwd):
