@@ -461,6 +461,15 @@ class PublishedOnly(Names):
             with self.assertRaises(pr_check.Unsure, msg=cmd):
                 pr_check.published_parts(cmd, self.repo)
 
+    def test_when_the_whole_line_is_checked_every_file_fed_on_it_is_read(self):
+        # fails closed on purpose: once the reader can't follow a line ($MSG), every `< f` and `cat f |` on it is
+        # read, even one feeding a command that publishes nothing; a line it can read checks only what it publishes
+        self.write("notes.md", "Measured on host-zeta.\n")
+        for cmd in ('wc -l < notes.md && git commit -m "$MSG"', 'cat notes.md | grep -c x; git commit -m "$MSG"'):
+            self.assertIsNotNone(self.private(cmd), cmd)
+        for cmd in ("wc -l < notes.md && git commit -m clean", "cat notes.md | grep -c x; git commit -m clean"):
+            self.assertIsNone(self.private(cmd), cmd)
+
     def test_a_fault_in_the_reader_checks_the_whole_command(self):
         def broken(command, cwd):
             raise RuntimeError("a bug")
