@@ -52,3 +52,12 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 ```
 python3 plugins/pr-standards/skills/write/scripts/test_pr_check.py
 ```
+
+Before changing the private-names check, compare what it holds before and after. `compare.py` runs command lines through `pr_check.py` at a git ref (default `origin/main`) and through the working copy. It prints how many each holds, then each command whose verdict changed, with every private name masked as `<NAME>`, so its output is safe to paste into a pull request:
+
+```
+python3 plugins/pr-standards/skills/write/scripts/compare.py --cwd <dir> commands.json   # ["cmd", …] or {"group": ["cmd", …]}
+python3 plugins/pr-standards/skills/write/scripts/compare.py --transcripts 2             # Bash commands from the last 2 GB of session transcripts
+```
+
+`--transcripts` reads a lot of disk, so on a shared machine run it under that machine's test lock.

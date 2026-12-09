@@ -515,6 +515,64 @@ class Shell(unittest.TestCase):
                 pr_check.shell_segments(cmd)
 
 
+class Compare(unittest.TestCase):
+    """compare.py: what the private-names check holds at a git ref and in the working copy, names masked."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo = os.path.join(self.tmp, "repo")
+        scripts = os.path.join(self.repo, "s")
+        os.makedirs(scripts)
+        with open(os.path.join(HERE, "pr_check.py")) as f:
+            self.code = f.read()
+        old = self.code.replace("|merge|close|reopen)", ")")  # a version that didn't read merge, close or reopen
+        self.assertNotEqual(old, self.code)
+        with open(os.path.join(HERE, "compare.py")) as f, open(os.path.join(scripts, "compare.py"), "w") as g:
+            g.write(f.read())
+        self.write("s/pr_check.py", old)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "old"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        self.write("s/pr_check.py", self.code)
+        self.write("names.txt", "host-zeta\n")
+        self.env = dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=os.path.join(self.repo, "names.txt"),
+                        PR_STANDARDS_HOME=os.path.join(self.tmp, "home-pr"))
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def compare(self, *args, env=None):
+        r = subprocess.run([sys.executable, os.path.join(self.repo, "s", "compare.py"), "--ref", "HEAD", *args],
+                           capture_output=True, text=True, env=env or self.env, cwd=self.repo, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_counts_per_group_and_lists_what_changed_with_names_masked(self):
+        self.write("cmds.json", json.dumps({"merge": ["gh pr merge 3 -s -t 'Ran on host-zeta'",
+                                                      "gh pr merge 3 -s -t clean"],
+                                            "commit": ["git commit -m 'Ran on host-zeta'", "git commit -m clean"]}))
+        out = self.compare("--cwd", self.repo, "cmds.json")
+        self.assertIn("merge: 2 commands, held on HEAD 0, here 1", out)
+        self.assertIn("commit: 2 commands, held on HEAD 1, here 1", out)
+        self.assertIn("1 changed:", out)
+        self.assertIn("merge: False -> True: gh pr merge 3 -s -t 'Ran on <NAME>'", out)
+        self.assertNotIn("host-zeta", out)
+
+    def test_takes_commands_from_recent_transcripts(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(home, ".claude", "projects", "p"))
+        lines = [{"cwd": self.repo, "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                             "input": {"command": c}}]}}
+                 for c in ("gh pr close 3 --comment 'host-zeta'", "ls", "gh pr close 3 --comment 'host-zeta'")]
+        with open(os.path.join(home, ".claude", "projects", "p", "s.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(x) for x in lines) + "\nnot json\n")
+        out = self.compare("--transcripts", env=dict(self.env, HOME=home))
+        self.assertIn("transcripts: 2 commands, held on HEAD 0, here 1", out)  # the same command counts once
+        self.assertIn("True: gh pr close 3 --comment '<NAME>'", out)
+        self.assertNotIn("host-zeta", out)
+
+
 class Hook(Base):
     """The script as Claude Code runs it: it never fails, and prints nothing or JSON."""
 
