@@ -304,6 +304,49 @@ class PublishedOnly(Names):
             with self.assertRaises(pr_check.Unsure, msg=cmd):
                 pr_check.published_parts(cmd, self.repo)
 
+    def test_the_shell_forms_it_must_get_right(self):
+        """Quoting, grouping, prefixes, options and heredoc forms: each holds a name it publishes, by its reader or
+        by the whole-line fallback, and lets through a name only beside what it publishes."""
+        self.write("named.txt", "Ran on host-zeta\n")
+        held = [
+            'git commit -m"host-zeta"', 'git commit -qm"host-zeta"', 'git commit -am host-zeta',
+            'git commit -m clean -- host-zeta.txt', 'git commit --author="host-zeta <a@b>" -m x',
+            'git commit -m clean --trailer="Ran-on: host-zeta"', 'git commit -m clean -F named.txt',
+            'gh pr create --title=host-zeta --body x', 'gh pr create -thost-zeta -b x',
+            'gh pr create -t T -F=named.txt', 'gh pr create -t T -Fnamed.txt', 'gh pr edit 3 --add-label host-zeta',
+            'gh issue create -t x -b "host-zeta"', 'gh release create v1 --notes host-zeta',
+            'gh pr comment 3 -b host-zeta', 'gh pr comment 3 -F named.txt -R o/r',
+            'gh pr review 3 --approve -b host-zeta',
+            'gh api repos/o/r/issues/3/comments -f body=host-zeta --paginate',
+            'gh api repos/o/r/issues/3/comments --field body=host-zeta',
+            'gh api repos/o/r/issues -f title=host-zeta -f body=x',
+            'gh api repos/o/r/issues/comments/5 -X PATCH -f body=host-zeta',
+            '(cd /tmp && git commit -m host-zeta)', '{ git commit -m host-zeta; }',
+            'if true; then git commit -m host-zeta; fi', 'git commit -m host-zeta &',
+            'nohup git commit -m host-zeta', 'sudo git commit -m host-zeta',
+            'GIT_COMMITTER_NAME=host-zeta git commit -m x', 'git -C . commit -m host-zeta',
+            "git commit -m $'host-zeta'", 'git commit -m "host"-zeta', 'git commit -m host\\-zeta',
+            "git commit -m 'host'\"-zeta\"", 'git commit -m "x\nhost-zeta"',
+            'git commit -F - <<< "host-zeta"', 'git commit -F - < named.txt',
+            'git commit -F - <<-EOF\n\thost-zeta\n\tEOF',
+            "git commit -m \"$(cat <<'EOF'\nclean\nEOF\n)\" -m host-zeta",
+            "git commit -F - <<'A' && gh pr comment 3 -F - <<'B'\nclean\nA\nhost-zeta\nB",
+            "git commit -m \"$(cat <<'EOF'\nok\nEOF\n)\" && git commit -m \"$(printf host-zeta)\"",
+            'git commit -m `echo host-zeta`', 'git commit -m "${X:-host-zeta}"',
+        ]
+        let_through = [
+            'git commit -m x # on host-zeta', 'git commit -m x\nssh host-zeta ls',
+            "cd ~/r && ssh host-zeta 'nvidia-smi' && git add -A && git commit -m \"$(cat <<'EOF'\nFix the thing\n\n"
+            "Co-Authored-By: x\nEOF\n)\"",
+            "ssh host-zeta 'tail -5 /var/log/x' 2>/dev/null; gh pr comment 7 --body-file - <<'EOF'\n"
+            "It's fixed: see \"logs\" && more.\nEOF",
+            'scp a host-zeta:/b && git push && gh pr create -t "Faster" --body ok -H fix/x -B main',
+        ]
+        for cmd in held:
+            self.assertIsNotNone(self.private(cmd), cmd)
+        for cmd in let_through:
+            self.assertIsNone(self.private(cmd), cmd)
+
     def test_a_fault_in_the_reader_checks_the_whole_command(self):
         def broken(command, cwd):
             raise RuntimeError("a bug")
