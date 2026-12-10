@@ -160,13 +160,16 @@ class Required(Base):
                                            self.repo)))
 
     def test_another_repos_template_is_fetched(self):
+        # from a folder outside any repo: from inside one, a pull request to another repo is held for that first
+        # (OtherRepo, since 0.1.7)
+        outside = tempfile.mkdtemp()
         self.remote_answer = "## Docs\n## Change\n"
-        reason = self.denied(bash(f"gh api repos/other/repo/pulls -f head=h -f body={shlex.quote(GOOD)}", self.repo))
+        reason = self.denied(bash(f"gh api repos/other/repo/pulls -f head=h -f body={shlex.quote(GOOD)}", outside))
         self.assertEqual(self.remote_calls, ["other/repo"])
         self.assertIn('"Docs"', reason)
         self.remote_answer = None  # none there: the default applies
         self.assertIsNone(self.denied(bash(f"gh pr create -R third/repo -t T --body {shlex.quote(GOOD)}",
-                                           self.repo)))
+                                           outside)))
 
 
 class Names(Base):
