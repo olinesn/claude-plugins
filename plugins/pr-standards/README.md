@@ -12,6 +12,15 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 
 - **A skill, `/pr-standards:write`,** holding the full standard: an outcome title with its key number, what went wrong and how it was found first, evidence with specifics, then "Change", "Checks run", "Not checked", "Docs" and "Version" under headings, and an AI disclosure. Sessions read it before writing a pull request.
 - **A hook** on every pull request a session opens: `gh pr create` (`--body`, `--body-file`, `-F`), `gh api .../pulls` POSTs (`-f body=`, `-F body=@file`, `--input`) and the GitHub MCP tools' `create_pull_request`. If the description lacks a required heading or an AI disclosure, it denies that call once, listing what's missing. The next call for the same pull request goes through, so it can't trap a session.
+- **A pull request to another repository** than the session's own is held first, the same way: once, then the next call goes through. The desktop app binds a pull request, and runs CI Auto-fix on it, only for the repository the session started in, so the message names both repositories and says to start a session in the target's checkout (`start_session` with that folder as its `cwd`) and do the pull request work there. See below.
+
+## Which repository
+
+Since 0.1.7 the hook compares two repositories, each as `owner/name` on GitHub:
+
+- **The session's own:** every GitHub remote of the folder Claude Code started the session in (`$CLAUDE_PROJECT_DIR`, or the event's `cwd` without it). A fork and its upstream, both remotes of that checkout (`origin` and `fork`, or `origin` and `upstream`), count as one repository.
+- **The pull request's:** the one named by `-R`/`--repo` (`OWNER/REPO`, `HOST/OWNER/REPO` or a URL), `GH_REPO=` in front of the command, the `gh api repos/OWNER/REPO/pulls` path or the MCP tool's `owner` and `repo`. Without one, any GitHub remote of the folder the command runs in, after a `cd` earlier in the same command, as in `cd ~/scratch/other-clone && gh pr create`.
+- **Held** when the pull request's repository is none of the session's. **Let through** when either can't be told: the session's folder isn't a git repository or has no GitHub remote, the command's folder isn't one, or `git` fails.
 
 ## Which headings are required
 
@@ -40,6 +49,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 
 ## Limits
 
+- **Another repository:** a `GH_REPO` set by `export` on an earlier line, or `gh repo set-default`, isn't seen: the folder's remotes decide. A fork that isn't a remote of the session's checkout counts as another repository.
 - It checks pull requests as they're opened, not later edits to a description (`gh api -X PATCH .../pulls/N`).
 - The deny message doesn't say that the next call goes through, so a session rewrites the description rather than resending it.
 - It checks headings and the disclosure, not whether the content is good. The skill covers the rest.
