@@ -7,6 +7,10 @@ the same pull request goes through. The required headings are those of the targe
 DEFAULT_HEADINGS when it has none. A heading whose line says "optional" (e.g. `## In short <!-- optional -->`) is
 not required.
 
+Before that, it holds once a pull request to another repo than the session's own (other_repo): the desktop app binds
+a pull request, and runs CI Auto-fix on it, only for the repo the session started in. A fork and its upstream, both
+remotes of the session's checkout, count as one repo. When it can't tell either repo, the call goes on.
+
 It also keeps private names out of what a session writes to GitHub or into a commit: pull request titles,
 descriptions and comments, issues, and commit messages. The names are in a private file of the owner's
 (~/.claude/private-names.txt, or $PR_STANDARDS_PRIVATE_NAMES), one per line as `name => what to write instead`;
@@ -205,12 +209,16 @@ def pull_request(data):
     except ValueError:  # unbalanced quotes: a shell would refuse it too
         return None, cwd
     for words in segs:
+        env = {}
         while words and re.match(r"^\w+=", words[0]):  # FOO=bar gh ...
-            words = words[1:]
+            key, _, value = words[0].partition("=")
+            env[key], words = value, words[1:]
         if len(words) >= 2 and words[0] == "cd":
             cwd = os.path.join(cwd, os.path.expanduser(words[1]))
         if len(words) >= 3 and words[0] == "gh" and words[1] == "pr" and words[2] == "create":
-            return gh_pr_create(words, cwd, command), cwd
+            pr = gh_pr_create(words, cwd, command)
+            pr["repo"] = pr["repo"] or env.get("GH_REPO")  # gh's -R wins over $GH_REPO
+            return pr, cwd
         if len(words) >= 3 and words[0] == "gh" and words[1] == "api":
             pr = gh_api_create(words, cwd, command)
             if pr:
@@ -225,12 +233,25 @@ def git(cwd, *args):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def github_repo(root):
-    """owner/name of the repo at root, from its origin remote, or None."""
-    url = git(root, "remote", "get-url", "origin")
+def repo_of_url(url):
+    """owner/name, lower case, of a GitHub remote's URL, or None."""
     m = re.search(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(\.git)?/?$", url) or \
         re.search(r"/git/([^/\s]+)/([^/\s]+?)(\.git)?/?$", url)  # a cloud session's git proxy
     return f"{m.group(1)}/{m.group(2)}".lower() if m else None
+
+
+def github_repo(root):
+    """owner/name of the repo at root, from its origin remote, or None."""
+    return repo_of_url(git(root, "remote", "get-url", "origin"))
+
+
+def github_repos(root):
+    """owner/name of every GitHub remote of the repo at root (origin, a fork, upstream), as a set; empty when root
+    isn't a git repo or has none."""
+    if not root or not os.path.isdir(root):
+        return set()
+    lines = git(root, "config", "--get-regexp", r"^remote\..*\.url$").splitlines()
+    return {r for r in (repo_of_url(line.split(None, 1)[-1]) for line in lines) if r}
 
 
 def local_template(root):
@@ -932,6 +953,59 @@ def remind_once(key):
     return True
 
 
+def repo_name(value):
+    """owner/name, lower case, of a repo as gh's -R takes it ([HOST/]OWNER/REPO, or a URL), or None. None too for
+    gh api's {owner}/{repo} placeholders, which gh fills in from the folder it runs in."""
+    if not value or "{" in value:
+        return None
+    parts = [p for p in re.sub(r"\.git/*$", "", value.strip().rstrip("/")).split("/") if p]
+    return "/".join(parts[-2:]).lower() if len(parts) >= 2 else None
+
+
+def session_root(data):
+    """The session's own folder: where Claude Code started it ($CLAUDE_PROJECT_DIR, set for hooks), else the
+    event's cwd."""
+    return os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
+
+
+def other_repo(pr, cwd, data):
+    """(the repo this pull request goes to, the session's own repo) when they differ, else None. The target is the
+    named repo (-R, $GH_REPO, the gh api path, the MCP tool's owner/repo), or else any GitHub remote of the folder
+    the command runs in. It counts as the session's own when it is any GitHub remote of the session's folder, so a
+    fork and its upstream are one repo. None when either can't be told: the call goes on as before."""
+    own = github_repos(session_root(data))
+    if not own:
+        return None
+    named = repo_name(pr["repo"])
+    targets = {named} if named else github_repos(cwd)
+    if not targets or targets & own:
+        return None
+    root = git(session_root(data), "rev-parse", "--show-toplevel")
+    return named or sorted(targets)[0], (github_repo(root) if root else None) or sorted(own)[0]
+
+
+def other_repo_check(pr, cwd, data):
+    """A deny reason, the first time in a session, for a pull request to another repo than the session's own; else
+    None. Fails open: a fault here lets the call go on to the other checks."""
+    try:
+        found = other_repo(pr, cwd, data)
+    except Exception as e:
+        log(f"other_repo: {type(e).__name__}: {e}; let through")
+        return None
+    if not found:
+        return None
+    target, own = found
+    key = f"{data.get('session_id') or 'unknown'}-other-repo-{target}"
+    if not remind_once(key):
+        log(f"{key}: a pull request to {target} from a session in {own}; let through, as held once already")
+        return None
+    log(f"{key}: held a pull request to {target} from a session in {own}")
+    return (f"Not opened yet: this pull request goes to {target}, but this session works in {own}. The desktop app "
+            f"binds a pull request, and runs CI Auto-fix on it, only for the session's own repository. Start a "
+            f"session in {target}'s checkout (start_session with that folder as its `cwd`) and do the pull request "
+            f"work there.")
+
+
 def check(data):
     """The hook's JSON answer, or None to let the call through."""
     private = private_check(data, data.get("cwd") or os.getcwd())
@@ -940,9 +1014,14 @@ def check(data):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": private}}
     pr, cwd = pull_request(data)
-    if not pr or pr["body"] is UNKNOWN:
-        if pr:
-            log(f"{data.get('session_id')}: body not readable from the command; let through")
+    if not pr:
+        return None
+    elsewhere = other_repo_check(pr, cwd, data)
+    if elsewhere:  # before the body: no point rewriting it for the wrong repo
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": elsewhere}}
+    if pr["body"] is UNKNOWN:
+        log(f"{data.get('session_id')}: body not readable from the command; let through")
         return None
     template, root = template_for(pr["repo"], cwd)
     gaps = missing(pr["body"], template)

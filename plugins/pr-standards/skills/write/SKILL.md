@@ -7,6 +7,8 @@ description: The owner's standard for pull request descriptions - outcome title,
 
 Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading or the AI disclosure, it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying.
 
+Open a pull request only for the repository this session started in: the desktop app binds a pull request, and runs CI Auto-fix on it, only for that one. The hook holds, once, a pull request to any other repository (by `-R`, or from a `cd` into another repo's clone). For work in another repository, start a session in its checkout (`start_session` with that folder as its `cwd`) and do the pull request work there.
+
 ## Which headings are required
 
 - **The repo's own template**, if it has one (`.github/pull_request_template.md`, or `pull_request_template.md` at the root or in `docs/`): every heading in it, except those whose line says "optional". Fill in its sections; delete its `<!-- -->` hints.

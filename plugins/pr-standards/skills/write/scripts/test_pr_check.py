@@ -30,9 +30,14 @@ class Base(unittest.TestCase):
         # never the owner's real list: a test that needs names writes its own file
         self._names_env = os.environ.get("PR_STANDARDS_PRIVATE_NAMES")
         os.environ["PR_STANDARDS_PRIVATE_NAMES"] = os.path.join(self.home, "no-private-names.txt")
+        # the session's folder is the event's cwd, not the folder of a Claude Code session running these tests
+        self._project_dir = os.environ.pop("CLAUDE_PROJECT_DIR", None)
 
     def tearDown(self):
         pr_check.remote_template = self._remote
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        if self._project_dir is not None:
+            os.environ["CLAUDE_PROJECT_DIR"] = self._project_dir
         if self._names_env is None:
             os.environ.pop("PR_STANDARDS_PRIVATE_NAMES", None)
         else:
@@ -170,6 +175,105 @@ class Required(Base):
         self.remote_answer = None  # none there: the default applies
         self.assertIsNone(self.denied(bash(f"gh pr create -R third/repo -t T --body {shlex.quote(GOOD)}",
                                            outside)))
+
+
+class OtherRepo(Base):
+    """A pull request to another repo than the session's own is held once: the desktop app can bind a pull request,
+    and run CI Auto-fix on it, only for the session's own repo. self.repo (o/r) is the session's folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.clone = self.git_repo(origin="https://github.com/o/other.git")
+
+    def git_repo(self, **remotes):
+        path = tempfile.mkdtemp()
+        subprocess.run(["git", "-C", path, "init", "-q", "-b", "main"], check=True, capture_output=True)
+        for name, url in remotes.items():
+            subprocess.run(["git", "-C", path, "remote", "add", name, url], check=True, capture_output=True)
+        return path
+
+    def create(self, flags="", sid="s1", cwd=None, prefix=""):
+        return self.denied(bash(f"{prefix}gh pr create {flags} -t T --body {shlex.quote(GOOD)}", cwd or self.repo,
+                                sid=sid))
+
+    def test_dash_R_to_another_repo_is_held_once(self):
+        # Before 0.1.7 this went straight through, and the desktop app then refused CI Auto-fix for it
+        for n, flags in enumerate(("-R o/other", "--repo o/other", "--repo=O/Other", "-R github.com/o/other",
+                                   "-R https://github.com/o/other.git")):
+            reason = self.create(flags, sid=f"s{n}")
+            self.assertIsNotNone(reason, flags)
+            for part in ("goes to o/other", "this session works in o/r", "start_session", "`cwd`", "CI Auto-fix"):
+                self.assertIn(part, reason, flags)
+            self.assertNotIn("goes through", reason)
+            self.assertIsNone(self.create(flags, sid=f"s{n}"), flags)  # a deliberate second call goes through
+
+    def test_cd_into_another_repos_clone_is_held(self):
+        # the case that was missed: a session in one repo's worktree opened a pull request from a clone of another
+        for prefix in (f"cd {self.clone} && ", f"cd {self.clone}; GH_PAGER= "):
+            reason = self.create(prefix=prefix, sid=prefix)
+            self.assertIn("goes to o/other", reason, prefix)
+        self.assertIn("goes to o/other", self.create(prefix="GH_REPO=o/other "))
+
+    def test_the_session_s_own_repo_goes_through(self):
+        os.makedirs(os.path.join(self.repo, "sub"))
+        for flags, prefix in (("", ""), ("-R o/r", ""), ("-R O/R", ""), ("--repo https://github.com/o/r", ""),
+                              ("", "cd sub && "), ("", f"cd {self.repo} && ")):
+            self.assertIsNone(self.create(flags, prefix=prefix), (flags, prefix))
+        # gh api fills {owner}/{repo} from the folder it runs in
+        self.assertIsNone(self.denied(bash(f"gh api repos/{{owner}}/{{repo}}/pulls -f head=h -f body={shlex.quote(GOOD)}",
+                                           self.repo)))
+
+    def test_a_fork_and_its_upstream_are_one_repo(self):
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "fork", "git@github.com:me/r-fork.git"], check=True)
+        self.assertIsNone(self.create("-R me/r-fork"))
+        self.assertIsNone(self.create("-R o/r"))
+        # a clone of the fork, with the project as its upstream, or of the fork alone
+        both = self.git_repo(origin="https://github.com/me/r-fork.git", upstream="https://github.com/o/r.git")
+        alone = self.git_repo(origin="https://github.com/me/r-fork")
+        for cwd in (both, alone):
+            self.assertIsNone(self.create(prefix=f"cd {cwd} && "), cwd)
+
+    def test_other_ways_of_opening_one_are_held_too(self):
+        reason = self.denied(bash(f"gh api repos/o/other/pulls -f head=h -f body={shlex.quote(GOOD)}", self.repo))
+        self.assertIn("goes to o/other", reason)
+        mcp = {"session_id": "s1", "cwd": self.repo, "tool_name": "mcp__github__create_pull_request",
+               "tool_input": {"owner": "o", "repo": "third", "head": "h", "title": "T", "body": GOOD}}
+        self.assertIn("goes to o/third", self.denied(mcp))
+
+    def test_held_before_the_body_is_read(self):
+        # a body in a shell variable goes through the heading check, but not to the wrong repo
+        self.assertIn("goes to o/other", self.denied(bash('gh pr create -R o/other -t T --body "$BODY"', self.repo)))
+        # the body's own check still comes after: held for it once the repo has been held once
+        bare = bash(f"gh pr create -R o/other -t T --body {shlex.quote(BARE)}", self.repo, sid="s9")
+        self.assertIn("goes to o/other", self.denied(bare))
+        self.assertIn('"Change"', self.denied(bare))
+
+    def test_the_session_s_folder_is_where_claude_code_started_it(self):
+        # a session that has cd'd into another repo's clone (an added folder) is still a session of its own repo
+        os.environ["CLAUDE_PROJECT_DIR"] = self.clone  # Base puts it back afterwards
+        self.assertIn("this session works in o/other", self.create())
+
+    def test_let_through_when_either_repo_cant_be_told(self):
+        no_repo = tempfile.mkdtemp()
+        no_github = self.git_repo(origin="/srv/git/r.git")
+        for session in (no_repo, no_github, os.path.join(no_repo, "gone")):
+            self.assertIsNone(self.create("-R o/other", cwd=session), session)
+        # the command's folder isn't a repo, or isn't there
+        for prefix in (f"cd {no_repo} && ", f"cd {no_github} && ", "cd /nowhere/at/all && "):
+            self.assertIsNone(self.create(prefix=prefix, sid=prefix), prefix)
+
+    def test_a_fault_lets_it_through_to_the_other_checks(self):
+        def broken(root):
+            raise subprocess.TimeoutExpired("git", 5)
+        saved, pr_check.github_repos = pr_check.github_repos, broken
+        try:
+            self.assertIsNone(self.create("-R o/other"))
+            self.assertIn('"Change"', self.denied(bash(f"gh pr create -R o/other -t T --body {shlex.quote(BARE)}",
+                                                       self.repo)))
+        finally:
+            pr_check.github_repos = saved
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertIn("other_repo: TimeoutExpired", f.read())
 
 
 class Names(Base):
@@ -591,6 +695,18 @@ class Hook(Base):
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         r = self.run_hook(event)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_reads_the_session_s_folder_from_claude_code(self):
+        # Claude Code gives hooks $CLAUDE_PROJECT_DIR: the session's own folder, whatever the event's cwd
+        clone = tempfile.mkdtemp()
+        for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/o/other.git"]):
+            subprocess.run(["git", "-C", clone, *args], check=True, capture_output=True)
+        env = dict(os.environ, PR_STANDARDS_HOME=self.home, CLAUDE_PROJECT_DIR=self.repo)
+        event = json.dumps(bash(f"gh pr create -t T --body {shlex.quote(GOOD)}", clone))
+        r = subprocess.run([sys.executable, SCRIPT, "hook"], input=event, capture_output=True, text=True,
+                           env=env, cwd=clone, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("goes to o/other", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_a_private_name_is_held_by_the_script_too(self):
         names = os.path.join(self.home, "names.txt")
