@@ -209,6 +209,84 @@ class DigestTest(unittest.TestCase):
         self.assertIn("earlier architect reviews in this session: 2", out)
         self.assertIn("this review is number 3 in this session", out)
 
+    # Agent ids as the app writes them: "a" and 16 hex digits
+    AID1, AID2 = "a0f1e2d3c4b5a6978", "a1e2d3c4b5a69780f"
+
+    def test_a_hand_back_before_the_result_counts(self):
+        # the hand-back message can arrive while the Agent call is still open, before its result
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.handback_msg(self.AID1, "## Verdict\nOn track. " + "x" * 2000 + " EARLY REPORT END",
+                                          "2026-01-01T00:03:00Z"),
+                        self.result("t1", self.AID1, "2026-01-01T00:03:01Z")])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report): <agent-message", out)
+        self.assertIn("EARLY REPORT END", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_queued_hand_back_counts(self):
+        # a hand-back that arrives while a turn runs is queued as an attachment; it is the report, not the person
+        report = f'<agent-message from="{self.AID1}">\n[Subagent hand-back] The report follows:\n  ## Verdict\nQUEUED REPORT'
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.result("t1", self.AID1, "2026-01-01T00:03:00Z"),
+                        {"type": "attachment", "timestamp": "2026-01-01T00:03:01Z",
+                         "attachment": {"type": "queued_command", "prompt": report}}])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report): <agent-message", out)
+        self.assertNotIn("USER (sent while a turn ran)", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_deep_review_written_one_call_per_line_counts_once(self):
+        # the app writes each block of a reply as its own line: same message id, a new uuid per line
+        lines = []
+        for i, tid in enumerate(["t1", "t2"]):
+            c = self.call(tid, "2026-01-01T00:02:00Z", "msg_deep")
+            c["uuid"] = f"00000000-0000-4000-8000-00000000000{i}"
+            lines.append(c)
+        lines += [self.result("t1", self.AID1, "2026-01-01T00:03:00Z"),
+                  self.result("t2", self.AID2, "2026-01-01T00:03:01Z"),
+                  self.handback_msg(self.AID1, "## Verdict\nFirst opinion.", "2026-01-01T00:03:02Z"),
+                  self.handback_msg(self.AID2, "## Verdict\nSecond opinion.", "2026-01-01T00:03:03Z")]
+        self.add_lines(lines)
+        out = self.run_digest().stdout
+        self.assertEqual(out.count("REVIEW (architect's report)"), 2)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_hand_back_without_a_report_is_not_a_review(self):
+        # an architect that stopped without a report (no Verdict), then a rerun that reported: one review
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.result("t1", self.AID1, "2026-01-01T00:03:00Z"),
+                        self.handback_msg(self.AID1, "Stopped early: the digest script was not found.",
+                                          "2026-01-01T00:03:01Z"),
+                        self.call("t2", "2026-01-01T00:04:00Z", "m2"),
+                        self.result("t2", self.AID2, "2026-01-01T00:05:00Z"),
+                        self.handback_msg(self.AID2, "## Verdict\nOn track.", "2026-01-01T00:05:01Z")])
+        out = self.run_digest().stdout
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_another_agent_named_like_the_architect_is_not_a_review(self):
+        # only the reviewer counts, not any agent type that merely starts with "architect"
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1", agent="architecture-notes"),
+                        {"type": "user", "timestamp": "2026-01-01T00:03:00Z", "message": {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "t1", "content": "## Verdict\nNotes written."}]}}])
+        out = self.run_digest().stdout
+        self.assertNotIn("REVIEW (architect's report)", out)
+        self.assertIn("this review is number 1 in this session", out)
+
+    def test_relays_count_only_when_no_report_was_found(self):
+        # an older background review: its report never came back as a step, so the executor's relay counts it;
+        # a later message that only mentions a Verdict is not a relay
+        relay = "## Verdict\nOn track.\n**Executor response**\n1. adopt"
+        self.add_lines([{"type": "assistant", "timestamp": "2026-01-01T00:02:00Z",
+                         "message": {"role": "assistant", "content": relay}},
+                        {"type": "assistant", "timestamp": "2026-01-01T00:03:00Z",
+                         "message": {"role": "assistant", "content": "The Verdict line above still holds."}}])
+        out = self.run_digest().stdout
+        self.assertEqual(out.count("REVIEW (executor's relay and response)"), 1)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+
 
 
 class OutsideOpinionTest(unittest.TestCase):
