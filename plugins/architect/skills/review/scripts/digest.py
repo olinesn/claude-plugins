@@ -95,7 +95,15 @@ REVIEW_CHARS = 20_000
 
 
 def is_architect_call(inp):
-    return "architect" in str(inp.get("subagent_type", ""))
+    # the reviewer itself ("architect:architect", or "architect" where installed without the plugin prefix);
+    # not the plugin's other agents, such as architect:retro
+    return str(inp.get("subagent_type", "")).split(":")[-1] == "architect"
+
+
+# A subagent's report can come back outside its Agent result: the result then only says the report "was
+# delivered to you as a message", and the report itself arrives as a hand-back message from the agent (and is
+# also stored on the result's toolUseResult as handbackReport).
+HANDBACK = re.compile(r'<agent-message from="([^"]+)"')
 
 
 def is_review_relay(text):
@@ -107,6 +115,30 @@ def parse(path, result_chars, stats, sidechain_ok):
     """Return a list of steps: (gap_seconds, kind, text).
     kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay)."""
     steps, names, prev = [], {}, None
+    # earlier reviews: which assistant reply started each architect call (a deep review starts two in one
+    # reply, and they are one review), the agent id of each call still waiting for its report, the ids whose
+    # report is already a step, and hand-back messages seen before their call's result
+    groups, waiting, reported, handbacks = {}, {}, set(), {}
+    review_groups = stats.setdefault("review_groups", [])
+
+    def add_report(dt, text, group, aid):
+        steps.append((dt, "REVIEW", f"REVIEW (architect's report): {clip(text, REVIEW_CHARS)}"))
+        review_groups.append(group)
+        reported.add(aid)
+
+    def handback(dt, text):
+        """True if text is an architect's hand-back that is now a REVIEW step, or a repeat of one."""
+        m = HANDBACK.search(text[:400])
+        if not m:
+            return False
+        aid = m.group(1)
+        if aid in reported:
+            return True
+        if aid in waiting and "Verdict" in text:
+            add_report(dt, text, waiting.pop(aid), aid)
+            return True
+        handbacks[aid] = text
+        return False
     with open(path) as f:
         for line in f:
             try:
@@ -136,6 +168,8 @@ def parse(path, result_chars, stats, sidechain_ok):
                 text = REMINDER.sub("", str(a.get("prompt") or "")).strip()
                 if (a.get("origin") or {}).get("kind") == "human":
                     steps.append((dt, "USER", f"USER (sent while a turn ran): {clip(text, 4000)}"))
+                elif handback(dt, text):
+                    pass
                 elif text:
                     steps.append((dt, "EVENT", f"EVENT: {clip(text, 300)}"))
                 continue
@@ -148,7 +182,9 @@ def parse(path, result_chars, stats, sidechain_ok):
                     if not txt:
                         continue
                     who = "AGENT" if e["type"] == "assistant" else "EVENT" if is_event(txt) else "USER"
-                    if who == "AGENT" and is_review_relay(txt):
+                    if who == "EVENT" and handback(dt, txt):
+                        pass
+                    elif who == "AGENT" and is_review_relay(txt):
                         steps.append((dt, "REVIEW", f"REVIEW (executor's relay and response): {clip(txt, REVIEW_CHARS)}"))
                     else:
                         n = {"USER": 4000, "AGENT": 2500, "EVENT": 600}[who]
@@ -156,6 +192,7 @@ def parse(path, result_chars, stats, sidechain_ok):
                 elif kind == "tool_use":
                     name, inp = b.get("name"), b.get("input", {})
                     names[b.get("id")] = "Agent:architect" if name == "Agent" and is_architect_call(inp) else name
+                    groups[b.get("id")] = (e.get("message") or {}).get("id") or e.get("uuid") or b.get("id")
                     stats["tools"][name] += 1
                     sig = name + json.dumps(inp, sort_keys=True)
                     stats["calls"][sig] += 1
@@ -166,9 +203,19 @@ def parse(path, result_chars, stats, sidechain_ok):
                     stats["errors"] += bool(err)
                     tool = names.get(b.get("tool_use_id"), "?")
                     text = result_text(b.get("content"))
+                    if tool == "Agent:architect" and not err:
+                        meta = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
+                        aid = meta.get("agentId") or b.get("tool_use_id")
+                        hb = meta.get("handbackReport")
+                        hb = hb.get("text") if isinstance(hb, dict) else hb if isinstance(hb, str) else None
+                        if "Verdict" not in text:
+                            text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
+                        group = groups.get(b.get("tool_use_id"), aid)
                     if tool == "Agent:architect" and not err and "Verdict" in text:
-                        steps.append((dt, "REVIEW", f"REVIEW (architect's report): {clip(text, REVIEW_CHARS)}"))
+                        add_report(dt, text, group, aid)
                     else:
+                        if tool == "Agent:architect" and not err:
+                            waiting[aid] = group  # its report may still arrive as a hand-back message
                         # subagent reports are the substance of delegated work: keep more of them
                         n = max(result_chars, 4000) if tool.startswith("Agent") else result_chars
                         tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
@@ -276,8 +323,10 @@ def main():
         out.append(f"time waiting on background work (task notifications, agents' reports): {background/60:.1f} min")
     reports = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and s.startswith("REVIEW (architect's")]
     relays = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and not s.startswith("REVIEW (architect's")]
-    # a review run in the background leaves no report step, only the executor's relay of it: count either
-    earlier = max(len(reports), len(relays))
+    # count reports, one per reply that started the architect (a deep review's two reports are one review).
+    # Only where no report was found (an older background run) fall back to the relays: a later message can
+    # quote both "Verdict" and "Executor response" without being a relay, so they over-count
+    earlier = len(set(stats["review_groups"])) or len(relays)
     if earlier:
         out.append(f"earlier architect reviews in this session: {earlier} (kept whole; check what became of each "
                    "finding): reports at " + (", ".join(f"step {i}" for i in reports) or "none") +
