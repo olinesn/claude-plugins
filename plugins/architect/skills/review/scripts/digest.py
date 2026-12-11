@@ -274,10 +274,16 @@ def main():
     background = sum(d for d, k, _ in steps if k == "EVENT")
     if background:
         out.append(f"time waiting on background work (task notifications, agents' reports): {background/60:.1f} min")
-    reviews = [i for i, (_, k, _) in enumerate(steps, 1) if k == "REVIEW"]
-    if reviews:
-        out.append("earlier architect reviews in this session (kept whole; check what became of each finding): " +
-                   ", ".join(f"step {i}" for i in reviews))
+    reports = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and s.startswith("REVIEW (architect's")]
+    relays = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and not s.startswith("REVIEW (architect's")]
+    # a review run in the background leaves no report step, only the executor's relay of it: count either
+    earlier = max(len(reports), len(relays))
+    if earlier:
+        out.append(f"earlier architect reviews in this session: {earlier} (kept whole; check what became of each "
+                   "finding): reports at " + (", ".join(f"step {i}" for i in reports) or "none") +
+                   "; executor responses at " + (", ".join(f"step {i}" for i in relays) or "none"))
+    out.append(f"this review is number {earlier + 1} in this session: number its findings R{earlier + 1}.C1, "
+               f"R{earlier + 1}.S1 and so on")
     if sub_files:
         out.append(f"subagents ({len(sub_files)}" + (", transcripts appended in full" if a.include_subagents
                    else "; --include-subagents appends their transcripts") + "):")

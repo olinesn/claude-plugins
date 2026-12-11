@@ -133,7 +133,11 @@ class DigestTest(unittest.TestCase):
         self.assertIn("LAST FINDING OF THE REPORT", out)
         self.assertIn("REVIEW (executor's relay and response)", out)
         self.assertIn("LAST RESPONSE LINE", out)
-        self.assertIn("earlier architect reviews in this session", out)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_first_review_is_number_one(self):
+        self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
 
 
 

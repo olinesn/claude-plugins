@@ -48,6 +48,8 @@ The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a r
 
 `agentops trace --session <id>` traces a session by hand.
 
+`agentops reviews [--days N] [--json]` lists the architect plugin's recorded reviews (`review.run` events): each finding with its severity, confidence, the executor's verdict and what a later review of the same session found became of it, plus the follow-through rate (adopted findings carried out, of those checked) and the share of questions the user answered. `agentops metrics` shows the same in one line. `agentops event <type> --data-file <file>` records an event whose data is too long for `--data`.
+
 `agentops effort [<session id>]` shows which model, effort and per-turn effort each reply actually ran on, for the session and each of its subagents, read from the transcript (default: this session; `--transcript <path>` for a file). Use it to check that an effort chosen in the app reached the session.
 
 ## Metrics

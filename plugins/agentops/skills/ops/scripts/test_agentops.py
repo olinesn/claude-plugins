@@ -307,6 +307,52 @@ class AgentOps(unittest.TestCase):
         out = self.ops("doctor", check=False).stdout
         self.assertIn("NO  registry on claude/side, not the remote's default branch main", out)
 
+    def test_reviews_with_none_recorded_says_so(self):
+        self.assertIn("No architect reviews recorded in the last 7 days", self.ops("reviews", "--days", "7").stdout)
+
+    def test_reviews_join_findings_with_later_follow_ups(self):
+        # Review 1 in a session; review 2 in the same session says what became of review 1's findings
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-1")
+        r1 = {"architect": "0.1.12", "mode": "deep", "focus": "the plan", "findings": [
+            {"id": "R1.C1", "kind": "correction", "severity": "critical", "confidence": "checked",
+             "claim": "no GPU test planned", "verdict": "adopt"},
+            {"id": "R1.S1", "kind": "speedup", "severity": "minor", "confidence": "checked",
+             "claim": "run one test first", "verdict": "adopt"},
+            {"id": "R1.Q1", "kind": "question", "severity": "important", "confidence": "checked",
+             "claim": "branch from dev?", "verdict": "needs-your-call"}]}
+        path = os.path.join(self.tmp, "r1.json")
+        json.dump(r1, open(path, "w"))
+        self.ops("event", "review.run", "--data-file", path, env=env)
+        r2 = {"architect": "0.1.12", "mode": "standard", "findings": [],
+              "followup": [{"finding": "R1.C1", "status": "done"}, {"finding": "R1.S1", "status": "not done"},
+                           {"finding": "R1.Q1", "status": "answered"}]}
+        self.ops("event", "review.run", "--data", json.dumps(r2), env=env)
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        self.assertEqual(out["summary"]["reviews"], 2)
+        self.assertEqual(out["summary"]["follow_through"], 0.5)  # 1 done, 1 not done
+        self.assertEqual(out["summary"]["questions_answered"], 1.0)
+        self.assertEqual([f["claim"] for f in out["summary"]["not_followed"]], ["run one test first"])
+        first = out["reviews"][0]
+        self.assertIsNone(first["trace"])  # this session wasn't traced
+        path_t = self.write_session("rv-1", sub=False)
+        self.ops("hook", "end", stdin=json.dumps({"session_id": "rv-1", "transcript_path": path_t, "cwd": self.tmp}))
+        traced = json.loads(self.ops("reviews", "--json").stdout)["reviews"][0]["trace"]
+        self.assertTrue(traced["digest"])  # a retro can read the session with `agentops get`
+        self.assertIn("fix the bug", self.ops("get", traced["digest"]).stdout)
+        self.assertEqual({f["id"]: f["outcome"] for f in first["findings"]},
+                         {"R1.C1": "done", "R1.S1": "not done", "R1.Q1": "answered"})
+        text = self.ops("reviews").stdout
+        self.assertIn("Follow-through: 50% of 2 adopted findings", text)
+        self.assertIn("R1.C1 [critical, checked] adopt → done: no GPU test planned", text)
+        self.assertIn("Architect reviews: 2, 3 findings", self.ops("metrics").stdout)
+
+    def test_event_data_file_must_hold_an_object(self):
+        path = os.path.join(self.tmp, "bad.json")
+        json.dump(["not", "an", "object"], open(path, "w"))
+        r = self.ops("event", "x.y", "--data-file", path, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("JSON object", r.stderr)
+
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         self.ops("hook", "end", stdin="{}", env=env)
