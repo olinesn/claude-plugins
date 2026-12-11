@@ -395,15 +395,40 @@ def header_count(out):
 CUT = json.dumps({"type": "user", "message": {"content": "\u65e5\u672c"}}, ensure_ascii=False).encode("utf-8")[:-4]
 
 
-@pytest.mark.xfail(strict=True, reason="a damaged or odd line stops the whole digest: fuzz-1 to fuzz-4")
+# the inputs that crashed the digest when these properties were written, kept as fixed examples
+PINNED = [
+    [b"null"],  # fuzz-1: valid JSON of another shape (here not an object)
+    [b'{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", '
+     b'"input": null}]}}'],  # fuzz-1: a field of the wrong type
+    [CUT],  # fuzz-2: a line cut inside a multi-byte character
+    [b'{"type": "user", "message": {"content": "\\ud83d"}}'],  # fuzz-3: half an emoji
+    [b'{"type": "user", "timestamp": "2026-03-01T00:00:00"}',  # fuzz-4: a time without a zone
+     b'{"type": "user", "timestamp": "2026-03-01T00:00:07Z"}'],
+]
+
+
+def crashes_on_a_pinned_input():
+    """True while digest.py still crashes on a pinned input. The fix and these tests came in separate pull requests:
+    until the fix is in, the property is expected to fail, and then it runs as an ordinary test, with no mark to
+    remove by hand. A mark that is strict either way would turn CI red at whichever merge changed the answer."""
+    for lines in PINNED:
+        try:
+            run_digest(lines)
+        except Exception:
+            return True
+    return False
+
+
+def with_pinned(test):
+    for lines in reversed(PINNED):
+        test = example(lines=lines)(test)
+    return test
+
+
+@pytest.mark.xfail(crashes_on_a_pinned_input(), strict=True,
+                   reason="a damaged or odd line stops the whole digest: fuzz-1 to fuzz-4, not yet fixed")
 @given(damaged_sessions())
-@example(lines=[b"null"])  # fuzz-1: valid JSON of another shape (here not an object)
-@example(lines=[b'{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", '
-                b'"input": null}]}}'])  # fuzz-1: a field of the wrong type
-@example(lines=[CUT])  # fuzz-2: a line cut inside a multi-byte character
-@example(lines=[b'{"type": "user", "message": {"content": "\\ud83d"}}'])  # fuzz-3: half an emoji
-@example(lines=[b'{"type": "user", "timestamp": "2026-03-01T00:00:00"}',  # fuzz-4: a time without a zone
-                b'{"type": "user", "timestamp": "2026-03-01T00:00:07Z"}'])
+@with_pinned
 def test_no_transcript_line_crashes_the_digest(lines):
     out = run_digest(lines)
     assert "this review is number " in out
