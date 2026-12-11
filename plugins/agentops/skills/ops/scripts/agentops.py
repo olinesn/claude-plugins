@@ -22,6 +22,7 @@ Commands (`agentops <command> -h` for each):
   policy     show or set which repos' sessions are traced (agentops.json, in the registry)
   prune      remove traces of sessions the policy no longer traces
   doctor     check this machine's setup: registry, remote, plugins, hooks
+  fresh-check  check what a fresh session's architect reviews left in the registry (skills/fresh-check)
 """
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
 import shutil, statistics, subprocess, sys, time, uuid
@@ -402,6 +403,15 @@ def model_effort(path):
     return out
 
 
+def ran_on(path):
+    """[[model, effort, replies], ...] for one transcript, most replies first: what a subagent actually ran on (its
+    meta file only says what it was asked to run on). Kept in each trace, so a check needs no transcript."""
+    pairs = Counter()
+    for (m, e, _), n in model_effort(path).items():
+        pairs[(m, e)] += n
+    return [[m, e, n] for (m, e), n in pairs.most_common()]
+
+
 def cmd_effort(a):
     """Which model and effort a session's replies (and its subagents') actually ran on, from its transcript: to
     check that a setting chosen in the app reached the session."""
@@ -570,7 +580,8 @@ def build_trace(reg, transcript, session_id=None, cwd=None):
         meta = read_json(sf[:-len(".jsonl")] + ".meta.json", {}) or {}
         sn, _ = summarize(sf)
         subs.append({"agent_type": meta.get("agentType", "?"), "description": meta.get("description"),
-                     "model": meta.get("model"), "wall_s": sn["wall_s"], "tokens": sn["tokens"],
+                     "model": meta.get("model"), "effort": meta.get("effort"), "ran_on": ran_on(sf),
+                     "wall_s": sn["wall_s"], "tokens": sn["tokens"],
                      "tool_calls": sum(sn["tools"].values()), "tool_errors": sn["tool_errors"]})
     trace = {"id": sid, "kind": "step" if os.environ.get("AGENTOPS_RUN_ID") else "session",
              "run": os.environ.get("AGENTOPS_RUN_ID"), "step": os.environ.get("AGENTOPS_STEP"),
@@ -1015,6 +1026,82 @@ def record_event(reg, etype, data):
     return ev
 
 
+# The data of the two event types that metrics and `agentops reviews` count, as the skills that record them document
+# it: review.run in the architect's review skill, redteam.finding in the redteam attack skill (its values from the
+# verifier's verified.json). `agentops event` refuses a record of either type that lacks a field or has one of the
+# wrong type, so a bad record is caught when it is written instead of being counted as nothing. Other types stay
+# free-form. A field's rule is a type, a tuple of the values it may take (where a reader compares them exactly), an
+# object's own fields, or a one-item list for a list's items. A name ending in "?" may be left out or null.
+REVIEW_VERDICTS = ("adopt", "decline", "needs-your-call")
+FOLLOWUP_STATUSES = ("done", "not done", "not followed", "answered", "still open", "moot")
+REDTEAM_VERDICTS = ("confirmed", "rejected", "duplicate", "needs-human")
+EVENT_FIELDS = {
+    "review.run": {"architect": str, "mode": str, "focus?": str, "reviewer": {"model": str, "effort": str},
+                   "second_opinion?": dict,
+                   "findings": [{"id": str, "kind": str, "severity": str, "confidence": str, "claim": str,
+                                 "verdict": REVIEW_VERDICTS}],
+                   "followup?": [{"finding": str, "status": FOLLOWUP_STATUSES}]},
+    "redteam.finding": {"id": str, "lens": str, "severity": str, "verdict": REDTEAM_VERDICTS, "area": str},
+    # a review that was a test (a fresh-session check's), left out of `agentops reviews`, metrics and retros
+    "review.exclude": {"review": str, "reason": str},
+}
+EVENT_SHAPES = {
+    "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep", "focus": "<text>" (optional), '
+                  '"reviewer": {"model", "effort"}, "second_opinion": {...} (deep only), "findings": [{"id": "R1.C1", '
+                  '"kind": "correction|speedup|tradeoff|question|model|reusable", "severity": "critical|important|minor", '
+                  '"confidence": "checked|inferred", "claim": "<one line>", "verdict": "adopt|decline|needs-your-call"}], '
+                  '"followup": [{"finding": "<id>", "status": "done|not done|not followed|answered|still open|moot"}] '
+                  '(none on a first review)}',
+    "redteam.finding": '{"id": "<lens>-<n>", "lens": "inputs|environment|lifecycle|contract", "severity": "S1..S4", '
+                       '"verdict": "confirmed|rejected|duplicate|needs-human", "area": "<the area attacked>"}',
+    "review.exclude": '{"review": "<the review.run event id>", "reason": "<why it is not a real review>"}',
+}
+JSON_KINDS = {str: "a string", dict: "an object", list: "a list", bool: "true/false", int: "a number",
+              float: "a number", type(None): "null"}
+
+
+def field_problems(value, rule, path=""):
+    """(missing, wrong): the fields value lacks, and those whose type or value break rule (see EVENT_FIELDS)."""
+    missing, wrong = [], []
+    if isinstance(rule, dict) and isinstance(value, dict):
+        for key, sub in rule.items():
+            name = key.rstrip("?")
+            at = f"{path}.{name}" if path else name
+            if value.get(name) is None or value.get(name) == "":
+                if not key.endswith("?"):
+                    missing.append(at)
+                continue
+            m, w = field_problems(value[name], sub, at)
+            missing += m
+            wrong += w
+    elif isinstance(rule, list) and isinstance(value, list):
+        for i, item in enumerate(value):
+            m, w = field_problems(item, rule[0], f"{path}[{i}]")
+            missing += m
+            wrong += w
+    elif isinstance(rule, tuple):
+        if value not in rule:
+            wrong.append(f"{path} is {json.dumps(value)}, not one of {', '.join(rule)}")
+    else:
+        want = dict if isinstance(rule, dict) else list if isinstance(rule, list) else rule
+        if not isinstance(value, want):
+            wrong.append(f"{path} is {JSON_KINDS.get(type(value), type(value).__name__)}, should be {JSON_KINDS[want]}")
+    return missing, wrong
+
+
+def event_problems(etype, data):
+    """Why an event of this type and data can't be recorded: a message for the recorder, or None when it can."""
+    if etype not in EVENT_FIELDS:
+        return None
+    missing, wrong = field_problems(data, EVENT_FIELDS[etype])
+    if not missing and not wrong:
+        return None
+    return (f"agentops: {etype} not recorded."
+            + (f" Missing: {', '.join(missing)}." if missing else "")
+            + (f" Wrong: {'; '.join(wrong)}." if wrong else "")
+            + f"\nA {etype} record holds {EVENT_SHAPES[etype]}.\nFix the data and record it again.")
+
+
 def cmd_event(a):
     reg = registry_path()
     if a.data_file:
@@ -1030,6 +1117,9 @@ def cmd_event(a):
             data[k] = json.loads(v)
         except json.JSONDecodeError:
             data[k] = v
+    problem = event_problems(a.type, data)
+    if problem:
+        sys.exit(problem)
     print(record_event(reg, a.type, data)["id"])
 
 
@@ -1094,9 +1184,11 @@ def metrics(reg, days=None):
     m["mutation"] = {k: [{"at": e["at"][:10], "score": e["data"].get("score"),
                           "caught": e["data"].get("caught"), "scored": e["data"].get("scored")} for e in v]
                      for k, v in mut.items()}
-    verdicts = Counter(e["data"].get("verdict") for e in events if e["type"] == "redteam.finding")
+    # a finding recorded before `agentops event` checked them may have no verdict: shown, but left out of the rate
+    verdicts = Counter(e["data"].get("verdict") or "no verdict" for e in events if e["type"] == "redteam.finding")
     m["redteam"] = {"findings": sum(verdicts.values()), "verdicts": dict(verdicts),
-                    "confirm_rate": round(verdicts.get("confirmed", 0) / max(1, sum(verdicts.values())), 2)}
+                    "confirm_rate": round(verdicts.get("confirmed", 0) /
+                                          max(1, sum(verdicts.values()) - verdicts.get("no verdict", 0)), 2)}
     prs = [e["data"] for e in events if e["type"] == "pr.opened"]
     m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
@@ -1112,13 +1204,20 @@ NOT_FOLLOWED = ("not done", "not followed")
 ANSWERED = ("answered",)
 
 
+def excluded_reviews(events):
+    """Ids of the review.run events that a review.exclude event names: test reviews, not real ones."""
+    return {(e.get("data") or {}).get("review") for e in events if e.get("type") == "review.exclude"}
+
+
 def review_records(reg, days=None):
     """The architect's reviews (review.run events), oldest first, each finding with the latest status a later review
     of the same session gave it (its "followup" list), or None when no later review looked. Finding ids carry the
     review's number in its session (R2.C1: the second review's first course correction), so a later review can follow
     up on any earlier one."""
     since = iso(now() - dt.timedelta(days=days)) if days else None
-    evs = sorted((e for e in load_all(reg, "events", None) if e.get("type") == "review.run"),
+    every = load_all(reg, "events", None)
+    tests = excluded_reviews(every)
+    evs = sorted((e for e in every if e.get("type") == "review.run" and e.get("id") not in tests),
                  key=lambda e: (e.get("at", ""), e.get("id", "")))
     by_session = defaultdict(list)
     for e in evs:
@@ -1238,6 +1337,259 @@ def cmd_metrics(a):
               + ("n/a" if rv["follow_through"] is None else f"{rv['follow_through']:.0%}")
               + f" of {rv['adopted_followed_up']} checked. `agentops reviews` for the details."]
     print("\n".join(L))
+
+
+# ---------------------------------------------------------------- fresh-session check
+# The plugins' worst bugs showed up only in fresh cloud sessions: an architect report handed back as a separate
+# message was recorded without being shown, and the next review was numbered 1 instead of 2; a session skipped an
+# instruction; a cached container ran stale plugins. The fresh-check skill starts a fresh cloud session that does a
+# small task and runs /architect:review twice. This checks, from the registry alone, what that session left there.
+
+# The architect's model and effort in each mode: architect's skills/review/SKILL.md, step 2 (a test keeps them equal).
+# A deep review starts two architects: the main one and a second opinion.
+REVIEW_MODES = {"quick": {("sonnet", "medium")}, "standard": {("opus", "high")},
+                "deep": {("fable", "high"), ("opus", "high")}}
+FINDING_ID = re.compile(r"^R(\d+)\.[A-Z]+\d+$")
+STEP_LINE = re.compile(r"^\[(\d+)\] (.*)$")
+
+
+def digest_steps(text):
+    """A trace digest as [(n, kind, text)], kind USER, AGENT, CALL, RESULT or EVENT. A step runs until the line
+    that starts the next number, so a "[3]" quoted at the start of a line inside a step stays part of it."""
+    steps = []
+    for line in (text or "").splitlines():
+        m = STEP_LINE.match(line)
+        if m and int(m.group(1)) == len(steps) + 1:
+            steps.append([int(m.group(1)), re.split(r"[ :\[(]", m.group(2), maxsplit=1)[0], m.group(2)])
+        elif steps:
+            steps[-1][2] += "\n" + line
+    return [tuple(s) for s in steps]
+
+
+HARNESS_TURNS = ("USER: Base directory for this skill", "USER: Stop hook feedback",
+                 "USER: [Your previous response had no visible output")
+
+
+def starts_turn(kind, text):
+    """A step that starts a new turn: the person's message (not a skill's text or a hook's note the harness adds to
+    a turn), or a message from another session or a scheduled task (a cloud session queues these as notifications)."""
+    if kind == "USER":
+        return not text.startswith(HARNESS_TURNS)
+    return kind == "EVENT" and (text.startswith("EVENT: Another Claude session sent a message")
+                                or "queued-remote-notifications" in text)
+
+
+def model_matches(want, got):
+    """'sonnet' matches 'sonnet' and 'claude-sonnet-5-5'."""
+    return bool(got) and want in str(got).lower()
+
+
+def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
+    """Checks on one fresh session's trace (its digest text) and its review.run events. Returns [(status, line)]:
+    ok; FAIL; warn (a rule broken that the user doesn't see); ?? (no data where there should be: the result is
+    incomplete); -- (no data, and none needed)."""
+    out = []
+    evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
+    want = REVIEW_MODES.get(mode, set())
+
+    # 1. one record per review
+    out.append(("ok" if len(evs) == reviews else "FAIL",
+                f"{len(evs)} review.run record(s) for session {trace.get('id')}, {reviews} expected: "
+                + (", ".join(e.get("id", "?") for e in evs) or "none")))
+
+    # 2. each record numbered by its place in the session: finding ids carry the review's number (R2.C1), and a
+    # review follows up only earlier ones. A review with no findings carries no number of its own.
+    for k, e in enumerate(evs, 1):
+        d = e.get("data") or {}
+        own = [str(f.get("id", "")) for f in d.get("findings") or []]
+        refs = [str(f.get("finding", "")) for f in d.get("followup") or []]
+        nums = sorted({int(m.group(1)) for m in map(FINDING_ID.match, own) if m})
+        ref_nums = sorted({int(m.group(1)) for m in map(FINDING_ID.match, refs) if m})
+        head = f"review {k} ({e.get('id')})"
+        follows = f"; follows up {', '.join(refs)}" if refs else ""
+        if any(n >= k for n in ref_nums):
+            out.append(("FAIL", f"{head} follows up {', '.join(refs)}: not all from an earlier review"))
+        elif nums == [k]:
+            out.append(("ok", f"{head} is numbered {k}: findings {', '.join(own)}{follows}"))
+        elif nums:
+            out.append(("FAIL", f"{head} is numbered {', '.join(map(str, nums))}, should be {k}: findings "
+                                f"{', '.join(own)}{follows}"))
+        elif k > 1 and ref_nums and max(ref_nums) == k - 1:
+            out.append(("ok", f"{head} has no findings; its follow-ups on review {k - 1} show it counted it{follows}"))
+        else:
+            out.append(("??", f"{head} has no findings, so its record carries no number"))
+
+    # 3. the reviewer's model and effort for the mode: as recorded, as asked for, and as actually run
+    for k, e in enumerate(evs, 1):
+        d = e.get("data") or {}
+        rv = d.get("reviewer") or {}
+        ok = d.get("mode") == mode and any(model_matches(m, rv.get("model")) and rv.get("effort") == f
+                                            for m, f in want)
+        out.append(("ok" if ok else "FAIL", f"review {k} recorded as {d.get('mode')} on {rv.get('model')} at "
+                                            f"{rv.get('effort')} effort; {mode} wants "
+                                            + " or ".join(f"{m} at {f}" for m, f in sorted(want))))
+    subs = [s for s in trace.get("subagents") or [] if str(s.get("agent_type", "")).split(":")[-1] == "architect"]
+    for s in subs:
+        asked = (s.get("model"), s.get("effort"))
+        ok = any(model_matches(m, asked[0]) and asked[1] in (None, f) for m, f in want)
+        ran = s.get("ran_on")
+        if ran is None:
+            out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' started on {asked[0]}"
+                        + (f" at {asked[1]}" if asked[1] else "")))
+            continue
+        ok = ok and bool(ran) and all(any(model_matches(m, r[0]) and r[1] == f for m, f in want) for r in ran)
+        out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' asked for {asked[0]} at "
+                    f"{asked[1]}, ran on " + (", ".join(f"{r[0]} at {r[1]} ({r[2]} replies)" for r in ran) or "nothing")))
+    if not subs:
+        out.append(("??", "no architect subagent in the trace"))
+    elif any(s.get("ran_on") is None for s in subs):
+        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.18)"))
+
+    # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
+    # back as a message is shown by the app's "Report from subagent" card; the reply says so)
+    steps = digest_steps(text)
+    for k, e in enumerate(evs, 1):
+        ids = [str(f.get("id")) for f in (e.get("data") or {}).get("findings") or [] if f.get("id")]
+        rec = next((i for i, s in enumerate(steps) if s[1] == "RESULT" and e.get("id", "-") in s[2]), None)
+        call = None if rec is None else next((i for i in range(rec - 1, -1, -1) if steps[i][1] == "CALL"
+                                              and steps[i][2].startswith("CALL Agent")), None)
+        if call is None:
+            out.append(("??", f"review {k}: its " + ("record" if rec is None else "architect call")
+                        + " isn't in the trace digest"))
+            continue
+        # the reply to this review runs until the next turn, or the next review's start when one turn asks for two
+        end = next((i for i in range(rec + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])
+                    or steps[i][2].startswith(("CALL Agent", "CALL Skill"))), len(steps))
+        said = [(i, s[2]) for i, s in enumerate(steps[call + 1:end], call + 1) if s[1] == "AGENT"]
+        words = "\n".join(t for _, t in said)
+        handback = any(s[1] == "RESULT" and "delivered to you as a message" in s[2] for s in steps[call + 1:rec])
+        shown = ("Verdict" in words or "card" in words.lower() or "Report from subagent" in words) if handback \
+            else "Verdict" in words
+        responded = "executor response" in words.lower()
+        answered = [i for i in ids if i in words]
+        clipped = " …[+" in words  # the digest keeps 1500 characters of a reply: later ids can be cut off
+        if ids:
+            all_answered = len(answered) == len(ids) or (responded and clipped)
+        else:
+            all_answered = responded or "no findings" in words.lower()
+        how = "handed back; " + ("the reply points to its card" if shown else "the reply never points to it") \
+            if handback else ("pasted in the reply" if shown else "in the Agent result, not shown")
+        miss = ", ".join(i for i in ids if i not in answered)
+        if not said:
+            reply = "nothing said to the user before the turn ended"
+        elif not ids:
+            reply = "says it had no findings" if all_answered else "no Executor response"
+        elif not miss:
+            reply = f"answered {', '.join(answered)}"
+        else:
+            reply = (f"answered {', '.join(answered)}; " if answered else "") + (
+                f"{miss} cut off in the digest after an Executor response" if all_answered else f"never answered {miss}")
+        out.append(("ok" if said and shown and all_answered else "FAIL", f"review {k} shown: report {how}; {reply}"))
+        relay = next((i for i, t in said if "executor response" in t.lower() or any(x in t for x in ids)), None)
+        if relay is not None and relay > rec:
+            out.append(("warn", f"review {k} was recorded (step {rec + 1}) before its relay (step {relay + 1}); "
+                                "the review skill says to record only after showing and answering it"))
+
+    # 5. the plugins the session ran: the newest released, not a cached container's older copies
+    market, versions, where = released or (None, {}, None)
+    have = trace.get("plugins") or {}
+    if not versions:
+        out.append(("??", "no marketplace to compare the session's plugins with (pass --plugins-repo)"))
+    else:
+        stale = [f"{n} {have.get(f'{n}@{market}', 'not installed')} (released {v})"
+                 for n, v in sorted(versions.items()) if have.get(f"{n}@{market}") != v]
+        ran = sorted({str((e.get("data") or {}).get("architect")) for e in evs} - {versions.get("architect")})
+        if ran:
+            stale.append(f"reviews ran architect {', '.join(ran)} (released {versions.get('architect')})")
+        out.append(("FAIL" if stale else "ok", ("plugins behind " + where + ": " + "; ".join(stale)) if stale else
+                    f"plugins match {where}: " + ", ".join(f"{n} {v}" for n, v in sorted(versions.items()))))
+    if trace.get("host") != "cloud":
+        out.append(("warn", "not a cloud session: the cloud checkout and the environment's setup script went untested"))
+    return out
+
+
+def fresh_verdict(results):
+    s = {r[0] for r in results}
+    return "FAIL" if "FAIL" in s else "INCOMPLETE" if "??" in s else "PASS"
+
+
+def released_versions(plugins_repo):
+    """(marketplace name, {plugin: version}, where) from the plugins repo's default branch as the remote has it now."""
+    try:
+        subprocess.run(["git", "-C", plugins_repo, "fetch", "-q", "origin"], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    for ref in ("origin/HEAD", "origin/main"):
+        r = git(plugins_repo, "show", f"{ref}:.claude-plugin/marketplace.json", check=False)
+        if r.returncode == 0:
+            m = json.loads(r.stdout)
+            return m.get("name"), {p["name"]: p.get("version") for p in m.get("plugins", [])}, ref
+    return None, {}, None
+
+
+def fetched_versions(trace):
+    """The same, from this machine's copy of the session's marketplace, as last fetched: a fallback."""
+    for market in sorted({k.partition("@")[2] for k in trace.get("plugins") or {}}):
+        path = os.path.expanduser(f"~/.claude/plugins/marketplaces/{market}/.claude-plugin/marketplace.json")
+        m = read_json(path)
+        if m:
+            return market, {p["name"]: p.get("version") for p in m.get("plugins", [])}, f"{path} (as last fetched)"
+    return None, {}, None
+
+
+def cmd_fresh_check(a):
+    """Did a fresh session record its architect reviews, numbered, shown and on the right model, with the newest
+    plugins? Exits 0 on PASS, 1 on FAIL, 2 when the registry doesn't hold enough to say."""
+    reg = registry_path()
+    if not a.no_pull:
+        pull(reg)
+    trace = text = None
+    if a.session:
+        for p in glob.glob(os.path.join(reg, "traces", "*", "*", safe(a.session) + ".json")):
+            trace = read_json(p)
+    else:
+        since = iso(now() - dt.timedelta(days=a.days))
+        for t in load_all(reg, "traces", None):
+            if (t.get("updated") or "") < since or not t.get("digest") or \
+                    (trace and t.get("updated", "") <= trace.get("updated", "")):
+                continue
+            try:
+                body = get_bytes(reg, t["digest"]).decode(errors="replace")
+            except (OSError, ValueError):
+                continue
+            if a.marker in body:
+                trace, text = t, body
+    if not trace:
+        sys.exit(f"no trace for {a.session or repr(a.marker)} in the registry yet: the session's hook pushes it at "
+                 "the end of each turn, so wait for its turn to end, then run this again")
+    if text is None and trace.get("digest"):
+        try:
+            text = get_bytes(reg, trace["digest"]).decode(errors="replace")
+        except (OSError, ValueError):
+            text = None
+    events = [e for e in load_all(reg, "events", None)
+              if e.get("type") == "review.run" and e.get("session") == trace.get("id")]
+    released = released_versions(a.plugins_repo) if a.plugins_repo else fetched_versions(trace)
+    results = fresh_check(trace, text, events, a.reviews, a.mode, released)
+    verdict = fresh_verdict(results)
+    if not a.session:
+        # found by its marker, so a test session: its reviews are left out of `agentops reviews`, metrics and retros
+        done = excluded_reviews(load_all(reg, "events", None))
+        for e in events:
+            if e.get("id") not in done:
+                record_event(reg, "review.exclude", {"review": e["id"], "reason": f"fresh-session check ({a.marker})"})
+    if a.json:
+        print(json.dumps({"session": trace.get("id"), "verdict": verdict, "reviews": [
+            {"id": e.get("id"), "at": e.get("at")} for e in sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))],
+            "checks": [{"status": s, "check": w} for s, w in results]}, indent=2))
+    else:
+        print(f"fresh-session check: session {trace.get('id')} ({trace.get('host')}, "
+              f"trace updated {trace.get('updated')})")
+        for s, w in results:
+            print(f"{s:4} {w}")
+        print(verdict + (f" ({sum(s == 'warn' for s, _ in results)} warning(s))"
+                         if any(s == "warn" for s, _ in results) else ""))
+    sys.exit({"PASS": 0, "FAIL": 1}.get(verdict, 2))
 
 
 # ---------------------------------------------------------------- orchestration
@@ -1485,6 +1837,18 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-push", action="store_true")
     p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("fresh-check", help="check what a fresh session's architect reviews left in the registry")
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--marker", help="a text unique to the session's first message: finds its trace")
+    who.add_argument("--session", help="the session's own id (CLAUDE_CODE_SESSION_ID, not the app's session_...)")
+    p.add_argument("--reviews", type=int, default=2, help="how many reviews it was asked to run (default 2)")
+    p.add_argument("--mode", default="quick", choices=sorted(REVIEW_MODES))
+    p.add_argument("--plugins-repo", help="a clone of the plugins repo: its default branch's marketplace is what "
+                                          "the session should have run (default: this machine's copy, as last fetched)")
+    p.add_argument("--days", type=int, default=3, help="with --marker, how far back to look (default 3)")
+    p.add_argument("--no-pull", action="store_true", help="don't pull the registry first")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_fresh_check)
     a = ap.parse_args()
     a.fn(a)
 

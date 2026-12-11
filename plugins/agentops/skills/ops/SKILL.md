@@ -48,9 +48,13 @@ The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a r
 
 `agentops trace --session <id>` traces a session by hand.
 
-`agentops reviews [--days N] [--json]` lists the architect plugin's recorded reviews (`review.run` events): each finding with its severity, confidence, the executor's verdict and what a later review of the same session found became of it, plus the follow-through rate (adopted findings carried out, of those checked) and the share of questions the user answered. `agentops metrics` shows the same in one line. `agentops event <type> --data-file <file>` records an event whose data is too long for `--data`.
+`agentops reviews [--days N] [--json]` lists the architect plugin's recorded reviews (`review.run` events): each finding with its severity, confidence, the executor's verdict and what a later review of the same session found became of it, plus the follow-through rate (adopted findings carried out, of those checked) and the share of questions the user answered. A review that a `review.exclude` event names, such as a fresh-session check's, is left out of both and of metrics. `agentops metrics` shows the same in one line. `agentops event <type> --data-file <file>` records an event whose data is too long for `--data`.
 
 `agentops effort [<session id>]` shows which model, effort and per-turn effort each reply actually ran on, for the session and each of its subagents, read from the transcript (default: this session; `--transcript <path>` for a file). Use it to check that an effort chosen in the app reached the session.
+
+Each trace also keeps, for every subagent, the effort it was asked to run at (`effort`) and the models and efforts its replies actually ran on (`ran_on`), so a check can read them from the registry without the transcript.
+
+`agentops fresh-check --marker <text> --plugins-repo <clone>` checks what a fresh session's architect reviews left in the registry: recorded, numbered, shown and answered by id, on the mode's model and effort, with the newest plugins. The plugin's `fresh-check` skill (`/agentops:fresh-check`) starts that session and runs it.
 
 ## Metrics
 
@@ -68,10 +72,14 @@ Tools and skills record their outcomes so metrics can follow them over time:
 | Event | Data | Recorded by |
 |---|---|---|
 | `mutation.run` | `target`, `score`, `caught`, `scored`, `survived`, `tests` | `/mutation:run`, after its report |
-| `redteam.finding` | `id`, `lens`, `severity`, `verdict`, `area` | `/redteam:attack`, after the verifier |
+| `redteam.finding` | **all required:** `id` (e.g. `inputs-1`), `lens`, `severity` (S1–S4), `verdict` (`confirmed`, `rejected`, `duplicate` or `needs-human`), `area` (the area attacked) | `/redteam:attack`, after the verifier |
+| `review.run` | **required:** `architect` (its version), `mode`, `reviewer` (`{"model", "effort"}`), `findings` (each with `id`, `kind`, `severity`, `confidence`, `claim` and `verdict`: `adopt`, `decline` or `needs-your-call`); **when there is one:** `focus`, `second_opinion` (deep reviews), `followup` (each with `finding` and `status`: `done`, `not done`, `not followed`, `answered`, `still open` or `moot`) | `/architect:review`, after its report |
+| `review.exclude` | **all required:** `review` (a `review.run` event's id), `reason` | `agentops fresh-check`, for the test reviews it checked; by hand for any other test review |
 | `pr.opened` | `url`, `repo`, `source` (mutation, redteam, …) | whoever opened it |
 
-Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'`. Then run `agentops sync`.
+Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'` or `--data-file <file>`. Then run `agentops sync`.
+
+**`redteam.finding`, `review.run` and `review.exclude` are checked**, because metrics and `agentops reviews` count them: a record that lacks a required field, has one of the wrong type, or a verdict or status not in the lists above is refused, nothing is recorded, and the command exits non-zero with a message naming each field (`findings[1].verdict`) and the shape the type takes. Fix the data and record it again. Other event types are free-form. Findings recorded before this check may have no verdict: metrics shows them as `no verdict` and leaves them out of the confirm rate.
 
 ## Open pull requests
 
