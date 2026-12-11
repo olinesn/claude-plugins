@@ -56,6 +56,13 @@ STDIN_FILE = re.compile(rf"(?<![<>])<(?![<>&(])\s*({WORD})")
 CAT_INTO = re.compile(rf"(?:^|(?<=[;&|(`\n]))\s*cat((?:\s+{WORD})+?)\s*(?=\|(?!\|)|\)|`)")
 XARGS_FILE = re.compile(rf"\bxargs\b[^;&|\n]*?\s(?:-a\s*|--arg-file(?:=|\s+))({WORD})")
 MAX_FED = 8 << 20  # characters read of each such file
+# How a private name may be written: in any capitals, with any spacing or none between any two of its characters
+# (spaces of any kind, line breaks, any dash, an underscore, an invisible zero-width space or soft hyphen, markdown's
+# * ` ~), and whatever surrounds it. The owner's rule: hold it everywhere, even inside a longer word
+# (labquillfeather.local, Quillfeathers), and rewrite the odd ordinary word that holds one.
+NAME_SPACING = r"[\s_*`~\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d\u00ad\u200b-\u200f\u2060-\u2064\ufeff]*"
+# bash's $'...' strings, whose \n is a line break
+ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 
 
 def iso():
@@ -341,11 +348,10 @@ def private_names():
         if not line:
             continue
         name, _, instead = (p.strip() for p in line.partition("=>"))
-        words = [re.escape(w) for w in re.split(r"[\s_-]+", name) if w]
-        if words:
-            # whole words, any case, any spacing or hyphen between them, a plural allowed
-            out.append((re.compile(r"(?<![A-Za-z0-9])" + r"[\s_-]+".join(words) + r"s?(?![A-Za-z0-9])", re.I),
-                        name, instead))
+        letters = "".join(re.split(r"[\s_-]+", name))
+        if letters:
+            # the name's characters in order, any case, with any spacing or none between them (NAME_SPACING)
+            out.append((re.compile(NAME_SPACING.join(re.escape(c) for c in letters), re.I), name, instead))
     return out
 
 
@@ -799,7 +805,7 @@ def _gh_api(args, seg, cwd, command):
         elif opt in ("--raw-field", "--field"):
             out.append(val)
         elif opt == "--input":
-            out += _stdin(seg, cwd, command) if val == "-" else [_file(val, cwd, command)]
+            out += json_strings(_stdin(seg, cwd, command) if val == "-" else [_file(val, cwd, command)])
     return out
 
 
@@ -856,7 +862,7 @@ def published_text(data, cwd):
     tool = data.get("tool_name") or ""
     args = data.get("tool_input") or {}
     if tool.startswith("mcp__") and re.search(r"(pull_request|issue|comment|review)", tool):
-        return json.dumps(args, ensure_ascii=False)
+        return "\n".join(json_strings([json.dumps(args, ensure_ascii=False)]))
     command = args.get("command") if tool == "Bash" else None
     if not isinstance(command, str) or not PUBLISHING.search(command):
         return None
@@ -869,9 +875,42 @@ def published_text(data, cwd):
     return whole_command_text(command, cwd)
 
 
+def json_strings(texts):
+    """texts, and for each that is JSON (gh api --input's file, an MCP tool's arguments) the strings in it, as
+    published: in JSON a line break is \\n and a quote or dash may be \\u201c, which would hide a name."""
+    out = list(texts)
+    for t in texts:
+        try:
+            stack = [json.loads(t)]
+        except (ValueError, RecursionError):  # not JSON, or nested too deep to read: its text is checked as it is
+            continue
+        while stack:
+            v = stack.pop()
+            if isinstance(v, str):
+                out.append(v)
+            elif isinstance(v, dict):
+                stack += list(v.keys()) + list(v.values())
+            elif isinstance(v, list):
+                stack += v
+    return out
+
+
+def ansi_c(body):
+    """The text of bash's $'body': its escapes (\\n, \\t, \\xHH, \\uHHHH, ...) turned into what they stand for."""
+    def one(m):
+        e = m.group(1)
+        if e[0] in "xuU" and len(e) > 1 or e[0] in "01234567":
+            code = int(e[1:], 16) if e[0] in "xuU" else int(e, 8)
+            return chr(code) if code <= 0x10FFFF else m.group(0)
+        return {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b",
+                "E": "\x1b"}.get(e, e)
+    return re.sub(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)", one, body, flags=re.S)
+
+
 def whole_command_text(command, cwd):
-    """A command line and the text of the files it publishes from (--body-file, -F, --file, --input)."""
-    text = [command]
+    """A command line, its $'...' strings as bash reads them, and the text of the files it publishes from
+    (--body-file, -F, --file, --input), with the strings of a JSON file."""
+    text = [command] + [ansi_c(m.group(1)) for m in ANSI_C.finditer(command)]
     try:
         words = shlex.split(command, comments=False)
     except ValueError:
@@ -888,7 +927,7 @@ def whole_command_text(command, cwd):
         elif value and "=" in value:
             value = None  # -F key=value: the value is in the command already
         if value and value != "-":
-            text.append(fed_text(value, cwd))
+            text += json_strings([fed_text(value, cwd)])
     for path in fed_files(command):
         text.append(fed_text(path, cwd))
     return "\n".join(text)
