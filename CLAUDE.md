@@ -11,9 +11,17 @@
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
   A pull request that changes only a plugin's tests doesn't bump it: installed copies don't run tests, and a bump would make every machine reinstall for nothing. Say so in the PR's Version section.
-  Two open pull requests must not bump the same plugin to the same version: identical version lines merge without a conflict, so the second one to merge would never reach installed copies. Check the open PRs' versions first, and take the next number after theirs.
+  At most one open pull request bumps each plugin: if one is open, add your change to it. Two that bump the same plugin either share a version, whose identical lines merge without a conflict so the second never reaches installed copies, or need a rebase after the first merges.
 - For the architect plugin, run `python3 plugins/architect/skills/review/scripts/test_digest.py`.
 - If you change any plugin's hooks, run `python3 tests/test_hooks.py`.
+- Before changing how pr-standards' hook matches private names, run `plugins/pr-standards/skills/write/scripts/compare.py` on the owner's past commands (on their Mac, where the list is) and give the counts in the PR.
+- Tests in one PR and the fix in another, both open: mark the failing test `xfail` only while the bug is there (a condition that runs the pinned inputs), never strict either way, or `main` goes red at the second merge. The fuzz skill's step 5 says how.
+
+## Splitting work across helpers
+
+- Give each helper agent or session one plugin, not one step of a task that touches several: two helpers in one plugin collide on its version and its shared files.
+- Name the owner of every file more than one helper touches (`tests/conftest.py`, `canaries.json`) in each brief; the others leave it alone.
+- A helper that starts a cloud session reads that session's events itself (`list_events`); tell the session not to `send_message` its parent, since those messages reach the coordinator, not the helper.
 
 ## After a merge
 
