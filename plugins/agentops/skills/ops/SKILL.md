@@ -52,6 +52,10 @@ The hooks also carry the **in-lab rule** (`hooks/in-lab.md`, with or without a r
 
 `agentops effort [<session id>]` shows which model, effort and per-turn effort each reply actually ran on, for the session and each of its subagents, read from the transcript (default: this session; `--transcript <path>` for a file). Use it to check that an effort chosen in the app reached the session.
 
+Each trace also keeps, for every subagent, the effort it was asked to run at (`effort`) and the models and efforts its replies actually ran on (`ran_on`), so a check can read them from the registry without the transcript.
+
+`agentops fresh-check --marker <text> --plugins-repo <clone>` checks what a fresh session's architect reviews left in the registry: recorded, numbered, shown and answered by id, on the mode's model and effort, with the newest plugins. The plugin's `fresh-check` skill (`/agentops:fresh-check`) starts that session and runs it.
+
 ## Metrics
 
 `agentops metrics [--days N] [--json]` reports:
