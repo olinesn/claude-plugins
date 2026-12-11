@@ -1017,7 +1017,13 @@ def record_event(reg, etype, data):
 
 def cmd_event(a):
     reg = registry_path()
-    data = json.loads(a.data) if a.data else {}
+    if a.data_file:
+        with open(a.data_file) as f:
+            data = json.load(f)
+    else:
+        data = json.loads(a.data) if a.data else {}
+    if not isinstance(data, dict):
+        sys.exit("event data must be a JSON object")
     for kv in a.set or []:
         k, _, v = kv.partition("=")
         try:
@@ -1095,7 +1101,100 @@ def metrics(reg, days=None):
     m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
                  "median_wall_s": med([r.get("wall_s") for r in runs])}
+    m["reviews"] = review_summary(review_records(reg, days))
     return m
+
+
+# ---------------------------------------------------------------- architect reviews
+
+FOLLOWED = ("done",)                      # an adopted finding that was carried out
+NOT_FOLLOWED = ("not done", "not followed")
+ANSWERED = ("answered",)
+
+
+def review_records(reg, days=None):
+    """The architect's reviews (review.run events), oldest first, each finding with the latest status a later review
+    of the same session gave it (its "followup" list), or None when no later review looked. Finding ids carry the
+    review's number in its session (R2.C1: the second review's first course correction), so a later review can follow
+    up on any earlier one."""
+    since = iso(now() - dt.timedelta(days=days)) if days else None
+    evs = sorted((e for e in load_all(reg, "events", None) if e.get("type") == "review.run"),
+                 key=lambda e: (e.get("at", ""), e.get("id", "")))
+    by_session = defaultdict(list)
+    for e in evs:
+        by_session[e.get("session") or e.get("id")].append(e)
+    # the session's trace, where there is one: its project, and its redacted digest for a retro to read
+    traces = {t.get("id"): t for t in load_all(reg, "traces", None) if t.get("id") in by_session}
+    out = []
+    for sid, rs in by_session.items():
+        for i, r in enumerate(rs):
+            d = r.get("data") or {}
+            later = {}
+            for nxt in rs[i + 1:]:  # the newest status wins: a "still open" can turn "answered" later
+                for f in (nxt.get("data") or {}).get("followup") or []:
+                    later[f.get("finding")] = f.get("status")
+            findings = [dict(f, outcome=later.get(f.get("id"))) for f in d.get("findings") or []]
+            if since and r.get("at", "") < since:
+                continue
+            t = traces.get(sid)
+            out.append({"id": r["id"], "at": r.get("at"), "session": sid, "architect": d.get("architect"),
+                        "mode": d.get("mode", "standard"), "focus": d.get("focus"), "findings": findings,
+                        "second_opinion": d.get("second_opinion"),
+                        "trace": {"digest": t.get("digest"), "project": (t.get("project") or {}).get("repo"),
+                                  "started": t.get("started"), "ended": t.get("ended")} if t else None})
+    return out
+
+
+def review_summary(records):
+    fs = [f for r in records for f in r["findings"]]
+    adopted = [f for f in fs if f.get("verdict") == "adopt" and f.get("outcome")]
+    asked = [f for f in fs if f.get("verdict") == "needs-your-call" and f.get("outcome")]
+    done = sum(f["outcome"] in FOLLOWED for f in adopted)
+    missed = sum(f["outcome"] in NOT_FOLLOWED for f in adopted)
+    return {"reviews": len(records), "findings": len(fs),
+            "by_mode": Counter(r["mode"] for r in records).most_common(),
+            "by_version": Counter(r["architect"] or "?" for r in records).most_common(),
+            "verdicts": Counter(f.get("verdict") or "?" for f in fs).most_common(),
+            "severity": Counter(f.get("severity") or "?" for f in fs).most_common(),
+            "confidence": Counter(f.get("confidence") or "?" for f in fs).most_common(),
+            "follow_through": round(done / (done + missed), 2) if done + missed else None,
+            "adopted_followed_up": len(adopted),
+            "adopted_unknown": sum(f.get("verdict") == "adopt" and not f.get("outcome") for f in fs),
+            "questions_answered": round(sum(f["outcome"] in ANSWERED for f in asked) / len(asked), 2) if asked else None,
+            "not_followed": [dict(f, review=r["id"], session=r["session"]) for r in records for f in r["findings"]
+                             if f.get("verdict") == "adopt" and f.get("outcome") in NOT_FOLLOWED]}
+
+
+def cmd_reviews(a):
+    """The architect's reviews: findings, the executor's verdicts, and what became of them (from later reviews)."""
+    recs = review_records(registry_path(), a.days)
+    summ = review_summary(recs)
+    if a.json:
+        print(json.dumps({"summary": summ, "reviews": recs}, indent=2))
+        return
+    if not recs:
+        print("No architect reviews recorded" + (f" in the last {a.days} days" if a.days else "") + ". The architect "
+              "plugin records each /architect:review here when agentops has a registry.")
+        return
+    pct = lambda x: "n/a" if x is None else f"{x:.0%}"  # noqa: E731
+    L = ["# Architect reviews" + (f" (last {a.days} days)" if a.days else ""), "",
+         f"**{summ['reviews']} reviews**, {summ['findings']} findings. Modes: "
+         + ", ".join(f"{k} {v}" for k, v in summ["by_mode"]) + ". Versions: "
+         + ", ".join(f"{k} {v}" for k, v in summ["by_version"]),
+         "Verdicts: " + ", ".join(f"{k} {v}" for k, v in summ["verdicts"]),
+         "Severity: " + ", ".join(f"{k} {v}" for k, v in summ["severity"]) + " · confidence: "
+         + ", ".join(f"{k} {v}" for k, v in summ["confidence"]),
+         f"Follow-through: {pct(summ['follow_through'])} of {summ['adopted_followed_up']} adopted findings a later "
+         f"review checked ({summ['adopted_unknown']} not checked yet) · questions answered: {pct(summ['questions_answered'])}",
+         ""]
+    for r in recs:
+        L.append(f"## {r['at'][:16].replace('T', ' ')} · session {r['session']} · {r['mode']}"
+                 + (f" · {r['focus']}" if r.get("focus") else ""))
+        for f in r["findings"]:
+            L.append(f"- {f.get('id', '?')} [{f.get('severity', '?')}, {f.get('confidence', '?')}] "
+                     f"{f.get('verdict', '?')} → {f.get('outcome') or 'not checked yet'}: {f.get('claim', '')}")
+        L.append("")
+    print("\n".join(L))
 
 
 def cmd_metrics(a):
@@ -1132,6 +1231,12 @@ def cmd_metrics(a):
         L += [f"PRs opened: {m['prs']['opened']} (" + ", ".join(f"{k} {v}" for k, v in m["prs"]["by_source"]) + ")", ""]
     if m["runs"]["count"]:
         L += [f"Workflow runs: {m['runs']['count']} (" + ", ".join(f"{k} {v}" for k, v in m["runs"]["status"]) + ")"]
+    rv = m["reviews"]
+    if rv["reviews"]:
+        L += ["", f"Architect reviews: {rv['reviews']}, {rv['findings']} findings ("
+              + ", ".join(f"{k} {v}" for k, v in rv["verdicts"]) + "); follow-through "
+              + ("n/a" if rv["follow_through"] is None else f"{rv['follow_through']:.0%}")
+              + f" of {rv['adopted_followed_up']} checked. `agentops reviews` for the details."]
     print("\n".join(L))
 
 
@@ -1359,8 +1464,13 @@ def main():
     p = sub.add_parser("event")
     p.add_argument("type", help="e.g. mutation.run, redteam.finding, pr.opened")
     p.add_argument("--data", help="JSON object")
+    p.add_argument("--data-file", help="a file holding the JSON object (for long data)")
     p.add_argument("--set", nargs="*", help="key=value (value parsed as JSON when it can be)")
     p.set_defaults(fn=cmd_event)
+    p = sub.add_parser("reviews", help="the architect's reviews: findings, verdicts and follow-through")
+    p.add_argument("--days", type=int)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_reviews)
     p = sub.add_parser("sync")
     p.add_argument("-m", "--message")
     p.add_argument("--no-push", action="store_true")

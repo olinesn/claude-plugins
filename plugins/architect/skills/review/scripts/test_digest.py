@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression tests for digest.py. Run: python3 test_digest.py"""
-import json, os, subprocess, sys, tempfile, time, unittest
+import json, os, shlex, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIGEST = os.path.join(HERE, "digest.py")
@@ -133,8 +133,60 @@ class DigestTest(unittest.TestCase):
         self.assertIn("LAST FINDING OF THE REPORT", out)
         self.assertIn("REVIEW (executor's relay and response)", out)
         self.assertIn("LAST RESPONSE LINE", out)
-        self.assertIn("earlier architect reviews in this session", out)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
 
+    def test_a_first_review_is_number_one(self):
+        self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
+
+
+
+class OutsideOpinionTest(unittest.TestCase):
+    """The outside opinion is off unless the machine names a command; when on, the command gets rubric and digest."""
+    setUp = DigestTest.setUp
+
+    def run_outside(self, env_extra=None):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
+        env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)  # the test machine's own setting must not leak in
+        env.update(env_extra or {})
+        return subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--focus", "the plan"],
+                              env=env, cwd=self.home, capture_output=True, text=True)
+
+    def fake_reviewer(self, answer="R1.O1 an outside finding"):
+        seen = os.path.join(self.home, "prompt-seen.txt")
+        code = f"import sys; open({seen!r}, 'w').write(sys.stdin.read()); print({answer!r})"
+        return shlex.join([sys.executable, "-c", code]), seen
+
+    def test_off_unless_turned_on(self):
+        r = self.run_outside()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "off"))
+
+    def test_the_command_gets_the_rubric_and_the_digest(self):
+        cmd, seen = self.fake_reviewer()
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": cmd})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("R1.O1 an outside finding", r.stdout)
+        prompt = open(seen).read()
+        self.assertIn("You are the **architect**", prompt)  # the rubric, without its frontmatter
+        self.assertNotIn("tools: Read", prompt)
+        self.assertIn("Focus: the plan", prompt)
+        self.assertIn("LATER REQUEST", prompt)  # the session's digest
+        self.assertIn("this review is number 1", prompt)
+
+    def test_the_setting_file_turns_it_on(self):
+        cmd, _ = self.fake_reviewer("from the file")
+        with open(os.path.join(self.home, ".claude", "architect-outside-reviewer"), "w") as f:
+            f.write("# an outside reviewer: sends the session record to its provider\n" + cmd + "\n")
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
+        env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py")], env=env, cwd=self.home,
+                           capture_output=True, text=True)
+        self.assertIn("from the file", r.stdout)
+
+    def test_a_failing_command_says_why(self):
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "no-such-reviewer-command --read-stdin"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("command not found: no-such-reviewer-command", r.stdout)
 
 
 if __name__ == "__main__":

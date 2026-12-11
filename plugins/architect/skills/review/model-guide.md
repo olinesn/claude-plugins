@@ -1,6 +1,6 @@
 # Model and effort: starting points for each phase
 
-Last checked: 7 December 2026, against Anthropic's model guidance for Claude Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5. Update this file, not the rubric, when models change. These are starting points, not measurements on this toolkit's work.
+Last checked: 11 December 2026, against Anthropic's model guidance for Claude Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5. Update this file, not the rubric, when models change. These are starting points, not measurements on this toolkit's work.
 
 The architect reads this file for step 3b of its method.
 
@@ -14,7 +14,8 @@ The architect reads this file for step 3b of its method.
 | Writing tests; mutation and red-team attacks; verifying findings | Opus 5.5 at High; verifiers at Extra | Judgment about what can break; a wrong verdict wastes a fix |
 | Running tests, CI and pull request upkeep, status checks, coordination | Sonnet 5.5 at Medium; Haiku 5.5 for listing and summarising | Routine, many steps, little judgment |
 | Pull request descriptions, docs, reports | Sonnet 5.5 at High; Opus 5.5 at High for a report the user will act on | Clear writing, little reasoning |
-| Architect review | Opus 5.5 at High | Reads a long record and judges it |
+| Architect review | Standard: Opus 5.5 at High. Quick: Sonnet 5.5 at Medium. Deep: Fable 5.2 at High, with a second opinion from Opus 5.5 at High | Reads a long record and judges it; a second model on a costly plan catches what one misses |
+| Retro across sessions (`/architect:retro`) | Opus 5.5 at High | Reads many reviews and sessions and looks for patterns |
 
 ## What a switch trades
 
