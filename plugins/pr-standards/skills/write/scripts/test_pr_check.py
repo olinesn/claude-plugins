@@ -319,7 +319,8 @@ class Private(Names):
 
     def test_only_whole_names_and_only_publishing_commands(self):
         for cmd in ("git commit -qm 'docs: the Bluefin session and its pulses'",  # the experiment, not the machine
-                    "git commit -qm 'host-zetas2 and bluefinrig'",  # parts of longer words
+                    "git commit -qm 'ghost-zeta and bluefinrigging'",  # parts of longer words (since 0.1.8:
+                    # host-zetas2 and bluefinrig are the names glued to a number or written without spacing: held)
                     "grep -r 'Bluefin rig' docs/",  # reading isn't publishing
                     "cat notes-on-host-zeta.txt"):
             self.assertIsNone(self.held(cmd), cmd)
@@ -620,6 +621,52 @@ class Shell(unittest.TestCase):
         for cmd in ("echo 'open", 'echo "open', "cat <<EOF\nno end", "echo )", "echo $(open", "ls >"):
             with self.assertRaises(pr_check.Unsure, msg=cmd):
                 pr_check.shell_segments(cmd)
+
+
+class Spellings(Names):
+    """A private name is held whatever surrounds it, in any capitals or spacing (the owner's rule). Before 0.1.8
+    each of these went through: found by this repo's own fuzz testing (tests/test_pr_check_properties.py)."""
+
+    def test_with_no_spacing_or_in_camel_case(self):
+        for text in ("bluefinrig", "BluefinRig", "the BLUEFINRIG", "hostzeta", "ssh HostZeta.local"):
+            self.assertIsNotNone(self.private(f"git commit -m 'ran on {text}'"), text)
+
+    def test_next_to_a_number(self):
+        for text in ("host-zeta2", "host-zeta01", "host-zetas2", "2host-zeta", "bluefin-rig3 and 4"):
+            self.assertIsNotNone(self.private(f"git commit -m 'ran on {text}'"), text)
+
+    def test_at_either_end_of_a_camel_case_word(self):
+        for text in ("MyBluefinRig", "HostZetaLogs", "~/notes/HostZetaNotes.md", "theBluefin rig"):
+            self.assertIsNotNone(self.private(f"git commit -m 'see {text}'"), text)
+
+    def test_any_dash_or_invisible_spacing_between_its_words(self):
+        for sep in ("‐", "‑", "–", "—", "−", " – ", "​", "­"):
+            self.assertIsNotNone(self.private(f"git commit -m 'ran on the Bluefin{sep}rig'"), repr(sep))
+
+    def test_markdown_around_one_of_its_words(self):
+        for text in ("the **Bluefin** rig", "`bluefin`-`rig`", "*Bluefin* *rig*", "~~host~~-zeta"):
+            self.assertIsNotNone(self.private(f"gh pr comment 3 --body '{text}'"), text)
+
+    def test_inside_a_longer_word_it_still_goes_through(self):
+        for text in ("ghost-zeta", "bluefinrigging", "the Bluefin session", "rehost-zeta", "bluefinriggers"):
+            self.assertIsNone(self.private(f"git commit -m 'ran on {text}'"), text)
+
+    def test_text_in_json_is_read_as_it_is_published(self):
+        # GitHub MCP tools' arguments and gh api --input files: in JSON a line break is \\n, and json.dumps writes
+        # a curly quote as \\u201c, which put a letter right before the name
+        for body in ("Ran on:\nhost-zeta", "Ran on\tthe Bluefin rig", "“Bluefin rig”"):
+            mcp = {"session_id": "s1", "cwd": self.repo, "tool_name": "mcp__github__create_pull_request",
+                   "tool_input": {"owner": "o", "repo": "r", "head": "h", "title": "T", "body": body}}
+            self.assertIn("private name", self.denied(mcp), body)
+            path = self.write("in.json", json.dumps({"title": "T", "head": "h", "body": body}))
+            self.assertIsNotNone(self.private(f"gh api -X POST repos/o/r/pulls --input {path}"), body)
+            self.assertIsNotNone(self.private(f"ssh host-other ls && gh api repos/o/r/pulls --input {path} -f x=\"$X\""),
+                                 body)  # the whole line: --input's file read there too
+
+    def test_bash_ansi_c_strings_are_read_as_bash_reads_them(self):
+        for cmd in ("git commit -m $'Ran on:\\nhost-zeta'", "gh pr comment 3 --body $'a\\tBluefin rig'",
+                    "git commit -m $'\\x48ost-zeta'"):
+            self.assertIsNotNone(self.private(cmd), cmd)
 
 
 class Compare(unittest.TestCase):
