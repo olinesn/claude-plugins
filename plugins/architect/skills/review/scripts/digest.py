@@ -6,20 +6,22 @@ Usage:
   digest.py [TRANSCRIPT.jsonl] [--out PATH] [--result-chars N] [--max-chars N]
             [--include-subagents]
 
-With no transcript argument, finds ~/.claude/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl.
+With no transcript argument, finds <config>/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl, where <config> is
+$CLAUDE_CONFIG_DIR, or ~/.claude when that is not set.
 If the session id is set but no file matches, it exits rather than guess.
 
 Output: a header with stats (wall time, tool-call counts, errors, repeated
 calls, slowest gaps, earlier architect reviews) followed by numbered steps. Step
 numbers are stable, so the architect can cite them as evidence ("step 42").
-USER steps and earlier architect reviews (REVIEW) are never shortened.
+USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
+runaway message.
 """
 import json, os, re, sys, glob, argparse
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-PROJECTS = os.path.expanduser("~/.claude/projects")
+PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
 
 
 def find_transcript():
@@ -43,9 +45,11 @@ def find_transcript():
 
 def ts(s):
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except Exception:
         return None
+    # a time without a zone is taken as UTC, like the app's own times, so the two can be compared
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def clip(s, n):
@@ -53,11 +57,26 @@ def clip(s, n):
     return s if len(s) <= n else s[:n] + f" …[+{len(s) - n} chars]"
 
 
+# A transcript line can hold another shape than the app writes today (an older or newer app, a damaged file).
+# Such a field reads as empty, so one odd line never stops the digest.
+def as_dict(x):
+    return x if isinstance(x, dict) else {}
+
+
+def as_text(x):
+    return x if isinstance(x, str) else "" if x is None else json.dumps(x)
+
+
+def as_key(x):
+    """An id, usable as a dict key whatever its JSON type."""
+    return x if x is None or isinstance(x, str) else json.dumps(x, sort_keys=True)
+
+
 def result_text(c):
     if isinstance(c, str):
         return c
     if isinstance(c, list):
-        return "\n".join(x.get("text", f"[{x.get('type')}]") for x in c if isinstance(x, dict))
+        return "\n".join(as_text(x.get("text", f"[{x.get('type')}]")) for x in c if isinstance(x, dict))
     return str(c)
 
 
@@ -69,9 +88,9 @@ def fmt_input(name, inp):
         keys = {k: v for k, v in inp.items() if k not in ("content", "old_string", "new_string")}
         extra = ""
         if name == "Write":
-            extra = f" ({len(inp.get('content', ''))} chars)"
+            extra = f" ({len(as_text(inp.get('content')))} chars)"
         if name == "Edit":
-            extra = f" (-{len(inp.get('old_string', ''))}/+{len(inp.get('new_string', ''))} chars)"
+            extra = f" (-{len(as_text(inp.get('old_string')))}/+{len(as_text(inp.get('new_string')))} chars)"
         return json.dumps(keys) + extra
     if name == "Agent":
         return json.dumps({k: (clip(v, 1500) if isinstance(v, str) else v) for k, v in inp.items()})
@@ -80,8 +99,11 @@ def fmt_input(name, inp):
 
 # Turns the harness writes as user messages: a background task finished, another agent reported back.
 # They are events, not the person: not their words, and not time spent waiting on them.
+# The app also writes some user messages itself: the summary that continues a compacted session, and the note
+# that the person interrupted a request (their action, not their words).
 EVENT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message",
-                "[SYSTEM NOTIFICATION", "<local-command-caveat>")
+                "[SYSTEM NOTIFICATION", "<local-command-caveat>",
+                "This session is being continued from a previous conversation", "[Request interrupted by user")
 
 
 def is_event(text):
@@ -90,7 +112,7 @@ def is_event(text):
 
 # An earlier architect review: the architect's own report (its Agent result), and the executor's relay of it,
 # which ends with an "Executor response". The next review checks what became of each finding, so both are
-# kept whole. REVIEW_CHARS only guards against a runaway message.
+# kept whole, and so is what the person wrote. REVIEW_CHARS only guards against a runaway message.
 REVIEW_CHARS = 20_000
 
 
@@ -113,8 +135,9 @@ def is_review_relay(text):
 
 def parse(path, result_chars, stats, sidechain_ok):
     """Return a list of steps: (gap_seconds, kind, text).
-    kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay)."""
-    steps, names, prev = [], {}, None
+    kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay), BRIEF
+    (a subagent's brief, in its own transcript)."""
+    steps, names, prev, replies = [], {}, None, set()
     # earlier reviews: which assistant reply started each architect call (a deep review starts two in one
     # reply, and they are one review), the agent id of each call still waiting for its report, the ids whose
     # report is already a step, and hand-back messages seen before their call's result
@@ -139,60 +162,76 @@ def parse(path, result_chars, stats, sidechain_ok):
             return True
         handbacks[aid] = text
         return False
-    with open(path) as f:
+    # a line cut mid-character (the app was still writing it) is replaced, not fatal
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 e = json.loads(line)
             except Exception:
                 continue
-            if e.get("isSidechain") and not sidechain_ok:
+            if not isinstance(e, dict) or (e.get("isSidechain") and not sidechain_ok):
                 continue
-            queued = e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command"
+            message, a = as_dict(e.get("message")), as_dict(e.get("attachment"))
+            queued = e.get("type") == "attachment" and a.get("type") == "queued_command"
             if e.get("type") not in ("user", "assistant") and not queued:
                 continue
             if e.get("type") == "assistant":
-                # which model answered, at what effort: one count per reply, and the step where each pair first ran
-                pair = ((e.get("message") or {}).get("model") or "?", e.get("effort") or "?")
-                stats.setdefault("models", Counter())[pair] += 1
-                stats.setdefault("model_first", {}).setdefault(pair, len(steps) + 1)
+                # which model answered, at what effort: one count per reply (the app writes each block of a reply
+                # as its own line, with the reply's message id), and the step where each pair first ran
+                reply = as_key(message.get("id")) or as_key(e.get("uuid"))
+                if reply is None or reply not in replies:
+                    replies.add(reply)
+                    pair = (as_text(message.get("model")) or "?", as_text(e.get("effort")) or "?")
+                    stats.setdefault("models", Counter())[pair] += 1
+                    stats.setdefault("model_first", {}).setdefault(pair, len(steps) + 1)
             t = ts(e.get("timestamp", ""))
             if t:
                 stats["first"] = stats["first"] or t
                 stats["last"] = t
             dt = (t - prev).total_seconds() if t and prev else 0
+            # a line that adds no step (thinking alone, a repeated hand-back) passes its gap on to the next step:
+            # that time was still the model's
+            last_step_time, before = prev, len(steps)
             prev = t or prev
             if queued:
                 # what the person typed while a turn ran (or a notification queued the same way): the
                 # harness keeps it as an attachment, not a user message, and it is often a change of scope
-                a = e["attachment"]
                 text = REMINDER.sub("", str(a.get("prompt") or "")).strip()
-                if (a.get("origin") or {}).get("kind") == "human":
-                    steps.append((dt, "USER", f"USER (sent while a turn ran): {clip(text, 4000)}"))
+                if as_dict(a.get("origin")).get("kind") == "human":
+                    steps.append((dt, "USER", f"USER (sent while a turn ran): {clip(text, REVIEW_CHARS)}"))
                 elif handback(dt, text):
                     pass
                 elif text:
                     steps.append((dt, "EVENT", f"EVENT: {clip(text, 300)}"))
+                if len(steps) == before:
+                    prev = last_step_time
                 continue
-            content = e.get("message", {}).get("content")
-            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
-            for b in blocks:
+            content = message.get("content")
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            for b in blocks if isinstance(blocks, list) else []:
+                if not isinstance(b, dict):
+                    continue
                 kind = b.get("type")
                 if kind == "text":
-                    txt = REMINDER.sub("", b.get("text", "")).strip()
+                    txt = REMINDER.sub("", as_text(b.get("text"))).strip()
                     if not txt:
                         continue
-                    who = "AGENT" if e["type"] == "assistant" else "EVENT" if is_event(txt) else "USER"
+                    # a subagent's transcript opens with its brief: a sidechain user message, not the person
+                    who = ("AGENT" if e["type"] == "assistant" else
+                           "EVENT" if is_event(txt) or e.get("isCompactSummary") else
+                           "BRIEF" if e.get("isSidechain") else "USER")
                     if who == "EVENT" and handback(dt, txt):
                         pass
                     elif who == "AGENT" and is_review_relay(txt):
                         steps.append((dt, "REVIEW", f"REVIEW (executor's relay and response): {clip(txt, REVIEW_CHARS)}"))
                     else:
-                        n = {"USER": 4000, "AGENT": 2500, "EVENT": 600}[who]
-                        steps.append((dt, who, f"{who}: {clip(txt, n)}"))
+                        n = {"USER": REVIEW_CHARS, "AGENT": 2500, "EVENT": 600, "BRIEF": 4000}[who]
+                        label = "BRIEF (to the subagent)" if who == "BRIEF" else who
+                        steps.append((dt, who, f"{label}: {clip(txt, n)}"))
                 elif kind == "tool_use":
-                    name, inp = b.get("name"), b.get("input", {})
-                    names[b.get("id")] = "Agent:architect" if name == "Agent" and is_architect_call(inp) else name
-                    groups[b.get("id")] = (e.get("message") or {}).get("id") or e.get("uuid") or b.get("id")
+                    name, inp, tid = as_text(b.get("name")) or "?", as_dict(b.get("input")), as_key(b.get("id"))
+                    names[tid] = "Agent:architect" if name == "Agent" and is_architect_call(inp) else name
+                    groups[tid] = as_key(message.get("id")) or as_key(e.get("uuid")) or tid
                     stats["tools"][name] += 1
                     sig = name + json.dumps(inp, sort_keys=True)
                     stats["calls"][sig] += 1
@@ -201,16 +240,18 @@ def parse(path, result_chars, stats, sidechain_ok):
                 elif kind == "tool_result":
                     err = b.get("is_error")
                     stats["errors"] += bool(err)
-                    tool = names.get(b.get("tool_use_id"), "?")
+                    tid = as_key(b.get("tool_use_id"))
+                    tool = names.get(tid, "?")
                     text = result_text(b.get("content"))
                     if tool == "Agent:architect" and not err:
-                        meta = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
-                        aid = meta.get("agentId") or b.get("tool_use_id")
+                        meta = as_dict(e.get("toolUseResult"))
+                        aid = as_key(meta.get("agentId")) or tid
                         hb = meta.get("handbackReport")
-                        hb = hb.get("text") if isinstance(hb, dict) else hb if isinstance(hb, str) else None
+                        hb = hb.get("text") if isinstance(hb, dict) else hb
+                        hb = hb if isinstance(hb, str) else None
                         if "Verdict" not in text:
                             text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
-                        group = groups.get(b.get("tool_use_id"), aid)
+                        group = groups.get(tid, aid)
                     if tool == "Agent:architect" and not err and "Verdict" in text:
                         add_report(dt, text, group, aid)
                     else:
@@ -222,6 +263,8 @@ def parse(path, result_chars, stats, sidechain_ok):
                         steps.append((dt, "RESULT", f"{tag}: {clip(text, n)}"))
                 # private reasoning (thinking) is not persisted with content; nothing to show
                 dt = 0
+            if len(steps) == before:
+                prev = last_step_time
     return steps
 
 
@@ -249,8 +292,8 @@ def model_summary(st):
 def subagent_line(sf):
     """One line for a subagent: who, what it was asked, how long, how much it did."""
     try:
-        with open(sf[:-len(".jsonl")] + ".meta.json") as f:
-            meta = json.load(f)
+        with open(sf[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
+            meta = as_dict(json.load(f))
     except Exception:
         meta = {}
     st = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
@@ -337,17 +380,26 @@ def main():
         out.append(f"subagents ({len(sub_files)}" + (", transcripts appended in full" if a.include_subagents
                    else "; --include-subagents appends their transcripts") + "):")
         out.extend(subagent_line(sf) for sf in sub_files)
-    if shortened:
+    size = sum(len(s) for _, _, s in steps)
+    if shortened and size > a.max_chars:
+        # requests, reviews and the last 40 steps are never shortened, so the steps can stay over the limit
+        out.append(f"older steps were shortened, but the steps are still {size} chars, over the {a.max_chars} asked "
+                   "for: requests, reviews and the last 40 steps are kept whole; the raw transcript has everything")
+    elif shortened:
         out.append(f"older steps were shortened to fit {a.max_chars} chars; the raw transcript has them in full")
     out.append("note: the agent's private reasoning is not stored; judge decisions by visible actions and stated rationale.\n")
     for i, (d, _, s) in enumerate(steps, 1):
         out.append(f"[{i}] (+{d:.0f}s) {s}" if d >= 1 else f"[{i}] {s}")
-    text = "\n".join(out) + "\n"
+    # a string clipped mid-emoji (a lone surrogate) can't be written as UTF-8: it becomes "?"
+    text = ("\n".join(out) + "\n").encode("utf-8", "replace").decode("utf-8")
     if a.out:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
         print(f"wrote {a.out} ({len(text)} chars, {len(steps)} steps)")
     else:
+        # a terminal or pipe whose encoding can't hold a character (a C or cp1252 locale) shows "?" for it
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")
         sys.stdout.write(text)
 
 
