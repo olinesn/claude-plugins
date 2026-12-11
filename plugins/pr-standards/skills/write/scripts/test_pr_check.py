@@ -590,6 +590,113 @@ class PublishedOnly(Names):
             self.assertIn("RuntimeError", f.read())
 
 
+class NamesFile(Base):
+    """How the private file is read: comments, blank lines, a line with no name, and how a name is written there.
+    Its own made-up names, so each test sets the file it needs."""
+
+    def names(self, text):
+        path = os.path.join(self.home, "names.txt")
+        with open(path, "w") as f:
+            f.write(text)
+        os.environ["PR_STANDARDS_PRIVATE_NAMES"] = path  # Base puts the variable back afterwards
+
+    def private(self, command):
+        return pr_check.private_check(bash(command, self.repo), self.repo)
+
+    def test_a_comment_after_a_name_is_not_part_of_it(self):
+        self.names("Zorblax rig => the lab box  # the one in the basement\n")
+        self.assertIn('"Zorblax rig": write "the lab box" instead',
+                      self.private("git commit -m 'measured on the Zorblax rig'"))
+
+    def test_names_after_a_blank_line_are_still_read(self):
+        self.names("Zorblax rig\n\n# hosts\n\nquillfeather\n")
+        self.assertIsNotNone(self.private("git commit -m 'ran on quillfeather'"))
+
+    def test_a_line_with_no_name_holds_nothing(self):
+        self.names("=> a stray replacement\nZorblax rig\n")
+        self.assertIsNone(self.private("git commit -m 'docs: fix the link.'"))
+
+    def test_a_name_written_with_a_hyphen_matches_any_spacing(self):
+        self.names("quill-feather\n")
+        for text in ("quill feather", "Quill_Feather", "quill-feather", "QUILL  FEATHER"):
+            self.assertIsNotNone(self.private(f"git commit -m 'ran on {text}'"), text)
+
+    def test_any_capitals(self):
+        # whether a name inside a longer word is held changed in pr-standards 0.1.8, whose own tests cover it
+        self.names("Zorblax rig\nquillfeather\n")
+        for text in ("zorblax rig", "ZORBLAX RIG", "QuillFeather", "QUILLFEATHER's logs"):
+            self.assertIsNotNone(self.private(f'git commit -m "ran on the {text}"'), text)
+
+
+class GapsFound(Names):
+    """Behaviour no test pinned until this repo's own mutation testing planted a bug there and every test still
+    passed (since 0.1.7)."""
+
+    def test_git_config_values_before_commit_are_checked(self):
+        # -c user.name=... sets the commit's author: it's published with the commit
+        self.assertIsNotNone(self.private("git -c user.name=host-zeta commit -m clean"))
+        self.assertRegex("\n".join(pr_check.published_parts("git -c user.name=host-zeta commit -m clean", self.repo)),
+                         "host-zeta")
+
+    def test_a_message_opened_in_an_editor_is_checked_whole(self):
+        for cmd in ("ssh host-zeta ls && git commit -m clean -e", "ssh host-zeta ls && git commit -m clean --edit"):
+            with self.assertRaises(pr_check.Unsure, msg=cmd):
+                pr_check.published_parts(cmd, self.repo)
+            self.assertIsNotNone(self.private(cmd), cmd)
+
+    def test_a_published_file_it_cannot_read_is_checked_whole(self):
+        with self.assertRaises(pr_check.Unsure):
+            pr_check.published_parts("git commit -F missing.md", self.repo)
+
+    def test_a_hash_inside_a_word_is_not_a_comment(self):
+        # bash starts a comment only at the start of a word: `see#host-zeta` is one word
+        self.assertIsNotNone(self.private("git commit -m see#host-zeta"))
+
+    def test_a_publishing_command_in_a_heredoc_fed_to_a_shell_is_checked(self):
+        cmd = "git commit -m clean && bash <<'EOF'\ngh pr comment 3 --body 'see host-zeta'\nEOF"
+        self.assertIsNotNone(self.private(cmd))
+
+    def test_a_body_file_given_as_a_typed_field_is_read_when_the_whole_line_is_checked(self):
+        self.write("named.md", "Ran on host-zeta.\n")
+        cmd = 'gh api repos/o/r/issues/3/comments -F body=@named.md -f title="$TITLE"'
+        with self.assertRaises(pr_check.Unsure):
+            pr_check.published_parts(cmd, self.repo)
+        self.assertIsNotNone(self.private(cmd))
+
+    def test_a_name_in_any_capitals_is_held_by_the_name_check_itself(self):
+        # private(), not held(): a gh api pulls POST with a bare body is also held by the heading check
+        for text in ("on the bluefin-rig", "on the BLUEFIN RIG", "see HOST-ZETA"):
+            self.assertIsNotNone(self.private(f"gh pr comment 3 --body '{text}'"), text)
+
+    def test_mcp_tools_that_write_issues_are_checked_and_reading_tools_are_not(self):
+        create = {"session_id": "s1", "cwd": self.repo, "tool_name": "mcp__github__create_issue",
+                  "tool_input": {"owner": "o", "repo": "r", "title": "T", "body": "Ran on host-zeta"}}
+        self.assertIsNotNone(self.denied(create))
+        read = {"session_id": "s1", "cwd": self.repo, "tool_name": "mcp__github__get_file_contents",
+                "tool_input": {"owner": "o", "repo": "r", "path": "notes/host-zeta.md"}}
+        self.assertIsNone(self.denied(read))
+
+    def test_a_body_glued_to_its_flag_is_read_whole(self):
+        pr, _ = pr_check.pull_request(bash(f"gh pr create -t T -b{shlex.quote(GOOD)}", self.repo))
+        self.assertEqual(pr["body"], GOOD)
+
+    def test_the_repos_own_template_is_used_whatever_the_case_of_dash_R(self):
+        self.write(".github/pull_request_template.md", "## Why\n\n## Change\n\n## Version\n")
+        reason = self.denied(bash(f"gh pr create -R O/R -t T --body {shlex.quote(GOOD)}", self.repo))
+        self.assertIsNotNone(reason)
+        self.assertIn('"Version"', reason)
+        self.assertEqual(self.remote_calls, [])
+
+    def test_dash_R_wins_over_gh_repo(self):
+        # GH_REPO points elsewhere, but -R names the session's own repo: not held as another repo
+        reason = self.denied(bash(f"GH_REPO=o/other gh pr create -R o/r -t T --body {shlex.quote(GOOD)}", self.repo))
+        self.assertIsNone(reason)
+
+    def test_a_heading_that_only_starts_with_the_name_does_not_count(self):
+        body = GOOD.replace("## Change\n", "## Changelog\n")
+        self.assertEqual(pr_check.missing(body, None), ['"Change"'])
+
+
 class Shell(unittest.TestCase):
     """How the hook reads a command line: enough of bash to tell its commands, words and heredocs apart."""
 
