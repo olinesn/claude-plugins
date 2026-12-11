@@ -9,7 +9,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
 ## Steps
 
-1. **Show the header first, before anything else.** If `~/.claude/architect-header.txt` exists (`cat ~/.claude/architect-header.txt 2>/dev/null`), your first output in this turn is its contents, verbatim, in a plain code block (no language tag), so it keeps its alignment, then one line saying the architect is reviewing the session (and in which mode) and its report follows when it finishes. Write this text before you start the architect, so the user sees it while the review runs. If the file doesn't exist, skip the header and say only that one line.
+1. **Say the review has started, first, before anything else.** Your first output in this turn is one line saying the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. **In deep mode only,** put the header above that line: if `~/.claude/architect-header.txt` exists (`cat ~/.claude/architect-header.txt 2>/dev/null`), its contents, verbatim, in a plain code block (no language tag), so it keeps its alignment. Quick and standard reviews skip the header: you type it out yourself, which delays the review by about 20 seconds. Write this before you start the architect, so the user sees it while the review runs.
 
 2. **Pick the mode** from the argument's first word: `quick` or `deep`; anything else is the focus, in **standard** mode.
 
