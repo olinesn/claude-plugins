@@ -22,7 +22,7 @@ You state a rule the code must keep for **every** input, for example "frame time
 - **Property tests in the repo that run in CI on every change.** The CI profile is deterministic: the same inputs every run, no per-example time limit and no stored database. So they can't go red at random on a required check. Hypothesis is pinned for each Python version CI runs.
 - **Properties checked for strength.** Bugs are planted in the targeted functions (mutation testing, with the `mutation` plugin's harness), and the properties alone must catch each one. A planted bug that every property lets through shows a property that is too weak, or a missing one; it's strengthened before the PR, which gives the score of the properties alone.
 - **Every failure pinned** as an `@example`, a regression test that never goes away. Hypothesis's own database doesn't count, since CI runners and cloud sessions start empty.
-- **A fix for each real bug.** Failures are written as findings in `redteam`'s format and handed to its verifier and fixers, one PR each. Until the fix merges, the pinned property is marked `xfail(strict=True)`: CI stays green, then goes red once the bug is fixed, forcing the mark's removal.
+- **A fix for each real bug.** Failures are written as findings in `redteam`'s format and handed to its verifier and fixers, one PR each. Until the fix merges, the pinned property is marked `xfail(strict=True)`: CI stays green, then goes red once the bug is fixed, forcing the mark's removal. When the tests PR and the fix's PR are open at the same time, the mark applies only while a pinned input still fails, so either can merge first.
 
 ## Why it's built this way
 
