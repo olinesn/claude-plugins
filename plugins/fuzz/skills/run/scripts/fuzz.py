@@ -3,10 +3,11 @@
 
   fuzz.py explore --root REPO --tests "CMD" --minutes M --out DIR [--first-seed N]
       Runs CMD again and again with HYPOTHESIS_PROFILE=explore and a new --hypothesis-seed each round, until the
-      time is up. Collects each distinct failure (test, error, smallest falsifying example, seed that reproduces it)
-      into DIR/failures.json and DIR/report.md.
+      time is up. Collects each distinct failure (test, error, smallest falsifying example or a state machine's
+      steps, seed that reproduces it) into DIR/failures.json and DIR/report.md.
   fuzz.py check --root REPO --tests "CMD"
-      Runs CMD twice under the ci profile: it must pass, or fail the same way both times (no randomness in CI).
+      Runs CMD twice under the ci profile: it must pass, or fail the same way both times, and Hypothesis must try
+      the same inputs both times (no randomness in CI, and a fixed verdict for each mutant in mutation testing).
 
 CMD is a pytest command run from REPO, e.g. "python -m pytest -q -p no:cacheprovider tests/test_x_properties.py".
 The repo's conftest.py must register the `ci` and `explore` profiles (see SKILL.md).
@@ -17,6 +18,11 @@ import argparse, json, os, re, subprocess, sys, time
 SECTION = re.compile(r"^_+ (\S+?) _+\s*$", re.M)
 FAILED = re.compile(r"^FAILED (\S+)", re.M)
 EXAMPLE = re.compile(r"(?:Falsifying example|Failing test case):\s*(\w+\((?:[^\n]*\)[ \t]*$|.*?^\s*\)[ \t]*$))", re.S | re.M)
+# a failing state machine prints its steps instead, from `state = Machine()` to `state.teardown()`
+STEPS = re.compile(r"^[ \t]*(state = \w+\(\)[ \t]*$.*?^[ \t]*state\.teardown\(\))[ \t]*$", re.S | re.M)
+# each input Hypothesis tries, in verbose mode: `Trying example: f(...)` (`Test case:` in newer versions) with its
+# continuation lines, and each `Draw n:` of st.data(). Not anchored: with -s, pytest's progress dot can come first
+TRIED = re.compile(r"(?:Trying example|Test case|Draw \d+): [^\n]*(?:\n(?:[ \t][^\n]*|\)(?=\n|$)))*")
 
 
 def run(cmd, root, profile, seed=None, timeout=1800):
@@ -46,12 +52,20 @@ def failures(out):
         err = elines[0].strip() if elines else ""
         # newer Hypothesis: "Failing test case: f(...)" in the E lines; older: a "Falsifying example: f(...)" block
         text = "\n".join(elines) + "\n" + body
-        m = EXAMPLE.search(text)
-        example = re.sub(r"\n\s+", " ", m.group(1)).replace("( ", "(").replace(", )", ")").strip() if m else ""
+        steps, m = STEPS.search(text), EXAMPLE.search(text)
+        if steps:  # one step per line, as Hypothesis printed them
+            example = "\n".join(ln.strip() for ln in steps.group(1).splitlines())
+        else:
+            example = re.sub(r"\n\s+", " ", m.group(1)).replace("( ", "(").replace(", )", ")").strip() if m else ""
         found.append((name, err, example))
     if not found:  # no sections (e.g. -q with --tb=no): fall back to the summary lines
         found = [(t.split("::")[-1], "", "") for t in FAILED.findall(out)]
     return found
+
+
+def inputs(out):
+    """The inputs Hypothesis reported trying (verbose mode), in order; object addresses blanked."""
+    return [re.sub(r"\bat 0x[0-9a-fA-F]+", "at 0x?", m.group(0)) for m in TRIED.finditer(out)]
 
 
 def signature(test, err):
@@ -104,17 +118,30 @@ def cmd_explore(a):
 
 
 def cmd_check(a):
-    results = []
+    results, tried = [], []
     for i in (1, 2):
-        code, out, secs = run(a.tests, a.root, "ci")
+        # verbose and uncaptured, so Hypothesis prints each input it tries: a profile that isn't derandomized passes
+        # twice just as well, while trying other inputs each time
+        code, out, secs = run(a.tests + " -s --hypothesis-verbosity=verbose", a.root, "ci")
         if re.search(r"Profile '\w+' (?:is not registered|has not been registered)", out):
             sys.exit("the repo's conftest.py doesn't register the 'ci' profile (see SKILL.md)")
         results.append((code, sorted(t for t, _, _ in failures(out)) if code == 1 else []))
-        print(f"ci run {i}: exit {code}, {secs:.1f}s" + (f", failing: {results[-1][1]}" if results[-1][1] else ""))
+        tried.append(inputs(out))
+        print(f"ci run {i}: exit {code}, {secs:.1f}s, {len(tried[-1])} inputs"
+              + (f", failing: {results[-1][1]}" if results[-1][1] else ""))
     if results[0] != results[1]:
         sys.exit("NOT DETERMINISTIC: the ci profile gave different results on two runs; it would flake in CI. "
                  "Check derandomize=True, database=None and deadline=None in the ci profile")
-    print("deterministic: the same result both runs" + ("" if results[0][0] == 0 else
+    if tried[0] != tried[1]:
+        n = next((i for i, (x, y) in enumerate(zip(*tried)) if x != y), min(map(len, tried)))
+        first = [t[n][:200] if n < len(t) else "(none)" for t in tried]
+        sys.exit(f"NOT DETERMINISTIC: the ci profile tried different inputs on two runs (input {n + 1}: "
+                 f"{first[0]!r}, then {first[1]!r}). A rare input could turn CI red at random, and a mutant's verdict "
+                 "could change from run to run. Check derandomize=True and database=None in the ci profile, and any "
+                 "@settings on a test that overrides them")
+    if not tried[0]:
+        print("note: Hypothesis reported no inputs (verbosity set on the tests?), so only the results were compared")
+    print("deterministic: the same result and the same inputs both runs" + ("" if results[0][0] == 0 else
           " (failing the same way both times: pin and fix, or mark xfail(strict=True) with the finding's link)"))
     sys.exit(0 if results[0][0] == 0 else 1)
 

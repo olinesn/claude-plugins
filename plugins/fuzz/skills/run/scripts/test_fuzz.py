@@ -94,7 +94,65 @@ class Fuzz(unittest.TestCase):
             """)
         r = fuzz("check", "--root", root, "--tests", PYTEST)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("deterministic", r.stdout)
+        self.assertIn("the same inputs both runs", r.stdout)
+        self.assertRegex(r.stdout, r"ci run 1: exit 0, [\d.]+s, [1-9]\d* inputs")  # the inputs were really read
+
+    def test_check_catches_a_ci_profile_that_is_not_derandomized(self):
+        # passes both times, so the results alike can't show it: only the inputs differ. A mutant's verdict, or a
+        # rare input in CI, would then change from run to run
+        root = project("""
+            from hypothesis import given, strategies as st
+            @given(st.integers())
+            def test_abs(x):
+                assert abs(x) >= 0
+            """, conftest=CONFTEST.replace("derandomize=True, ", ""))
+        r = fuzz("check", "--root", root, "--tests", PYTEST)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NOT DETERMINISTIC: the ci profile tried different inputs", r.stderr)
+
+    def test_explore_reports_a_state_machines_steps(self):
+        root = project("""
+            from hypothesis import strategies as st
+            from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+            class Store:
+                def __init__(self):
+                    self.values, self.saved = {}, None
+                def save(self):
+                    self.saved = self.values          # a bug: shares the dict, so later changes reach the save
+                def restore(self):
+                    self.values = dict(self.saved)
+            class StoreMachine(RuleBasedStateMachine):
+                def __init__(self):
+                    super().__init__()
+                    self.store, self.model, self.saved = Store(), {}, None
+                @rule(k=st.sampled_from("ab"), v=st.integers(0, 3))
+                def change(self, k, v):
+                    self.store.values[k] = v
+                    self.model[k] = v
+                @rule()
+                def save(self):
+                    self.store.save()
+                    self.saved = dict(self.model)
+                @precondition(lambda self: self.saved is not None)
+                @rule()
+                def restore(self):
+                    self.store.restore()
+                    self.model = dict(self.saved)
+                @invariant()
+                def same_as_the_model(self):
+                    assert self.store.values == self.model
+            TestStore = StoreMachine.TestCase
+            """)
+        out = tempfile.mkdtemp()
+        r = fuzz("explore", "--root", root, "--tests", PYTEST, "--minutes", "0.05", "--out", out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [f] = json.load(open(os.path.join(out, "failures.json")))["failures"]
+        self.assertEqual(f["test"], "TestStore.runTest")
+        steps = f["example"].splitlines()  # the steps to turn into a plain regression test, one per line
+        self.assertEqual(steps[0], "state = StoreMachine()")
+        self.assertEqual(steps[-1], "state.teardown()")
+        self.assertIn("state.restore()", steps)
+        self.assertIn("state.teardown()", open(os.path.join(out, "report.md")).read())
 
     def test_check_catches_a_ci_profile_that_would_flake(self):
         # stands in for an input-dependent rare failure: passes on one run, fails on the next (a counter file)
