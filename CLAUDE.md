@@ -10,5 +10,29 @@
 - Run `claude plugin validate .` from the repository root. It must pass.
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
+  A pull request that changes only a plugin's tests doesn't bump it: installed copies don't run tests, and a bump would make every machine reinstall for nothing. Say so in the PR's Version section.
+  At most one open pull request bumps each plugin: if one is open, add your change to it. Two that bump the same plugin either share a version, whose identical lines merge without a conflict so the second never reaches installed copies, or need a rebase after the first merges.
 - For the architect plugin, run `python3 plugins/architect/skills/review/scripts/test_digest.py`.
 - If you change any plugin's hooks, run `python3 tests/test_hooks.py`.
+- With other pull requests open, run `dev/trial-merge.sh` (all open ones, or the numbers you name): it merges them onto `main` in a throwaway worktree, flags conflicts and plugins bumped by more than one, and runs CI's checks on the result.
+- Before changing how pr-standards' hook matches private names, run `plugins/pr-standards/skills/write/scripts/compare.py` on the owner's past commands (on their Mac, where the list is) and give the counts in the PR.
+- Tests in one PR and the fix in another, both open: mark the failing test `xfail` only while the bug is there (a condition that runs the pinned inputs), never strict either way, or `main` goes red at the second merge. The fuzz skill's step 5 says how.
+
+## Splitting work across helpers
+
+- Give each helper agent or session one plugin, not one step of a task that touches several: two helpers in one plugin collide on its version and its shared files.
+- Name the owner of every file more than one helper touches (`tests/conftest.py`, `canaries.json`) in each brief; the others leave it alone.
+- A helper that starts a cloud session reads that session's events itself (`list_events`); tell the session not to `send_message` its parent, since those messages reach the coordinator, not the helper.
+
+## After a merge
+
+Once per batch of merges (pull requests the owner merges within about an hour of each other), not after each one:
+
+- **If a merged pull request bumped a plugin's version:** change the date on the first line of the Default cloud environment's setup script (`# plugin refresh: 2026-12-11d`: the day's date, with a letter after it from the second change of the day on), using `update_environment`, which the owner approves. New cloud sessions then install the latest plugins; containers that are already running keep the ones they have.
+- **Give the owner the Mac update commands**, once, with an `update` line for each plugin whose version changed, then say to relaunch the Claude app:
+  ```bash
+  claude plugin marketplace update olinesn-tools
+  claude plugin update <plugin>@olinesn-tools
+  ```
+- **Check a fresh session**, once new cloud sessions install the new versions: run `/agentops:fresh-check`, and report PASS, or each FAIL line with its evidence. Until an agentops with that skill is installed, follow `plugins/agentops/skills/fresh-check/SKILL.md` from this repo instead.
+- **Batch follow-up fixes:** fixes that come up within the same hour go into one pull request, so a batch costs one round of these chores.
