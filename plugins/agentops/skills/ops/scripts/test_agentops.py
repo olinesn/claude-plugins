@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import glob, json, os, re, subprocess, sys, tempfile, textwrap, time, unittest
+import glob, json, os, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -824,6 +824,9 @@ class AgentOps(unittest.TestCase):
         s = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "ran-1.json")))["subagents"][0]
         self.assertEqual((s["model"], s["effort"]), ("sonnet", "medium"))  # what it was asked to run on
         self.assertEqual(s["ran_on"], [["claude-x", "?", 3], ["claude-sonnet-5-5", "medium", 1]])  # what it ran on
+
+
+import re  # noqa: E402  (here, not in the import line above, so this file merges cleanly with other agentops changes)
 
 
 class FreshCheckRules(unittest.TestCase):

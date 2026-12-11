@@ -1355,7 +1355,7 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     if not subs:
         out.append(("??", "no architect subagent in the trace"))
     elif any(s.get("ran_on") is None for s in subs):
-        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.18)"))
+        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.19)"))
 
     # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
     # back as a message is shown by the app's "Report from subagent" card; the reply says so)
