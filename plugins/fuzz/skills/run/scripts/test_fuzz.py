@@ -10,7 +10,7 @@ CONFTEST = textwrap.dedent("""\
     import os
     from hypothesis import settings
     settings.register_profile("ci", max_examples=50, derandomize=True, deadline=None, database=None)
-    settings.register_profile("explore", max_examples=300, deadline=None, database=None)
+    settings.register_profile("explore", max_examples=300, derandomize=False, deadline=None, database=None)
     settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
     """)
 
@@ -23,8 +23,16 @@ def project(tests, conftest=CONFTEST):
     return root
 
 
+# Where one of these is set, Hypothesis derandomizes every profile that doesn't say otherwise (its `_CI_VARS`), so a CI
+# runner would hide what these tests check. They run as on a developer's machine
+HYPOTHESIS_CI_VARS = {"CI", "__TOX_ENVIRONMENT_VARIABLE_ORIGINAL_CI", "TF_BUILD", "bamboo.buildKey", "BUILDKITE",
+                      "CIRCLECI", "CIRRUS_CI", "CODEBUILD_BUILD_ID", "GITHUB_ACTIONS", "GITLAB_CI", "HEROKU_TEST_RUN_ID",
+                      "TEAMCITY_VERSION"}
+ENV = {k: v for k, v in os.environ.items() if k not in HYPOTHESIS_CI_VARS}
+
+
 def fuzz(*args):
-    return subprocess.run([sys.executable, FUZZ, *args], capture_output=True, text=True)
+    return subprocess.run([sys.executable, FUZZ, *args], capture_output=True, text=True, env=ENV)
 
 
 class Fuzz(unittest.TestCase):
@@ -66,7 +74,7 @@ class Fuzz(unittest.TestCase):
                 assert x > -50
             """)
         out = tempfile.mkdtemp()
-        env = dict(os.environ, COLUMNS="80")
+        env = dict(ENV, COLUMNS="80")
         r = subprocess.run([sys.executable, FUZZ, "explore", "--root", root, "--tests", PYTEST, "--minutes", "0.05",
                             "--out", out], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

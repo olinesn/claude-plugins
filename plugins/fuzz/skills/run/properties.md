@@ -155,7 +155,7 @@ Use `@composite` or `builds()` to assemble realistic objects, and `assume()` onl
 
 The repo's `conftest.py` registers two profiles (see `SKILL.md` for the code):
 - **`ci`, the default:** `derandomize=True` (the same inputs every run, so a required check can't go red at random), `deadline=None` (slow runners don't fail examples), `database=None`, and a small `max_examples`.
-- **`explore`, on request only:** random inputs and thousands of examples per property.
+- **`explore`, on request only:** random inputs and thousands of examples per property. It sets `derandomize=False` outright: wherever a CI variable such as `CI` or `GITHUB_ACTIONS` is set, Hypothesis derandomizes every profile that doesn't say, so each round would try the same inputs whatever its seed.
 
 A third, `mutation`, is `ci` without shrinking, only for judging planted bugs (`SKILL.md` step 3): the same inputs, so the same verdicts, sooner.
 
