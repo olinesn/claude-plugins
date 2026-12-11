@@ -37,7 +37,7 @@ You state a rule the code must keep for **every** input, for example "frame time
 |---|---|
 | `skills/run/SKILL.md` | The `/fuzz:run` workflow: setup, properties, check, strength (mutation), explore, triage, PR |
 | `skills/run/properties.md` | How to write properties: what to target, the property catalog, stateful tests, realistic generators, the two profiles, triage |
-| `skills/run/scripts/fuzz.py` | `explore` (repeated runs with new seeds until a time limit; distinct failures, smallest inputs or a state machine's steps, reproducing seeds) and `check` (the CI profile gives the same result and tries the same inputs on two runs) |
+| `skills/run/scripts/fuzz.py` | `explore` (repeated runs with new seeds until a time limit; distinct failures, smallest inputs or a state machine's steps, reproducing seeds; a round cut off at the limit isn't counted as one, or as a failure) and `check` (the CI profile gives the same result and tries the same inputs on two runs) |
 | `skills/run/scripts/test_fuzz.py` | Its tests |
 
 ## License

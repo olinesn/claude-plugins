@@ -126,7 +126,7 @@ It fails before the fix and passes after. Until the fix lands, mark it `xfail` a
 ## Generators that find real bugs
 
 Hypothesis's defaults find little in real code. Build inputs that look like the real thing, then widen them toward the edges:
-- **Names and paths:** real recordings live in folders like `M12 [ChR2]`, `day 1 (pilot)`, `Ratón_03`. Include brackets and other glob characters (`[ ] * ?`), spaces, unicode, a backslash on Linux and macOS, leading dots, very long names, and names that differ only in case. Build paths from such names; don't use `text()` alone.
+- **Names and paths:** real recordings live in folders like `M12 [ChR2]`, `day 1 (pilot)`, `Ratón_03`. Include brackets and other glob characters (`[ ] * ?`), spaces, unicode, a backslash on Linux and macOS, leading dots, very long names, and names that differ only in case. Build paths from such names; don't use `text()` alone. Put a name with glob characters beside names its pattern matches (`rig*2` beside `rigx2`, `day ?` beside `day 2`): alone, it can only show that nothing is found, never that another recording's files are taken in.
 - **Numbers:** zero, one, negatives, the type's limits, NaN, infinities, `-0.0`, values just either side of every threshold the code compares against.
 - **Collections:** empty, one element, duplicates, unsorted, very long.
 - **Arrays:** zero rows, one row, NaN rows, the wrong dtype or shape where a caller could pass one.
@@ -147,7 +147,7 @@ def same(name):  # the key that makes two names one file on this system
 names = ....filter(_ok)  # _ok rejects what this OS can't hold
 st.lists(names, unique_by=same)
 ```
-A pinned `@example` that only exists on some systems, such as a name with a backslash, gets a guard in the test that returns early where it can't be built, with a comment saying why.
+A pinned input that only exists on some systems, such as a name with a backslash, gets a guard where it can't be built, with a comment saying why. In a test marked `xfail(strict=True)` the guard calls `pytest.skip()`: returning early would pass, and strict turns that pass into a red CI. Anywhere else it returns early, since in a property `pytest.skip()` skips every other input too.
 
 Use `@composite` or `builds()` to assemble realistic objects, and `assume()` only for rare exclusions. A filter that throws away most inputs makes Hypothesis fail its own health check.
 
@@ -156,6 +156,8 @@ Use `@composite` or `builds()` to assemble realistic objects, and `assume()` onl
 The repo's `conftest.py` registers two profiles (see `SKILL.md` for the code):
 - **`ci`, the default:** `derandomize=True` (the same inputs every run, so a required check can't go red at random), `deadline=None` (slow runners don't fail examples), `database=None`, and a small `max_examples`.
 - **`explore`, on request only:** random inputs and thousands of examples per property.
+
+A third, `mutation`, is `ci` without shrinking, only for judging planted bugs (`SKILL.md` step 3): the same inputs, so the same verdicts, sooner.
 
 **Every failure `explore` finds is kept by pinning it**, as an `@example(...)` above the property, so `ci` checks it on every run from then on. Hypothesis's local database doesn't count: CI runners and cloud sessions start empty.
 

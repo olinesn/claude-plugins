@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for fuzz.py on a toy project (needs pytest and hypothesis). Run: python3 test_fuzz.py"""
-import json, os, subprocess, sys, tempfile, textwrap, unittest
+import argparse, contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, textwrap, types, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FUZZ = os.path.join(HERE, "fuzz.py")
@@ -73,6 +73,29 @@ class Fuzz(unittest.TestCase):
         # beside a short name, whose header matched, the long one used to be lost
         found = sorted(f["test"] for f in json.load(open(os.path.join(out, "failures.json")))["failures"])
         self.assertEqual(found, sorted([name, "test_short"]))
+
+    def test_explore_counts_no_round_cut_off_at_the_time_limit(self):
+        # a round still running a minute past the limit is unfinished, not failed: it must read neither as a failure
+        # nor as a round. Such rounds take minutes, so the runs and the clock are stood in for: a 2 s round, then one
+        # that starts with 598 s of the 10 minutes left and is stopped 60 s past them
+        spec = importlib.util.spec_from_file_location("fuzz_under_test", FUZZ)
+        fz = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fz)
+        clock, runs = [0.0], iter([(0, "1 passed", 2.0), (-1, "", 658.0)])
+
+        def run(*args, **kwargs):
+            code, out, secs = next(runs)
+            clock[0] += secs
+            return code, out, secs
+        fz.run, fz.time = run, types.SimpleNamespace(time=lambda: clock[0])
+        out = tempfile.mkdtemp()
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            fz.cmd_explore(argparse.Namespace(root=out, tests="pytest tests", minutes=10, out=out, first_seed=1))
+        self.assertNotRegex(printed.getvalue(), r"\bfail\b")
+        self.assertIn("seed 2: cut off at the time limit after 658s", printed.getvalue())
+        report = json.load(open(os.path.join(out, "failures.json")))
+        self.assertEqual((report["rounds"], report["seeds"], report["cut_off_seed"]), (1, [1, 1], 2))
+        self.assertIn("seeds 1–1. Seed 2 was cut off", open(os.path.join(out, "report.md")).read())
 
     def test_explore_needs_the_profiles(self):
         root = project("""

@@ -4,7 +4,8 @@
   fuzz.py explore --root REPO --tests "CMD" --minutes M --out DIR [--first-seed N]
       Runs CMD again and again with HYPOTHESIS_PROFILE=explore and a new --hypothesis-seed each round, until the
       time is up. Collects each distinct failure (test, error, smallest falsifying example or a state machine's
-      steps, seed that reproduces it) into DIR/failures.json and DIR/report.md.
+      steps, seed that reproduces it) into DIR/failures.json and DIR/report.md. A round still running a minute
+      past the time limit is stopped and reported as cut off, not as a round or a failure.
   fuzz.py check --root REPO --tests "CMD"
       Runs CMD twice under the ci profile: it must pass, or fail the same way both times, and Hypothesis must try
       the same inputs both times (no randomness in CI, and a fixed verdict for each mutant in mutation testing).
@@ -76,23 +77,25 @@ def signature(test, err):
 
 def cmd_explore(a):
     os.makedirs(a.out, exist_ok=True)
-    seen, rounds, seed = {}, 0, a.first_seed
+    seen, rounds, seed, cut = {}, 0, a.first_seed, None
     deadline = time.time() + a.minutes * 60
     profile_error = re.compile(r"(?:Profile|profile) '?\w+'? (?:is not registered|has not been registered)|"
                                r"InvalidArgument.*profile|unrecognized arguments: --hypothesis")
     while time.time() < deadline:
         code, out, secs = run(a.tests, a.root, "explore", seed, timeout=max(60, deadline - time.time() + 60))
-        rounds += 1
         if profile_error.search(out):
             sys.exit("the repo's conftest.py doesn't register the 'explore' profile (see SKILL.md)")
+        if code == -1:
+            # the timeout is a minute past the time limit: this round was unfinished, not failed, so it isn't counted
+            cut = (seed, secs)
+            print(f"seed {seed}: cut off at the time limit after {secs:.0f}s, unfinished, so not counted", flush=True)
+            break
+        rounds += 1
         if code not in (0, 1):
             if "no tests ran" in out or code == 5:
                 sys.exit("no tests ran: check the test command")
-            if code == -1:
-                print(f"round {rounds} (seed {seed}): timed out")
-            else:
-                print(f"round {rounds} (seed {seed}): pytest exited {code}\n" + out[-1500:])
-                break
+            print(f"round {rounds} (seed {seed}): pytest exited {code}\n" + out[-1500:])
+            break
         for test, err, example in failures(out) if code == 1 else []:
             sig = signature(test, err)
             if sig not in seen:
@@ -104,17 +107,23 @@ def cmd_explore(a):
               f"{len(seen)} distinct failure(s) so far", flush=True)
         seed += 1
     report = {"rounds": rounds, "seeds": [a.first_seed, seed - 1], "minutes": a.minutes, "tests": a.tests,
-              "failures": list(seen.values())}
+              "cut_off_seed": cut[0] if cut else None, "failures": list(seen.values())}
     with open(os.path.join(a.out, "failures.json"), "w") as f:
         json.dump(report, f, indent=2)
-    lines = [f"# Fuzz run: {len(seen)} distinct failure(s)", "",
-             f"{rounds} rounds of `{a.tests}` under the explore profile, seeds {a.first_seed}–{seed - 1}.", ""]
+    done = (f"{rounds} rounds of `{a.tests}` under the explore profile, seeds {a.first_seed}–{seed - 1}." if rounds
+            else f"No round of `{a.tests}` finished under the explore profile.")
+    if cut:
+        done += (f" Seed {cut[0]} was cut off at the time limit after {cut[1]:.0f}s, unfinished, so it isn't counted"
+                 + ("." if rounds else ": give it more minutes, or rerun that seed alone, since a test that never "
+                    "finishes is a finding."))
+    lines = [f"# Fuzz run: {len(seen)} distinct failure(s)", "", done, ""]
     for i, x in enumerate(seen.values(), 1):
         lines += [f"## {i}. `{x['test']}`", "", f"Error: `{x['error']}`", "", "Smallest failing input:", "```",
                   x["example"] or "(not printed)", "```", f"Reproduce: `{x['reproduce']}`", ""]
     with open(os.path.join(a.out, "report.md"), "w") as f:
         f.write("\n".join(lines))
-    print(f"\n{len(seen)} distinct failure(s) in {rounds} rounds; report in {a.out}/report.md")
+    print(f"\n{len(seen)} distinct failure(s) in {rounds} rounds" + (f" (seed {cut[0]} cut off, not counted)" if cut
+          else "") + f"; report in {a.out}/report.md")
 
 
 def cmd_check(a):
