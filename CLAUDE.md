@@ -11,6 +11,7 @@
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
   A pull request that changes only a plugin's tests doesn't bump it: installed copies don't run tests, and a bump would make every machine reinstall for nothing. Say so in the PR's Version section.
+  Two open pull requests must not bump the same plugin to the same version: identical version lines merge without a conflict, so the second one to merge would never reach installed copies. Check the open PRs' versions first, and take the next number after theirs.
 - For the architect plugin, run `python3 plugins/architect/skills/review/scripts/test_digest.py`.
 - If you change any plugin's hooks, run `python3 tests/test_hooks.py`.
 
