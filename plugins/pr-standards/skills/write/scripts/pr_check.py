@@ -56,13 +56,11 @@ STDIN_FILE = re.compile(rf"(?<![<>])<(?![<>&(])\s*({WORD})")
 CAT_INTO = re.compile(rf"(?:^|(?<=[;&|(`\n]))\s*cat((?:\s+{WORD})+?)\s*(?=\|(?!\|)|\)|`)")
 XARGS_FILE = re.compile(rf"\bxargs\b[^;&|\n]*?\s(?:-a\s*|--arg-file(?:=|\s+))({WORD})")
 MAX_FED = 8 << 20  # characters read of each such file
-# How a private name may be written: between its words any spacing or none (spaces of any kind, line breaks, any
-# dash, an underscore, an invisible zero-width space or soft hyphen, markdown's * ` ~ around one word), and, around
-# it, anything but a Latin letter (a digit, punctuation, a space, other scripts), or a capital where CamelCase starts
-# the next word. A small letter right before or after it makes another word: squillfeather isn't Quillfeather.
+# How a private name may be written: in any capitals, with any spacing or none between any two of its characters
+# (spaces of any kind, line breaks, any dash, an underscore, an invisible zero-width space or soft hyphen, markdown's
+# * ` ~), and whatever surrounds it. The owner's rule: hold it everywhere, even inside a longer word
+# (labquillfeather.local, Quillfeathers), and rewrite the odd ordinary word that holds one.
 NAME_SPACING = r"[\s_*`~\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d\u00ad\u200b-\u200f\u2060-\u2064\ufeff]*"
-NAME_START = r"(?:(?<![A-Za-z])|(?<=(?-i:[a-z]))(?=(?-i:[A-Z])))"
-NAME_END = r"(?:(?![A-Za-z])|(?<=(?-i:[a-z]))(?=(?-i:[A-Z])))"
 # bash's $'...' strings, whose \n is a line break
 ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 
@@ -350,10 +348,10 @@ def private_names():
         if not line:
             continue
         name, _, instead = (p.strip() for p in line.partition("=>"))
-        words = [re.escape(w) for w in re.split(r"[\s_-]+", name) if w]
-        if words:
-            # whole names, any case, any spacing or none between the words, a plural allowed (NAME_SPACING)
-            out.append((re.compile(NAME_START + NAME_SPACING.join(words) + "s?" + NAME_END, re.I), name, instead))
+        letters = "".join(re.split(r"[\s_-]+", name))
+        if letters:
+            # the name's characters in order, any case, with any spacing or none between them (NAME_SPACING)
+            out.append((re.compile(NAME_SPACING.join(re.escape(c) for c in letters), re.I), name, instead))
     return out
 
 

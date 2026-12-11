@@ -319,8 +319,7 @@ class Private(Names):
 
     def test_only_whole_names_and_only_publishing_commands(self):
         for cmd in ("git commit -qm 'docs: the Bluefin session and its pulses'",  # the experiment, not the machine
-                    "git commit -qm 'ghost-zeta and bluefinrigging'",  # parts of longer words (since 0.1.8:
-                    # host-zetas2 and bluefinrig are the names glued to a number or written without spacing: held)
+                    "git commit -qm 'the host has a zeta index; Bluefin and the rig'",  # its words, apart
                     "grep -r 'Bluefin rig' docs/",  # reading isn't publishing
                     "cat notes-on-host-zeta.txt"):
             self.assertIsNone(self.held(cmd), cmd)
@@ -647,8 +646,14 @@ class Spellings(Names):
         for text in ("the **Bluefin** rig", "`bluefin`-`rig`", "*Bluefin* *rig*", "~~host~~-zeta"):
             self.assertIsNotNone(self.private(f"gh pr comment 3 --body '{text}'"), text)
 
-    def test_inside_a_longer_word_it_still_goes_through(self):
-        for text in ("ghost-zeta", "bluefinrigging", "the Bluefin session", "rehost-zeta", "bluefinriggers"):
+    def test_inside_a_longer_word_it_is_held_too(self):
+        # the owner's rule since 0.1.8: a name is held everywhere, even glued to small letters (a host name such as
+        # labhost-zeta.local); an ordinary word that holds one is rewritten
+        for text in ("ghost-zeta", "bluefinrigging", "rehost-zeta", "bluefinriggers", "labbluefinrig.local"):
+            self.assertIn("private name", self.private(f"git commit -m 'ran on {text}'"), text)
+
+    def test_its_words_apart_go_through(self):
+        for text in ("the Bluefin session", "a host, then zeta", "Bluefin; then the rig"):
             self.assertIsNone(self.private(f"git commit -m 'ran on {text}'"), text)
 
     def test_text_in_json_is_read_as_it_is_published(self):
