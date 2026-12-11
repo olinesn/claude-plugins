@@ -1042,6 +1042,8 @@ EVENT_FIELDS = {
                                  "verdict": REVIEW_VERDICTS}],
                    "followup?": [{"finding": str, "status": FOLLOWUP_STATUSES}]},
     "redteam.finding": {"id": str, "lens": str, "severity": str, "verdict": REDTEAM_VERDICTS, "area": str},
+    # a review that was a test (a fresh-session check's), left out of `agentops reviews`, metrics and retros
+    "review.exclude": {"review": str, "reason": str},
 }
 EVENT_SHAPES = {
     "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep", "focus": "<text>" (optional), '
@@ -1052,6 +1054,7 @@ EVENT_SHAPES = {
                   '(none on a first review)}',
     "redteam.finding": '{"id": "<lens>-<n>", "lens": "inputs|environment|lifecycle|contract", "severity": "S1..S4", '
                        '"verdict": "confirmed|rejected|duplicate|needs-human", "area": "<the area attacked>"}',
+    "review.exclude": '{"review": "<the review.run event id>", "reason": "<why it is not a real review>"}',
 }
 JSON_KINDS = {str: "a string", dict: "an object", list: "a list", bool: "true/false", int: "a number",
               float: "a number", type(None): "null"}
@@ -1201,13 +1204,20 @@ NOT_FOLLOWED = ("not done", "not followed")
 ANSWERED = ("answered",)
 
 
+def excluded_reviews(events):
+    """Ids of the review.run events that a review.exclude event names: test reviews, not real ones."""
+    return {(e.get("data") or {}).get("review") for e in events if e.get("type") == "review.exclude"}
+
+
 def review_records(reg, days=None):
     """The architect's reviews (review.run events), oldest first, each finding with the latest status a later review
     of the same session gave it (its "followup" list), or None when no later review looked. Finding ids carry the
     review's number in its session (R2.C1: the second review's first course correction), so a later review can follow
     up on any earlier one."""
     since = iso(now() - dt.timedelta(days=days)) if days else None
-    evs = sorted((e for e in load_all(reg, "events", None) if e.get("type") == "review.run"),
+    every = load_all(reg, "events", None)
+    tests = excluded_reviews(every)
+    evs = sorted((e for e in every if e.get("type") == "review.run" and e.get("id") not in tests),
                  key=lambda e: (e.get("at", ""), e.get("id", "")))
     by_session = defaultdict(list)
     for e in evs:
@@ -1433,7 +1443,7 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     if not subs:
         out.append(("??", "no architect subagent in the trace"))
     elif any(s.get("ran_on") is None for s in subs):
-        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.19)"))
+        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.18)"))
 
     # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
     # back as a message is shown by the app's "Report from subagent" card; the reply says so)
@@ -1562,6 +1572,12 @@ def cmd_fresh_check(a):
     released = released_versions(a.plugins_repo) if a.plugins_repo else fetched_versions(trace)
     results = fresh_check(trace, text, events, a.reviews, a.mode, released)
     verdict = fresh_verdict(results)
+    if not a.session:
+        # found by its marker, so a test session: its reviews are left out of `agentops reviews`, metrics and retros
+        done = excluded_reviews(load_all(reg, "events", None))
+        for e in events:
+            if e.get("id") not in done:
+                record_event(reg, "review.exclude", {"review": e["id"], "reason": f"fresh-session check ({a.marker})"})
     if a.json:
         print(json.dumps({"session": trace.get("id"), "verdict": verdict, "reviews": [
             {"id": e.get("id"), "at": e.get("at")} for e in sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))],

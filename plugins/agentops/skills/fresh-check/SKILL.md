@@ -53,6 +53,7 @@ This check repeats that hand test with nobody around. It takes about 3 minutes a
    - It reads that session's `review.run` records and fetches the plugins repo, to compare against the marketplace on its default branch.
    - It prints one line per check (`ok`, `FAIL`, `warn`, `??` for no data, `--` for not recorded), then **PASS**, **FAIL** or **INCOMPLETE**. The exit code is 0, 1 or 2.
    - "No trace … yet" means the session's last push hasn't landed: wait a minute and run it again.
+   - It records each review it checked as a test (`review.exclude`, once per review), so they're left out of `agentops reviews`, metrics and retros. They're pushed with this session's next registry sync.
 
 5. **Before calling a FAIL a plugin bug,** read the evidence:
    - The trace keeps only 1,500 characters of each reply. For a "shown" failure, read the session's full final messages with `list_events` (`kinds: ["assistant"]`), and check that no finding id or Executor response is in the part the digest cut.
@@ -74,7 +75,7 @@ This check repeats that hand test with nobody around. It takes about 3 minutes a
 |---|---|---|
 | Two `review.run` records for the session | Fewer or more | A review that wasn't recorded |
 | Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1 | The next review numbered 1 again |
-| Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.19, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
+| Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.18, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
 | Shown and answered | After the report arrived, the reply before the turn's next step neither points to the report card (or pastes the report) nor answers each finding id | A report recorded without being shown; findings not answered by id |
 | Recorded after the relay | **warn**: recorded before the reply that answers it (the review skill says to record last) | The order the review skill asks for |
 | Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch | A cached container's stale plugins |

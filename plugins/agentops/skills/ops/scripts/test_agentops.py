@@ -395,6 +395,22 @@ class AgentOps(unittest.TestCase):
         # a declined finding left undone isn't a missed one
         self.assertEqual([x["claim"] for x in s["not_followed"]], ["cache the build"])
 
+    def test_a_review_marked_as_a_test_is_left_out(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-x")
+        data = {"architect": "0.1.15", "mode": "quick", "reviewer": {"model": "m", "effort": "medium"},
+                "findings": [{"id": "R1.C1", "kind": "correction", "severity": "minor", "confidence": "checked",
+                              "claim": "c", "verdict": "adopt"}]}
+        test_id = self.ops("event", "review.run", "--data", json.dumps(data), env=env).stdout.strip()
+        self.ops("event", "review.run", "--data", json.dumps(data), env=env)
+        self.assertEqual(json.loads(self.ops("reviews", "--json").stdout)["summary"]["reviews"], 2)
+        r = self.ops("event", "review.exclude", "--data", json.dumps({"review": test_id}), check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Missing: reason", r.stderr)
+        self.ops("event", "review.exclude", "--data", json.dumps({"review": test_id, "reason": "a test"}))
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        self.assertEqual(out["summary"]["reviews"], 1)
+        self.assertNotIn(test_id, [x["id"] for x in out["reviews"]])
+
     def test_reviews_follow_up_only_earlier_reviews_of_a_known_session(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-4")
         f = self.finding
@@ -906,6 +922,19 @@ class AgentOps(unittest.TestCase):
         self.assertIn("ran on claude-sonnet-5-5 at medium (3 replies)", out)
         self.assertIn("plugins match", out)
         self.assertTrue(out.rstrip().endswith("PASS"), out)
+
+    def test_fresh_check_marks_its_reviews_as_tests_once(self):
+        # a fresh-session check's reviews are tests: left out of `agentops reviews` and metrics, and marked only once
+        self.assertEqual(json.loads(self.ops("reviews", "--json").stdout)["summary"]["reviews"], 0)
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(self.ops("reviews", "--json").stdout)["summary"]["reviews"], 0)
+        self.assertEqual(json.loads(self.ops("metrics", "--json").stdout)["reviews"]["reviews"], 0)
+        self.ops("fresh-check", "--marker", "fsc-test-1", "--no-pull", check=False)
+        marks = [e for e in (json.load(open(f)) for f in glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json")))
+                 if e["type"] == "review.exclude"]
+        self.assertEqual(len(marks), 2)
+        self.assertTrue(all("fresh-session check (fsc-test-1)" == e["data"]["reason"] for e in marks))
 
     def test_fresh_check_fails_a_hand_back_recorded_unshown_and_numbered_1_again(self):
         # the bug fixed in architect 0.1.13: the first report, handed back, was recorded with nothing said to the
