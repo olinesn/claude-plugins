@@ -30,6 +30,8 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 | standard | most reviews (no mode word) | Opus 5.5 at High |
 | deep | a plan that is costly to undo, or work that went wrong | Fable 5.2 at High, with a second opinion from Opus 5.5 at High; findings both raise are the most reliable |
 
+**An outside opinion (off by default).** Deep reviews can also ask a model from another provider, through its command-line tool. It's off unless you turn it on, per machine: put one line naming a command that reads a prompt on standard input and prints its answer in `~/.claude/architect-outside-reviewer`, or set `ARCHITECT_OUTSIDE_REVIEWER`. Check the tool's documentation for the flags that make it read standard input. The command receives the architect's rubric and the session's digest: what you typed and what the tools printed, **not redacted**. Turning it on sends that to the provider that runs the model, so do it only on machines and for work where that's fine. `skills/review/scripts/outside_opinion.py` does the sending; it prints `off` when nothing is set.
+
 Every finding has an id (`R2.C1`: the second review's first course correction), a severity (critical, important or minor) and a confidence (checked or inferred). Inferred minor findings are left out.
 
 **Records and retro.** With the agentops plugin and a registry, each review is recorded as a `review.run` event: its findings, the executor's verdict on each, and, from the next review in the same session, what became of the last one's findings. `agentops reviews` shows the follow-through and answer rates. `/architect:retro [days]` reads a period's reviews, checks follow-through itself where no later review did (from the sessions' redacted digests), and reports what wasn't carried out, problems that recur across sessions, and where the reviewer is weak. It can run as a weekly scheduled task.
@@ -63,6 +65,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `skills/retro/SKILL.md` | The `/architect:retro` command |
 | `skills/review/SKILL.md` | The `/architect:review` command |
 | `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
+| `skills/review/scripts/outside_opinion.py` | The opt-in outside opinion for deep reviews; prints `off` unless this machine names a command |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), reports the model and effort of the session and each subagent, and caps the size |
 
 `digest.py` can also run on its own, as a quick look back at any session:
