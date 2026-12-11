@@ -46,6 +46,8 @@ jobs:
         run: python plugins/fuzz/skills/run/scripts/test_fuzz.py
       - name: pr-standards
         run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
+      - name: pr-standards properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_pr_check_properties.py
       - name: hooks
         run: python tests/test_hooks.py
 
