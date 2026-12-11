@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Tests for answer_check.py, the hook that holds a review's record until each finding is answered by id.
+Run: python3 test_answer_check.py"""
+import json, os, subprocess, sys, tempfile, time, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CHECK = os.path.join(HERE, "answer_check.py")
+IDS = ["R1.C1", "R1.S1", "R1.T1"]
+RECORD = {"architect": "0.1.17", "mode": "quick", "focus": "general review",
+          "reviewer": {"model": "sonnet", "effort": "medium"},
+          "findings": [{"id": i, "kind": "correction", "severity": "minor", "confidence": "checked",
+                        "claim": "a claim", "verdict": "adopt"} for i in IDS],
+          "followup": [{"finding": "R0.C9", "status": "done"}]}
+REPORT = "## Findings\n**R1.C1** one\n**R1.S1** two\n**R1.T1** three"
+ANSWER = "## Executor response\n- **R1.C1**: adopt.\n- **R1.S1**: decline, because.\n- **R1.T1**: needs your call."
+
+
+def user(text, **kw):
+    return dict({"type": "user", "message": {"role": "user", "content": text}}, **kw)
+
+
+def says(text):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def calls(name, tid, inp):
+    return {"type": "assistant", "message": {"role": "assistant",
+                                             "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}}
+
+
+def result(tid, text):
+    return user([{"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": text}]}])
+
+
+def hand_back(text):
+    # how a report that arrives mid-turn is written: a queued command attachment
+    return {"type": "attachment", "attachment": {"type": "queued_command",
+                                                 "prompt": f'<agent-message from="a1b2c3">\n{text}\n</agent-message>'}}
+
+
+def started():
+    return [user("please review"), calls("Agent", "t1", {"subagent_type": "architect:architect", "prompt": "brief"}),
+            result("t1", "This agent's report was delivered to you as a message.")]
+
+
+class AnswerCheck(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.file = os.path.join(self.dir, "architect-review-123.json")
+        with open(self.file, "w") as f:
+            json.dump(RECORD, f)
+        self.command = f"python3 agentops.py event review.run --data-file {self.file}"
+
+    def hook(self, entries, command=None, transcript=True, raw=None):
+        path = os.path.join(self.dir, "t.jsonl")
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        event = {"tool_name": "Bash", "tool_input": {"command": command or self.command},
+                 "transcript_path": path if transcript else os.path.join(self.dir, "none.jsonl"), "cwd": self.dir}
+        r = subprocess.run([sys.executable, CHECK, "hook"], input=raw if raw is not None else json.dumps(event),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
+
+    def test_recording_straight_after_a_hand_back_is_held(self):
+        # what a fresh-session check caught: the report arrived, the session said it would record, and recorded
+        held = self.hook(started() + [hand_back(REPORT), says("Now I'll record the review."), calls("Bash", "t2", {})])
+        self.assertIn("R1.C1, R1.S1, R1.T1", held)
+        self.assertIn("Executor response", held)
+
+    def test_answering_each_id_lets_it_through(self):
+        self.assertIsNone(self.hook(started() + [hand_back(REPORT), says(ANSWER)]))
+
+    def test_only_the_unanswered_ids_are_named(self):
+        held = self.hook(started() + [hand_back(REPORT), says("- **R1.C1**: adopt.\n- R1.T1: decline.")])
+        self.assertIn("findings R1.S1 have no answer", held)
+        self.assertNotIn("R1.C1", held)
+
+    def test_ids_in_a_tool_call_or_thinking_are_not_answers(self):
+        ask = calls("AskUserQuestion", "t3", {"questions": [{"question": "R1.C1 R1.S1 R1.T1?"}]})
+        thinking = {"type": "assistant", "message": {"role": "assistant",
+                                                     "content": [{"type": "thinking", "thinking": ANSWER}]}}
+        held = self.hook(started() + [hand_back(REPORT), thinking, ask, calls("Bash", "t4", {"command": ANSWER})])
+        self.assertIn("R1.C1, R1.S1, R1.T1", held)
+
+    def test_a_longer_id_does_not_answer_a_shorter_one(self):
+        held = self.hook(started() + [hand_back(REPORT), says("R1.C10 adopt. R1.S1 adopt. R1.T1 adopt. XR1.C1")])
+        self.assertIn("findings R1.C1 have", held)
+
+    def test_a_report_in_the_agent_result_counts(self):
+        entries = [user("review"), calls("Agent", "t1", {"prompt": "brief"}), result("t1", REPORT)]
+        self.assertIn("R1.C1", self.hook(entries + [says("Recording it.")]))
+        self.assertIsNone(self.hook(entries + [says(ANSWER)]))
+
+    def test_a_report_in_a_task_notification_counts(self):
+        note = user(f"<task-notification>\n<task-id>a1b2c3</task-id>\n<result>{REPORT}</result>\n</task-notification>")
+        self.assertIn("R1.T1", self.hook(started() + [note, says("Recording it.")]))
+        self.assertIsNone(self.hook(started() + [note, says(ANSWER)]))
+
+    def test_answers_written_before_the_report_do_not_count(self):
+        # the report is the first place the ids show up; the session's words before it answer nothing
+        entries = [says("R1.C1 R1.S1 R1.T1")] + started() + [hand_back(REPORT), says("Recording it.")]
+        self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(entries))
+
+    def test_the_users_reply_naming_an_id_does_not_ask_for_answers_again(self):
+        entries = started() + [hand_back(REPORT), says(ANSWER), user("R1.T1: yes, go ahead"), says("Done.")]
+        self.assertIsNone(self.hook(entries))
+
+    def test_a_later_report_naming_an_id_does_not_ask_for_answers_again(self):
+        # a helper sent to carry out R1.S1 reports back naming it: the review's own report is still where answers start
+        entries = started() + [hand_back(REPORT), says(ANSWER), hand_back("Done: R1.S1 is fixed."), says("Recording.")]
+        self.assertIsNone(self.hook(entries))
+
+    def test_a_compact_summary_is_not_the_report(self):
+        # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
+        summary = user(f"This session is being continued. <agent-message from=\"x\"> {REPORT}", isCompactSummary=True)
+        self.assertIsNone(self.hook([summary, says("Recording it now.")]))
+
+    def test_a_record_in_the_command_itself_is_read(self):
+        # the file written by a heredoc in the same command doesn't exist yet when the hook runs
+        heredoc = (f"cat > {self.dir}/new.json <<'EOF'\n{json.dumps(RECORD)}\nEOF\n"
+                   f"python3 agentops.py event review.run --data-file {self.dir}/new.json")
+        inline = f"python3 agentops.py event review.run --data {json.dumps(json.dumps(RECORD))}"
+        for command in (heredoc, inline):
+            held = self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=command)
+            self.assertIn("R1.C1, R1.S1, R1.T1", held, command[:60])
+            self.assertNotIn("R0.C9", held)  # a follow-up line names an earlier review's finding, not this one's
+
+    def test_a_data_file_named_with_the_shells_process_id_is_found(self):
+        old = os.path.join(self.dir, "architect-review-1.json")
+        with open(old, "w") as f:
+            json.dump(dict(RECORD, findings=[]), f)
+        os.utime(old, (time.time() - 60, time.time() - 60))
+        command = f"python3 agentops.py event review.run --data-file {self.dir}/architect-review-$$.json"
+        self.assertIn("R1.C1", self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=command))
+
+    def test_it_lets_the_command_through_when_it_cannot_tell(self):
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        self.assertIsNone(self.hook(unanswered, command="python3 agentops.py event review.exclude --data '{}'"))
+        self.assertIsNone(self.hook(unanswered, command="agentops event review.run --data-file /no/such.json"))
+        self.assertIsNone(self.hook(unanswered, command="agentops event review.run --data-file $DIR/x.json"))
+        self.assertIsNone(self.hook(unanswered, transcript=False))
+        self.assertIsNone(self.hook(started() + [says("Recording it.")]))  # no report in this transcript
+        self.assertIsNone(self.hook(unanswered, raw="not json"))
+        with open(self.file, "w") as f:
+            json.dump(dict(RECORD, findings=[]), f)
+        self.assertIsNone(self.hook(unanswered))  # a review with no findings has nothing to answer
+
+    def test_it_is_wired_into_the_plugins_hooks(self):
+        with open(os.path.join(HERE, "..", "..", "..", "hooks", "hooks.json")) as f:
+            hooks = json.load(f)["hooks"]
+        bash = [h["command"] for g in hooks.get("PreToolUse", []) if g.get("matcher") == "Bash" for h in g["hooks"]]
+        self.assertEqual(bash, ['python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
