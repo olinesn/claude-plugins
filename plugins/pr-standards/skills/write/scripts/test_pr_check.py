@@ -621,12 +621,11 @@ class NamesFile(Base):
         for text in ("quill feather", "Quill_Feather", "quill-feather", "QUILL  FEATHER"):
             self.assertIsNotNone(self.private(f"git commit -m 'ran on {text}'"), text)
 
-    def test_any_capitals_but_only_whole_words(self):
+    def test_any_capitals(self):
+        # whether a name inside a longer word is held changed in pr-standards 0.1.8, whose own tests cover it
         self.names("Zorblax rig\nquillfeather\n")
         for text in ("zorblax rig", "ZORBLAX RIG", "QuillFeather", "QUILLFEATHER's logs"):
             self.assertIsNotNone(self.private(f'git commit -m "ran on the {text}"'), text)
-        for text in ("xzorblax rig", "squillfeather", "quillfeathered"):  # parts of longer words
-            self.assertIsNone(self.private(f'git commit -m "ran on the {text}"'), text)
 
 
 class GapsFound(Names):

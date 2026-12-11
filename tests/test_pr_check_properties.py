@@ -1,6 +1,6 @@
 """Property tests for pr-standards' private-name check (plugins/pr-standards/skills/write/scripts/pr_check.py).
 
-The owner's rule: a private name is held whatever surrounds it, in any capitals or spacing. Hypothesis writes each
+The owner's rule: a private name is held wherever it appears, in any capitals or spacing, even inside a longer word. Hypothesis writes each
 name in many capitals and spacings, puts it in the places a session writes text (markdown, code spans, paths, URLs,
 host names, possessives, plurals, punctuation, line breaks), and compares the hook with ref_holds below, a
 deliberately plain matcher of the same rule. Then it sends such text through check() in the tool calls that publish
@@ -12,7 +12,7 @@ Made-up names only (this repo is public): the hook reads NAMES_FILE below, never
     python -m pytest -q -p no:cacheprovider tests/test_pr_check_properties.py
     HYPOTHESIS_PROFILE=explore python -m pytest -q -p no:cacheprovider tests/test_pr_check_properties.py
 """
-import itertools, json, os, re, shlex, string, sys, tempfile, unicodedata
+import contextlib, json, os, re, shlex, sys, tempfile, unicodedata
 
 import pytest
 from hypothesis import assume, example, given, strategies as st
@@ -33,21 +33,30 @@ with open(NAMES_FILE, "w", encoding="utf-8") as f:
     f.write("".join(f"{n} => a made-up stand-in\n" for n in NAMES))
 
 
-@pytest.fixture(autouse=True, scope="module")
-def made_up_names_only():
-    """Every test in this module reads NAMES_FILE, never the owner's list, and writes its log in TMP."""
+@contextlib.contextmanager
+def made_up_setup():
+    """The hook reads NAMES_FILE, never the owner's list, writes its log in TMP and asks GitHub nothing."""
     saved = {k: os.environ.get(k) for k in ("PR_STANDARDS_PRIVATE_NAMES", "CLAUDE_PROJECT_DIR")}
     os.environ["PR_STANDARDS_PRIVATE_NAMES"] = NAMES_FILE
     os.environ.pop("CLAUDE_PROJECT_DIR", None)  # the session's folder is the event's cwd, not this checkout
     home, pr_check.HOME = pr_check.HOME, os.path.join(TMP, "home")
     remote, pr_check.remote_template = pr_check.remote_template, lambda repo: None  # no gh calls to GitHub
-    yield
-    pr_check.HOME, pr_check.remote_template = home, remote
+    try:
+        yield
+    finally:
+        pr_check.HOME, pr_check.remote_template = home, remote
     for k, v in saved.items():
         if v is None:
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+
+
+@pytest.fixture(autouse=True, scope="module")
+def made_up_names_only():
+    """Every test in this module runs with made_up_setup()."""
+    with made_up_setup():
+        yield
 
 
 def hook_patterns():
@@ -64,41 +73,10 @@ def separator(c):
     return c.isspace() or c in "_*`~\u2212" or unicodedata.category(c) in ("Pd", "Cf")
 
 
-def camel(before, after):
-    """A small letter, then a capital: where CamelCase starts a word (MyZorblaxRig, QuillfeatherNotes)."""
-    return before in string.ascii_lowercase and after in string.ascii_uppercase
-
-
-def starts(text, i):
-    """Whether a name may start at text[i]: at the text's start, after anything but a letter (a digit,
-    punctuation, a space), or where CamelCase starts a word. After a small letter it is part of another word."""
-    return i == 0 or not text[i - 1].isalpha() or camel(text[i - 1], text[i])
-
-
-def ends(text, e):
-    """Whether a name may end before text[e]: likewise, at the text's end, before anything but a letter, or where
-    CamelCase starts the next word (ZorblaxRigLogs)."""
-    return e >= len(text) or not text[e].isalpha() or camel(text[e - 1], text[e])
-
-
 def ref_holds(name, text):
-    """The owner's rule, plainly: drop the spacing, compare in small letters, and look for the name's words in
-    order with spacing (or none) only between them, as a whole name, a plural `s` allowed."""
-    words = [w.lower() for w in re.split(r"[\s_-]+", name) if w]
-    cuts = set(itertools.accumulate(len(w) for w in words[:-1]))  # where spacing may go in the joined name
-    target = "".join(words)
-    kept = [(c.lower() if len(c.lower()) == 1 else c, k) for k, c in enumerate(text) if not separator(c)]
-    letters = "".join(c for c, _ in kept)
-    start = letters.find(target)
-    while start >= 0:
-        at = [k for _, k in kept[start:start + len(target)]]
-        spaced_between_words_only = all(at[p + 1] == at[p] + 1 or p + 1 in cuts for p in range(len(at) - 1))
-        i, j = at[0], at[-1] + 1
-        plural = [j + 1] if text[j:j + 1] in ("s", "S") else []
-        if spaced_between_words_only and starts(text, i) and any(ends(text, e) for e in [j] + plural):
-            return True
-        start = letters.find(target, start + 1)
-    return False
+    """The owner's rule, plainly: drop the spacing, compare in small letters, and look for the name anywhere."""
+    target = "".join(re.split(r"[\s_-]+", name)).lower()
+    return target in "".join(c.lower() for c in text if not separator(c))
 
 
 # ---------------------------------------------------------------- generators
@@ -151,12 +129,35 @@ def name_in_text(draw, names=NAMES):
 
 # ---------------------------------------------------------------- the matcher
 
-# Misses found by fuzzing, each pinned below with its finding id. The fix (pr-standards 0.1.8) removes these marks.
+# Misses found by fuzzing, each pinned below with its finding id, and fixed in pr-standards 0.1.8. Each property is
+# expected to fail only while the hook still misses one of its pinned cases: the fix and these tests came in separate
+# pull requests, and a mark that is strict either way would turn CI red at whichever merge changed the answer.
 MISSES = ("fuzz-1..6: a name split by a Unicode dash or an invisible character, written with no spacing, glued to a "
           "number or a CamelCase word, or with markdown around one of its words is not held")
+PINNED_TEXT = [
+    ("Zorblax rig", "Measured on the Zorblax\u2013rig today."),  # fuzz-1: an en dash
+    ("Zorblax rig", "zorblax\u00adrig"),  # fuzz-2: a soft hyphen
+    ("host-vexil", "ssh hostvexil.local"),  # fuzz-3: no spacing
+    ("Zorblax rig", "ZorblaxRig"),  # fuzz-3: CamelCase
+    ("host-vexil", "ran on host-vexil01 overnight"),  # fuzz-4: a number after it
+    ("Quillfeather", "see QuillfeatherNotes.md"),  # fuzz-5: the start of a CamelCase word
+    ("Zorblax rig", "the **Zorblax** rig"),  # fuzz-6: markdown around one word
+    ("Quillfeather", "labquillfeather.local"),  # the owner's rule: inside a longer word too
+]
+PINNED_CALLS = [
+    (("Zorblax rig", "Ran on:\nZorblax rig"), "mcp create_pull_request"),  # fuzz-7: JSON's \n
+    (("Zorblax rig", "\u201cZorblax rig\u201d"), "gh api pulls --input"),  # fuzz-7: JSON's \u201c
+    (("Zorblax rig", "Ran on:\nZorblax rig"), "git commit -m $'...'"),  # fuzz-8: bash's $'...\n...'
+    (("host-vexil", "ran on host-vexil01 overnight"), "gh api pulls -f body"),  # fuzz-4, end to end
+]
 
 
-@pytest.mark.xfail(strict=True, reason=MISSES)
+def misses_a_pinned_text():
+    with made_up_setup():
+        return any(not hook_patterns()[name].search(text) for name, text in PINNED_TEXT)
+
+
+@pytest.mark.xfail(misses_a_pinned_text(), strict=True, reason=MISSES + ", not yet fixed")
 @given(name_in_text())
 @example(("Zorblax rig", "measured on the zorblax rig")).via("the plain case")
 @example(("Quillfeather", "QuillFeathers' logs")).via("any capitals, a plural")
@@ -168,6 +169,7 @@ MISSES = ("fuzz-1..6: a name split by a Unicode dash or an invisible character, 
 @example(("host-vexil", "ran on host-vexil01 overnight")).via("fuzz-4: a number after it")
 @example(("Quillfeather", "see QuillfeatherNotes.md")).via("fuzz-5: the start of a CamelCase word")
 @example(("Zorblax rig", "the **Zorblax** rig")).via("fuzz-6: markdown around one word")
+@example(("Quillfeather", "labquillfeather.local")).via("the owner's rule: inside a longer word too")
 def test_the_hook_holds_a_name_exactly_when_the_rule_does(case):
     """In any capitals or spacing, whatever surrounds it: the hook's pattern for a name matches text exactly when
     the plain reference does."""
@@ -175,16 +177,17 @@ def test_the_hook_holds_a_name_exactly_when_the_rule_does(case):
     assert bool(hook_patterns()[name].search(text)) == ref_holds(name, text), (name, text)
 
 
+@pytest.mark.xfail(misses_a_pinned_text(), strict=True, reason="before 0.1.8 a name glued to small letters went "
+                   "through, not yet fixed")
 @given(st.sampled_from(NAMES), st.sampled_from(["", "x", "s", "ing", "ian", "ed"]),
-       st.sampled_from(["", "x", "s", "un", "re"]))
-def test_a_name_inside_a_longer_small_letter_word_is_not_held(name, after, before):
-    """Glued to small letters on both sides it is another word (squillfeather, zorblaxian), not the name; a
-    plural `s` alone still is the name."""
+       st.sampled_from(["", "x", "s", "un", "re", "lab"]))
+def test_a_name_inside_a_longer_word_is_held(name, after, before):
+    """Glued to small letters on either side (squillfeather, zorblaxian, labhostvexil) it is still held: the owner
+    chose to rewrite the odd ordinary word that holds a name rather than let a host name through."""
     words = [w.lower() for w in re.split(r"[\s_-]+", name) if w]
     text = f"see {before}{' '.join(words)}{after} here"
-    expected = before == "" and after in ("", "s")
-    assert ref_holds(name, text) == expected
-    assert bool(hook_patterns()[name].search(text)) == expected, text
+    assert ref_holds(name, text)
+    assert hook_patterns()[name].search(text), text
 
 
 # ---------------------------------------------------------------- end to end, through check()
@@ -242,8 +245,14 @@ def held_for_a_name(event):
     return bool(answer) and "private name" in answer["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-@pytest.mark.xfail(strict=True, reason=MISSES + "; fuzz-7: in JSON (MCP tools' arguments, gh api --input files) "
-                   "a name after a line break or a non-ASCII character is not held; fuzz-8: nor after \\n in $'...'")
+def misses_a_pinned_call():
+    with made_up_setup():
+        return any(not held_for_a_name(CALLS[form](text)) for (_, text), form in PINNED_CALLS)
+
+
+@pytest.mark.xfail(misses_a_pinned_call(), strict=True,
+                   reason=MISSES + "; fuzz-7: in JSON (MCP tools' arguments, gh api --input files) a name after a line "
+                   "break or a non-ASCII character is not held; fuzz-8: nor after \\n in $'...'; not yet fixed")
 @given(name_in_text(), st.sampled_from(sorted(CALLS)))
 @example(("Zorblax rig", "Ran on:\nZorblax rig"), "mcp create_pull_request").via("fuzz-7: JSON's \\n")
 @example(("Zorblax rig", "\u201cZorblax rig\u201d"), "gh api pulls --input").via("fuzz-7: JSON's \\u201c")
@@ -257,10 +266,10 @@ def test_a_name_the_rule_holds_is_held_in_every_call_that_publishes_it(case, for
 
 
 @given(st.sampled_from(["Measured on the bench today.", "Ran on the rig, then again.", "see the feather docs",
-                        "host vexing issue", "the zorblaxian era", "a quillfeathered pen", "tarrowing",
-                        "Pell's notes on the\nrig"]),
+                        "host vexing issue", "the zorblaxian era", "a quill, feathered", "tarrowing",
+                        "Pell's notes on the\nrig", "Zorblax; then the rig", "the host, vexil said"]),
        st.sampled_from(sorted(CALLS)))
 def test_text_without_a_name_is_not_held_for_one(text, form):
-    """No call is denied for a name that isn't there: its words apart, or inside a longer word."""
+    """No call is denied for a name that isn't there: its words apart, with something other than spacing between."""
     assert not any(ref_holds(n, text) for n in NAMES)
     assert not held_for_a_name(call(form, text)), (form, text)
