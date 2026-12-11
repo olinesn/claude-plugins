@@ -61,6 +61,32 @@
           "note": "found blind on the earlier commit, before #537"
         }
       ]
+    },
+    {
+      "id": "architect-handback-report-not-counted",
+      "repo": "olinesn/claude-plugins",
+      "commit": "eff34714f82d7d291bd96ed089874b8c64ba9360",
+      "target": "plugins/architect/skills/review/scripts/digest.py (how a session transcript is read and what is reported about the session)",
+      "bug": "An architect report that comes back outside the Agent tool's result (a hand-back message, after a change in the app) is never counted: the session's next review is numbered 1 instead of 2, and the report is clipped to 300 characters as if it were an ordinary event",
+      "fixed_by": "https://github.com/olinesn/claude-plugins/pull/45",
+      "first_found_by": "the owner, in a live test of #44 in a fresh cloud session",
+      "for": [
+        "redteam"
+      ],
+      "results": [
+        {
+          "plugin": "redteam@0.1.7",
+          "date": "2026-12-11",
+          "found": true,
+          "note": "found blind as lifecycle-4 (a review whose report arrives out of band and is never relayed is neither counted nor kept whole; reproducer failed 3 of 3), but the verifier left it as needs-human rather than confirmed"
+        },
+        {
+          "plugin": "fuzz@0.1.1",
+          "date": "2026-12-11",
+          "found": false,
+          "note": "same blind run: 7 properties, 1 new bug found (user text clipped at 4000 characters), not this one"
+        }
+      ]
     }
   ]
 }
