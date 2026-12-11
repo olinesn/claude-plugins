@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import glob, json, os, subprocess, sys, tempfile, textwrap, unittest
+import glob, json, os, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -249,6 +249,63 @@ class AgentOps(unittest.TestCase):
         self.assertIn("claude-opus-5-5  effort medium  per-turn medium  (2 replies)", out)
         self.assertIn("claude-x  effort ?  per-turn ?", out)  # older transcripts don't record effort
         self.assertIn("subagent redteam:verifier: verify", out)
+
+    def cloud_checkout(self, url=None):
+        """A checkout of the registry, as a cloud session has it, named in the config; the init's clone removed."""
+        checkout = os.path.join(self.tmp, "checkout")
+        subprocess.run(["git", "clone", "-q", self.remote, checkout], check=True)
+        if url:
+            subprocess.run(["git", "-C", checkout, "remote", "set-url", "origin", url], check=True)
+        cfg = os.path.join(self.home, ".agentops", "config.json")
+        json.dump(dict(json.load(open(cfg)), registry=checkout), open(cfg, "w"))
+        subprocess.run(["rm", "-rf", self.reg])
+        return checkout
+
+    def test_a_failed_private_clone_is_logged_and_leaves_nothing_behind(self):
+        # A clone that fails (or is cut off) must not leave a half-made registry for the next hook to use
+        checkout = self.cloud_checkout(url=os.path.join(self.tmp, "no-such-remote.git"))
+        path = self.write_session("c-3", sub=False)
+        cloud = dict(self.env, CLAUDE_CODE_REMOTE="true")
+        self.ops("hook", "stop", stdin=json.dumps({"session_id": "c-3", "transcript_path": path, "cwd": self.tmp}),
+                 env=cloud)
+        agentops_home = os.path.join(self.home, ".agentops")
+        self.assertFalse(os.path.exists(os.path.join(agentops_home, "registry")))
+        self.assertEqual(glob.glob(os.path.join(agentops_home, "registry.tmp-*")), [])
+        log = open(os.path.join(agentops_home, "hook.log")).read()
+        self.assertIn("private clone failed", log)
+        self.assertIn(checkout, log)
+
+    def test_a_partial_clone_left_by_a_killed_hook_is_cleared(self):
+        self.cloud_checkout()
+        stale = os.path.join(self.home, ".agentops", "registry.tmp-1")
+        os.makedirs(os.path.join(stale, ".git"))
+        os.utime(stale, (time.time() - 3600, time.time() - 3600))
+        path = self.write_session("c-4", sub=False)
+        cloud = dict(self.env, CLAUDE_CODE_REMOTE="true")
+        self.ops("hook", "stop", stdin=json.dumps({"session_id": "c-4", "transcript_path": path, "cwd": self.tmp}),
+                 env=cloud)
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.isdir(os.path.join(self.home, ".agentops", "registry", ".git")))
+        self.assertTrue(any("c-4" in f for f in self.remote_files()))
+
+    def test_doctor_in_a_cloud_session_checks_the_clone_it_uses(self):
+        checkout = self.cloud_checkout()
+        path = self.write_session("c-5", sub=False)
+        cloud = dict(self.env, CLAUDE_CODE_REMOTE="true", CLAUDE_CODE_SESSION_ID="c-5")
+        self.ops("hook", "stop", stdin=json.dumps({"session_id": "c-5", "transcript_path": path, "cwd": self.tmp}),
+                 env=cloud)
+        out = self.ops("doctor", env=cloud, check=False).stdout
+        self.assertIn("registry clone: " + os.path.join(self.home, ".agentops", "registry"), out)
+        self.assertIn(f"cloud session: agentops works in its own clone; {checkout} is left as it was", out)
+        self.assertIn("registry on main, the remote's default branch", out)
+        self.assertIn("ok  registry clone: 0 unpushed commits, 0 changes not yet committed", out)
+        self.assertIn("this session ran on: claude-x at ? effort", out)
+
+    def test_doctor_flags_a_registry_on_another_branch(self):
+        # traces committed on a branch other than the remote's default are pushed where nothing reads them
+        subprocess.run(["git", "-C", self.reg, "checkout", "-q", "-b", "claude/side"], check=True)
+        out = self.ops("doctor", check=False).stdout
+        self.assertIn("NO  registry on claude/side, not the remote's default branch main", out)
 
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))

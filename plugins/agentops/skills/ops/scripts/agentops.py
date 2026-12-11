@@ -59,27 +59,60 @@ def registry_path(required=True):
     return p
 
 
+# Making the private clone must finish inside the hooks' own time limits (hooks.json: SessionStart 15 s, Stop 60 s),
+# or the hook is killed part-way. A depth-1 clone holds only the current files, so it stays small as history grows.
+CLONE_TIMEOUT = 10
+
+
+def hook_log(msg):
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        with open(os.path.join(HOME, "hook.log"), "a") as f:
+            f.write(f"{iso()} {msg}\n")
+    except OSError:
+        pass
+
+
 def private_clone(checkout):
     """In a cloud session, the registry the config names is often a checkout the session itself works in, and the
     environment's Stop check flags every change in that checkout (uncommitted, untracked or unpushed). agentops
-    writes a trace there at each Stop, so it raced that check every turn and set off a false alarm. Work in a clone
-    of our own instead, made once from the checkout's remote; the checkout stays as it was. Falls back to the
-    checkout if the clone can't be made."""
+    writes a trace there at each Stop, so it raced that check every turn and set off a false alarm. And a session the
+    app starts has that checkout on a branch of its own, so traces committed there were pushed to that branch, not
+    to main. Work in a clone of our own instead, of the remote's default branch, made once; the checkout stays as it
+    was. The clone is made in a temporary folder and renamed into place, so a hook killed part-way never leaves a
+    broken clone. Falls back to the checkout, with a line in hook.log, if the clone can't be made."""
     clone = os.path.join(HOME, "registry")
     if os.path.realpath(checkout) == os.path.realpath(clone) or os.path.isdir(os.path.join(clone, ".git")):
         return clone
+    for old in glob.glob(clone + ".tmp-*"):  # left by a hook that was killed: older than any live attempt
+        try:
+            if time.time() - os.path.getmtime(old) > 6 * CLONE_TIMEOUT:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
     r = subprocess.run(["git", "-C", checkout, "remote", "get-url", "origin"], capture_output=True, text=True)
     url = r.stdout.strip() if r.returncode == 0 else ""
     if not url:
+        hook_log(f"private clone: {checkout} has no remote; using it as the registry")
         return checkout
+    tmp = f"{clone}.tmp-{os.getpid()}"
     try:
-        r = subprocess.run(["git", "clone", "-q", url, clone], capture_output=True, text=True, timeout=120)
+        r = subprocess.run(["git", "clone", "-q", "--depth", "1", url, tmp], capture_output=True, text=True,
+                           timeout=CLONE_TIMEOUT)
+        why = "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["git clone failed"])[-1][:200]
     except subprocess.TimeoutExpired:
-        r = None
-    if r is None or r.returncode:
-        subprocess.run(["rm", "-rf", clone])
-        return checkout
-    return clone
+        why = f"git clone took over {CLONE_TIMEOUT} s"
+    if not why:
+        try:
+            os.rename(tmp, clone)
+            return clone
+        except OSError as e:
+            why = f"could not move the clone into place: {e}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    if os.path.isdir(os.path.join(clone, ".git")):  # another hook made it meanwhile
+        return clone
+    hook_log(f"private clone failed ({why}); using {checkout} as the registry this time")
+    return checkout
 
 
 def write_json(path, obj):
@@ -642,7 +675,8 @@ def sync(reg, message=None, push=True):
             p = git(reg, "-c", "push.negotiate=true", "push", "-q", "-u", "origin", branch, check=False)
             if p.returncode == 0:
                 return status + "; pushed"
-            time.sleep(2 ** attempt)
+            if attempt < 3:  # no pause after the last try: a failing hook ends sooner, inside its time limit
+                time.sleep(2 ** attempt)
         return status + "; push failed: " + p.stderr.strip()[-300:]
 
 
@@ -860,14 +894,30 @@ def cmd_doctor(a):
     line(sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "agentops needs Python 3.9 or later")
     line(shutil.which("git") is not None, "git on the PATH")
     cfg = config()
-    reg = os.environ.get("AGENTOPS_REGISTRY") or cfg.get("registry")
+    configured = os.environ.get("AGENTOPS_REGISTRY") or cfg.get("registry")
+    reg = registry_path(required=False)  # in a cloud session, agentops' own clone (see private_clone)
     line(bool(reg) and os.path.isdir(os.path.join(reg or "", ".git")), f"registry clone: {reg or 'none'}",
          "" if reg else f"run: python3 {os.path.abspath(__file__)} init --remote https://github.com/<owner>/agent-registry")
+    if reg and configured and os.path.realpath(reg) != os.path.realpath(configured):
+        line(None, f"cloud session: agentops works in its own clone; {configured} is left as it was")
     if reg and os.path.isdir(os.path.join(reg, ".git")):
-        r = subprocess.run(["git", "-C", reg, "ls-remote", "--heads", "origin"], capture_output=True, text=True,
-                           timeout=30)
+        r = subprocess.run(["git", "-C", reg, "ls-remote", "--symref", "origin", "HEAD"], capture_output=True,
+                           text=True, timeout=30)
         line(r.returncode == 0, "registry remote reachable",
              r.stderr.strip()[-200:] + " (in a cloud session, attach the registry repo to the session)" if r.returncode else "")
+        m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", r.stdout, re.M)
+        branch = git(reg, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+        if m:
+            line(branch == m.group(1), f"registry on {branch}, the remote's default branch" if branch == m.group(1)
+                 else f"registry on {branch}, not the remote's default branch {m.group(1)}",
+                 f"traces are pushed to {branch}, where nothing reads them: git -C {reg} checkout {m.group(1)}")
+        if r.returncode == 0:  # with no reachable remote, "unpushed" says nothing new
+            ahead = git(reg, "rev-list", "--count", "HEAD", "--not", "--remotes", check=False).stdout.strip()
+            dirty = len(git(reg, "status", "--porcelain", check=False).stdout.splitlines())
+            line(False if ahead not in ("", "0") else (None if dirty else True),
+                 f"registry clone: {ahead or '?'} unpushed commits, {dirty} changes not yet committed",
+                 "a push failed: see hook.log, then run agentops sync" if ahead not in ("", "0")
+                 else "the next turn's hook, or agentops sync, commits and pushes them")
         # by the time each trace records, not the file's: a sync's rebase rewrites files
         stamps = [(read_json(p) or {}).get("updated", "") for p in glob.glob(os.path.join(reg, "traces", "*", "*", "*.json"))]
         line(None, "newest trace: " + (max(stamps) if stamps else "none yet"))
@@ -878,10 +928,28 @@ def cmd_doctor(a):
     line(any(k.startswith("agentops@") for k in plugins),
          "plugins installed: " + (", ".join(f"{k}@{v}" for k, v in sorted(plugins.items())) or "none"),
          "without the agentops plugin no hook traces a session: /plugin install agentops@<marketplace>")
+    behind = []
+    for key, have in sorted(plugins.items()):
+        name, _, market = key.partition("@")
+        listed = read_json(os.path.expanduser(f"~/.claude/plugins/marketplaces/{market}/.claude-plugin/marketplace.json"))
+        want = {p.get("name"): p.get("version") for p in (listed or {}).get("plugins", [])}.get(name)
+        if want and have and want != have:
+            behind.append(f"{name} {have} (marketplace has {want})")
+    if plugins:
+        line(not behind, "plugins match their marketplace, as last fetched" if not behind
+             else "plugins behind their marketplace: " + ", ".join(behind),
+             "claude plugin update <name>@<marketplace>, then start a new session")
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    path = sid and find_transcript(sid)
+    if path:
+        counts = model_effort(path)
+        line(None, "this session ran on: " + (", ".join(f"{m} at {e} effort ({n} replies)" for (m, e, _), n in
+                                                     counts.most_common()) or "no replies yet"))
     log = os.path.join(HOME, "hook.log")
     if os.path.exists(log):
         tail = open(log).read().strip().splitlines()[-1:]
-        line("error" not in (tail[0] if tail else ""), "hooks have run; last: " + (tail[0] if tail else "(empty)"))
+        line(not any(w in (tail[0] if tail else "") for w in ("error", "failed")),
+             "hooks have run; last: " + (tail[0] if tail else "(empty)"))
     else:
         line(None, "hooks haven't pushed yet (hook.log absent)",
              "hooks load when a session starts: a plugin installed during a session works from the next one")

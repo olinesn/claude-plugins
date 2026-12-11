@@ -13,7 +13,13 @@ The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/agentops.py <command>`, called *
 agentops init --remote https://github.com/<owner>/agent-registry
 ```
 
-It clones the registry (or starts it if empty) and writes the config. In a cloud session the registry repo must be attached to the session, or nothing can be pushed. `agentops doctor` checks the whole setup: the registry clone, whether its remote can be reached, the installed plugins and whether the hooks have run. At session start the plugin also says, in the session, when no registry is set up and so nothing is traced. Traces are still written into the local clone, and `agentops sync` pushes them once the repo is attached.
+It clones the registry (or starts it if empty) and writes the config. In a cloud session the registry repo must be attached to the session, or nothing can be pushed. `agentops doctor` checks the whole setup:
+- the registry clone it actually uses (in a cloud session, its own clone), and whether its remote can be reached;
+- that the clone is on the remote's default branch, since traces committed on any other branch are pushed where nothing reads them;
+- that nothing is left unpushed;
+- the installed plugins, and whether any is behind its marketplace as last fetched;
+- the model and effort this session's replies ran on;
+- whether the hooks have run, and whether the last one failed. At session start the plugin also says, in the session, when no registry is set up and so nothing is traced. Traces are still written into the local clone, and `agentops sync` pushes them once the repo is attached.
 
 ## Registry
 
@@ -33,7 +39,8 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 Within the policy, the plugin's hooks save a trace of each session automatically:
 - **Each turn (Stop):** the session's trace is updated in the local clone.
 - **At the end (SessionEnd), or when the last push is over 15 minutes old:** the trace is committed and pushed. **In a cloud session it's pushed every turn**, because its container can be reclaimed at any time without a SessionEnd.
-- **In a cloud session, agentops works in its own clone** (`~/.agentops/registry`, made once from the configured registry's remote), never in the checkout the config names. That checkout is often the repo the session itself works in, and the environment's Stop check flags any change there, so writing traces into it set off a false "unpushed commit" alarm every turn. The checkout is left as it was (it can fall behind; `agentops` commands read the clone). `AGENTOPS_REGISTRY` still overrides this.
+- **In a cloud session, agentops works in its own clone** (`~/.agentops/registry`, made once from the configured registry's remote), never in the checkout the config names. That checkout is often the repo the session itself works in, and the environment's Stop check flags any change there, so writing traces into it set off a false "unpushed commit" alarm every turn. A session the app starts also has that checkout on a branch of its own, so traces committed there went to that branch instead of `main`. The checkout is left as it was (it can fall behind; `agentops` commands read the clone). `AGENTOPS_REGISTRY` still overrides this.
+- **The clone is a depth-1 clone** (only the current files: about 6.5 MB and under 2 s today, against 26 MB for the full history), made in a temporary folder and moved into place, within the hooks' time limits. If it can't be made, the session uses the checkout that turn and `hook.log` says why.
 
 A trace holds the numbers (time, tokens, models, tools, errors, the skills and subagents used, and the versions of the installed plugins) plus a **redacted digest** of the transcript, stored as an object. Raw transcripts are never stored. Hook problems go to `~/.agentops/hook.log` and never fail the session.
 
