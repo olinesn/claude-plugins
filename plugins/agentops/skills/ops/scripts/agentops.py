@@ -22,6 +22,7 @@ Commands (`agentops <command> -h` for each):
   policy     show or set which repos' sessions are traced (agentops.json, in the registry)
   prune      remove traces of sessions the policy no longer traces
   doctor     check this machine's setup: registry, remote, plugins, hooks
+  fresh-check  check what a fresh session's architect reviews left in the registry (skills/fresh-check)
 """
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
 import shutil, statistics, subprocess, sys, time, uuid
@@ -402,6 +403,15 @@ def model_effort(path):
     return out
 
 
+def ran_on(path):
+    """[[model, effort, replies], ...] for one transcript, most replies first: what a subagent actually ran on (its
+    meta file only says what it was asked to run on). Kept in each trace, so a check needs no transcript."""
+    pairs = Counter()
+    for (m, e, _), n in model_effort(path).items():
+        pairs[(m, e)] += n
+    return [[m, e, n] for (m, e), n in pairs.most_common()]
+
+
 def cmd_effort(a):
     """Which model and effort a session's replies (and its subagents') actually ran on, from its transcript: to
     check that a setting chosen in the app reached the session."""
@@ -570,7 +580,8 @@ def build_trace(reg, transcript, session_id=None, cwd=None):
         meta = read_json(sf[:-len(".jsonl")] + ".meta.json", {}) or {}
         sn, _ = summarize(sf)
         subs.append({"agent_type": meta.get("agentType", "?"), "description": meta.get("description"),
-                     "model": meta.get("model"), "wall_s": sn["wall_s"], "tokens": sn["tokens"],
+                     "model": meta.get("model"), "effort": meta.get("effort"), "ran_on": ran_on(sf),
+                     "wall_s": sn["wall_s"], "tokens": sn["tokens"],
                      "tool_calls": sum(sn["tools"].values()), "tool_errors": sn["tool_errors"]})
     trace = {"id": sid, "kind": "step" if os.environ.get("AGENTOPS_RUN_ID") else "session",
              "run": os.environ.get("AGENTOPS_RUN_ID"), "step": os.environ.get("AGENTOPS_STEP"),
@@ -1318,6 +1329,253 @@ def cmd_metrics(a):
     print("\n".join(L))
 
 
+# ---------------------------------------------------------------- fresh-session check
+# The plugins' worst bugs showed up only in fresh cloud sessions: an architect report handed back as a separate
+# message was recorded without being shown, and the next review was numbered 1 instead of 2; a session skipped an
+# instruction; a cached container ran stale plugins. The fresh-check skill starts a fresh cloud session that does a
+# small task and runs /architect:review twice. This checks, from the registry alone, what that session left there.
+
+# The architect's model and effort in each mode: architect's skills/review/SKILL.md, step 2 (a test keeps them equal).
+# A deep review starts two architects: the main one and a second opinion.
+REVIEW_MODES = {"quick": {("sonnet", "medium")}, "standard": {("opus", "high")},
+                "deep": {("fable", "high"), ("opus", "high")}}
+FINDING_ID = re.compile(r"^R(\d+)\.[A-Z]+\d+$")
+STEP_LINE = re.compile(r"^\[(\d+)\] (.*)$")
+
+
+def digest_steps(text):
+    """A trace digest as [(n, kind, text)], kind USER, AGENT, CALL, RESULT or EVENT. A step runs until the line
+    that starts the next number, so a "[3]" quoted at the start of a line inside a step stays part of it."""
+    steps = []
+    for line in (text or "").splitlines():
+        m = STEP_LINE.match(line)
+        if m and int(m.group(1)) == len(steps) + 1:
+            steps.append([int(m.group(1)), re.split(r"[ :\[(]", m.group(2), maxsplit=1)[0], m.group(2)])
+        elif steps:
+            steps[-1][2] += "\n" + line
+    return [tuple(s) for s in steps]
+
+
+HARNESS_TURNS = ("USER: Base directory for this skill", "USER: Stop hook feedback",
+                 "USER: [Your previous response had no visible output")
+
+
+def starts_turn(kind, text):
+    """A step that starts a new turn: the person's message (not a skill's text or a hook's note the harness adds to
+    a turn), or a message from another session or a scheduled task (a cloud session queues these as notifications)."""
+    if kind == "USER":
+        return not text.startswith(HARNESS_TURNS)
+    return kind == "EVENT" and (text.startswith("EVENT: Another Claude session sent a message")
+                                or "queued-remote-notifications" in text)
+
+
+def model_matches(want, got):
+    """'sonnet' matches 'sonnet' and 'claude-sonnet-5-5'."""
+    return bool(got) and want in str(got).lower()
+
+
+def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
+    """Checks on one fresh session's trace (its digest text) and its review.run events. Returns [(status, line)]:
+    ok; FAIL; warn (a rule broken that the user doesn't see); ?? (no data where there should be: the result is
+    incomplete); -- (no data, and none needed)."""
+    out = []
+    evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
+    want = REVIEW_MODES.get(mode, set())
+
+    # 1. one record per review
+    out.append(("ok" if len(evs) == reviews else "FAIL",
+                f"{len(evs)} review.run record(s) for session {trace.get('id')}, {reviews} expected: "
+                + (", ".join(e.get("id", "?") for e in evs) or "none")))
+
+    # 2. each record numbered by its place in the session: finding ids carry the review's number (R2.C1), and a
+    # review follows up only earlier ones. A review with no findings carries no number of its own.
+    for k, e in enumerate(evs, 1):
+        d = e.get("data") or {}
+        own = [str(f.get("id", "")) for f in d.get("findings") or []]
+        refs = [str(f.get("finding", "")) for f in d.get("followup") or []]
+        nums = sorted({int(m.group(1)) for m in map(FINDING_ID.match, own) if m})
+        ref_nums = sorted({int(m.group(1)) for m in map(FINDING_ID.match, refs) if m})
+        head = f"review {k} ({e.get('id')})"
+        follows = f"; follows up {', '.join(refs)}" if refs else ""
+        if any(n >= k for n in ref_nums):
+            out.append(("FAIL", f"{head} follows up {', '.join(refs)}: not all from an earlier review"))
+        elif nums == [k]:
+            out.append(("ok", f"{head} is numbered {k}: findings {', '.join(own)}{follows}"))
+        elif nums:
+            out.append(("FAIL", f"{head} is numbered {', '.join(map(str, nums))}, should be {k}: findings "
+                                f"{', '.join(own)}{follows}"))
+        elif k > 1 and ref_nums and max(ref_nums) == k - 1:
+            out.append(("ok", f"{head} has no findings; its follow-ups on review {k - 1} show it counted it{follows}"))
+        else:
+            out.append(("??", f"{head} has no findings, so its record carries no number"))
+
+    # 3. the reviewer's model and effort for the mode: as recorded, as asked for, and as actually run
+    for k, e in enumerate(evs, 1):
+        d = e.get("data") or {}
+        rv = d.get("reviewer") or {}
+        ok = d.get("mode") == mode and any(model_matches(m, rv.get("model")) and rv.get("effort") == f
+                                            for m, f in want)
+        out.append(("ok" if ok else "FAIL", f"review {k} recorded as {d.get('mode')} on {rv.get('model')} at "
+                                            f"{rv.get('effort')} effort; {mode} wants "
+                                            + " or ".join(f"{m} at {f}" for m, f in sorted(want))))
+    subs = [s for s in trace.get("subagents") or [] if str(s.get("agent_type", "")).split(":")[-1] == "architect"]
+    for s in subs:
+        asked = (s.get("model"), s.get("effort"))
+        ok = any(model_matches(m, asked[0]) and asked[1] in (None, f) for m, f in want)
+        ran = s.get("ran_on")
+        if ran is None:
+            out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' started on {asked[0]}"
+                        + (f" at {asked[1]}" if asked[1] else "")))
+            continue
+        ok = ok and bool(ran) and all(any(model_matches(m, r[0]) and r[1] == f for m, f in want) for r in ran)
+        out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' asked for {asked[0]} at "
+                    f"{asked[1]}, ran on " + (", ".join(f"{r[0]} at {r[1]} ({r[2]} replies)" for r in ran) or "nothing")))
+    if not subs:
+        out.append(("??", "no architect subagent in the trace"))
+    elif any(s.get("ran_on") is None for s in subs):
+        out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.19)"))
+
+    # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
+    # back as a message is shown by the app's "Report from subagent" card; the reply says so)
+    steps = digest_steps(text)
+    for k, e in enumerate(evs, 1):
+        ids = [str(f.get("id")) for f in (e.get("data") or {}).get("findings") or [] if f.get("id")]
+        rec = next((i for i, s in enumerate(steps) if s[1] == "RESULT" and e.get("id", "-") in s[2]), None)
+        call = None if rec is None else next((i for i in range(rec - 1, -1, -1) if steps[i][1] == "CALL"
+                                              and steps[i][2].startswith("CALL Agent")), None)
+        if call is None:
+            out.append(("??", f"review {k}: its " + ("record" if rec is None else "architect call")
+                        + " isn't in the trace digest"))
+            continue
+        # the reply to this review runs until the next turn, or the next review's start when one turn asks for two
+        end = next((i for i in range(rec + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])
+                    or steps[i][2].startswith(("CALL Agent", "CALL Skill"))), len(steps))
+        said = [(i, s[2]) for i, s in enumerate(steps[call + 1:end], call + 1) if s[1] == "AGENT"]
+        words = "\n".join(t for _, t in said)
+        handback = any(s[1] == "RESULT" and "delivered to you as a message" in s[2] for s in steps[call + 1:rec])
+        shown = ("Verdict" in words or "card" in words.lower() or "Report from subagent" in words) if handback \
+            else "Verdict" in words
+        responded = "executor response" in words.lower()
+        answered = [i for i in ids if i in words]
+        clipped = " …[+" in words  # the digest keeps 1500 characters of a reply: later ids can be cut off
+        if ids:
+            all_answered = len(answered) == len(ids) or (responded and clipped)
+        else:
+            all_answered = responded or "no findings" in words.lower()
+        how = "handed back; " + ("the reply points to its card" if shown else "the reply never points to it") \
+            if handback else ("pasted in the reply" if shown else "in the Agent result, not shown")
+        miss = ", ".join(i for i in ids if i not in answered)
+        if not said:
+            reply = "nothing said to the user before the turn ended"
+        elif not ids:
+            reply = "says it had no findings" if all_answered else "no Executor response"
+        elif not miss:
+            reply = f"answered {', '.join(answered)}"
+        else:
+            reply = (f"answered {', '.join(answered)}; " if answered else "") + (
+                f"{miss} cut off in the digest after an Executor response" if all_answered else f"never answered {miss}")
+        out.append(("ok" if said and shown and all_answered else "FAIL", f"review {k} shown: report {how}; {reply}"))
+        relay = next((i for i, t in said if "executor response" in t.lower() or any(x in t for x in ids)), None)
+        if relay is not None and relay > rec:
+            out.append(("warn", f"review {k} was recorded (step {rec + 1}) before its relay (step {relay + 1}); "
+                                "the review skill says to record only after showing and answering it"))
+
+    # 5. the plugins the session ran: the newest released, not a cached container's older copies
+    market, versions, where = released or (None, {}, None)
+    have = trace.get("plugins") or {}
+    if not versions:
+        out.append(("??", "no marketplace to compare the session's plugins with (pass --plugins-repo)"))
+    else:
+        stale = [f"{n} {have.get(f'{n}@{market}', 'not installed')} (released {v})"
+                 for n, v in sorted(versions.items()) if have.get(f"{n}@{market}") != v]
+        ran = sorted({str((e.get("data") or {}).get("architect")) for e in evs} - {versions.get("architect")})
+        if ran:
+            stale.append(f"reviews ran architect {', '.join(ran)} (released {versions.get('architect')})")
+        out.append(("FAIL" if stale else "ok", ("plugins behind " + where + ": " + "; ".join(stale)) if stale else
+                    f"plugins match {where}: " + ", ".join(f"{n} {v}" for n, v in sorted(versions.items()))))
+    if trace.get("host") != "cloud":
+        out.append(("warn", "not a cloud session: the cloud checkout and the environment's setup script went untested"))
+    return out
+
+
+def fresh_verdict(results):
+    s = {r[0] for r in results}
+    return "FAIL" if "FAIL" in s else "INCOMPLETE" if "??" in s else "PASS"
+
+
+def released_versions(plugins_repo):
+    """(marketplace name, {plugin: version}, where) from the plugins repo's default branch as the remote has it now."""
+    try:
+        subprocess.run(["git", "-C", plugins_repo, "fetch", "-q", "origin"], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    for ref in ("origin/HEAD", "origin/main"):
+        r = git(plugins_repo, "show", f"{ref}:.claude-plugin/marketplace.json", check=False)
+        if r.returncode == 0:
+            m = json.loads(r.stdout)
+            return m.get("name"), {p["name"]: p.get("version") for p in m.get("plugins", [])}, ref
+    return None, {}, None
+
+
+def fetched_versions(trace):
+    """The same, from this machine's copy of the session's marketplace, as last fetched: a fallback."""
+    for market in sorted({k.partition("@")[2] for k in trace.get("plugins") or {}}):
+        path = os.path.expanduser(f"~/.claude/plugins/marketplaces/{market}/.claude-plugin/marketplace.json")
+        m = read_json(path)
+        if m:
+            return market, {p["name"]: p.get("version") for p in m.get("plugins", [])}, f"{path} (as last fetched)"
+    return None, {}, None
+
+
+def cmd_fresh_check(a):
+    """Did a fresh session record its architect reviews, numbered, shown and on the right model, with the newest
+    plugins? Exits 0 on PASS, 1 on FAIL, 2 when the registry doesn't hold enough to say."""
+    reg = registry_path()
+    if not a.no_pull:
+        pull(reg)
+    trace = text = None
+    if a.session:
+        for p in glob.glob(os.path.join(reg, "traces", "*", "*", safe(a.session) + ".json")):
+            trace = read_json(p)
+    else:
+        since = iso(now() - dt.timedelta(days=a.days))
+        for t in load_all(reg, "traces", None):
+            if (t.get("updated") or "") < since or not t.get("digest") or \
+                    (trace and t.get("updated", "") <= trace.get("updated", "")):
+                continue
+            try:
+                body = get_bytes(reg, t["digest"]).decode(errors="replace")
+            except (OSError, ValueError):
+                continue
+            if a.marker in body:
+                trace, text = t, body
+    if not trace:
+        sys.exit(f"no trace for {a.session or repr(a.marker)} in the registry yet: the session's hook pushes it at "
+                 "the end of each turn, so wait for its turn to end, then run this again")
+    if text is None and trace.get("digest"):
+        try:
+            text = get_bytes(reg, trace["digest"]).decode(errors="replace")
+        except (OSError, ValueError):
+            text = None
+    events = [e for e in load_all(reg, "events", None)
+              if e.get("type") == "review.run" and e.get("session") == trace.get("id")]
+    released = released_versions(a.plugins_repo) if a.plugins_repo else fetched_versions(trace)
+    results = fresh_check(trace, text, events, a.reviews, a.mode, released)
+    verdict = fresh_verdict(results)
+    if a.json:
+        print(json.dumps({"session": trace.get("id"), "verdict": verdict, "reviews": [
+            {"id": e.get("id"), "at": e.get("at")} for e in sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))],
+            "checks": [{"status": s, "check": w} for s, w in results]}, indent=2))
+    else:
+        print(f"fresh-session check: session {trace.get('id')} ({trace.get('host')}, "
+              f"trace updated {trace.get('updated')})")
+        for s, w in results:
+            print(f"{s:4} {w}")
+        print(verdict + (f" ({sum(s == 'warn' for s, _ in results)} warning(s))"
+                         if any(s == "warn" for s, _ in results) else ""))
+    sys.exit({"PASS": 0, "FAIL": 1}.get(verdict, 2))
+
+
 # ---------------------------------------------------------------- orchestration
 
 TEMPLATE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
@@ -1563,6 +1821,18 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-push", action="store_true")
     p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("fresh-check", help="check what a fresh session's architect reviews left in the registry")
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--marker", help="a text unique to the session's first message: finds its trace")
+    who.add_argument("--session", help="the session's own id (CLAUDE_CODE_SESSION_ID, not the app's session_...)")
+    p.add_argument("--reviews", type=int, default=2, help="how many reviews it was asked to run (default 2)")
+    p.add_argument("--mode", default="quick", choices=sorted(REVIEW_MODES))
+    p.add_argument("--plugins-repo", help="a clone of the plugins repo: its default branch's marketplace is what "
+                                          "the session should have run (default: this machine's copy, as last fetched)")
+    p.add_argument("--days", type=int, default=3, help="with --marker, how far back to look (default 3)")
+    p.add_argument("--no-pull", action="store_true", help="don't pull the registry first")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_fresh_check)
     a = ap.parse_args()
     a.fn(a)
 

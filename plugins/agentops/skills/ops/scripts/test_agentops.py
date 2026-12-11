@@ -844,6 +844,152 @@ class AgentOps(unittest.TestCase):
         self.assertIn("[demo:helper] do x", r.stdout)
         self.assertIn("dry-run", r.stdout)
 
+    # ---------------------------------------------------------------- fresh-session check
+
+    def fresh_session(self, reviews, relay_first=True, plugins=None, sid="fresh-1"):
+        """A fresh session as the registry holds it after it ran quick reviews in one turn: its review.run events,
+        its trace and the trace's digest, in the format summarize() writes. Each review: the finding ids, the
+        follow-ups, the reviewer's model and effort, and its reply: by id (as the skill says), a summary, or none."""
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=sid)
+        steps = ["USER: Write a small script, run two quick reviews. Ref: fsc-test-1"]
+        for k, r in enumerate(reviews, 1):
+            model, effort = r.get("model", "sonnet"), r.get("effort", "medium")
+            data = {"architect": "0.2.0", "mode": "quick", "focus": "general review",
+                    "reviewer": {"model": model, "effort": effort},
+                    "findings": [{"id": i, "kind": "tradeoff", "severity": "minor", "confidence": "checked",
+                                  "claim": "c", "verdict": "adopt"} for i in r.get("ids", [])],
+                    "followup": [{"finding": i, "status": "done"} for i in r.get("followup", [])]}
+            eid = self.ops("event", "review.run", "--data", json.dumps(data), env=env).stdout.strip()
+            answers = "\n".join(f"- **{i}**: adopt." for i in r.get("ids", [])) or "- No findings."
+            reply = {"ids": 'The full report is in the "Report from subagent" card.\n\n**Executor response**\n'
+                            + answers,
+                     "summary": "The review found a small thing, which I handled.", "none": None}[r.get("reply", "ids")]
+            steps += ["CALL Skill: architect:review", "RESULT: Launching skill: architect:review",
+                      "USER: Base directory for this skill: /x/architect/0.2.0/skills/review",
+                      "AGENT: The architect is reviewing this session in quick mode.",
+                      "CALL Agent: Architect quick review",
+                      f'RESULT: This agent\'s report was delivered to you as a message from "a{k}" (its '
+                      "SubagentHandback call). Read it there; it is not repeated here.",
+                      f'EVENT: <agent-message from="a{k}">\n[Subagent hand-back] The text below is the final report']
+            relay = [f"AGENT: {reply}"] if reply else []
+            record = ["CALL Bash: A=x\npython3 agentops.py event review.run --data-file /tmp/r.json", f"RESULT: {eid}"]
+            steps += relay + record if relay_first else record + relay
+            steps += ["CALL Bash: edit the script for the next part", "RESULT: ok"]
+        path = os.path.join(self.tmp, "digest.txt")
+        open(path, "w").write("".join(f"[{n}] {s}\n" for n, s in enumerate(steps, 1)))
+        digest = self.ops("put", path).stdout.strip()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        trace = {"id": sid, "kind": "session", "host": "cloud", "started": stamp, "updated": stamp, "digest": digest,
+                 "plugins": plugins or {"architect@mk": "0.2.0", "agentops@mk": "0.3.0"},
+                 "subagents": [{"agent_type": "architect:architect", "description": "Architect quick review",
+                                "model": r.get("model", "sonnet"), "effort": r.get("effort", "medium"),
+                                "ran_on": [[f"claude-{r.get('model', 'sonnet')}-5-5", r.get("effort", "medium"), 3]]}
+                               for r in reviews]}
+        tdir = os.path.join(self.reg, "traces", stamp[:4], stamp[5:7])
+        os.makedirs(tdir, exist_ok=True)
+        json.dump(trace, open(os.path.join(tdir, sid + ".json"), "w"))
+        # what the session should have run: this machine's copy of the marketplace
+        mdir = os.path.join(self.home, ".claude", "plugins", "marketplaces", "mk", ".claude-plugin")
+        os.makedirs(mdir, exist_ok=True)
+        json.dump({"name": "mk", "plugins": [{"name": "architect", "version": "0.2.0"},
+                                             {"name": "agentops", "version": "0.3.0"}]},
+                  open(os.path.join(mdir, "marketplace.json"), "w"))
+        r = self.ops("fresh-check", "--marker", "fsc-test-1", "--no-pull", check=False)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_fresh_check_passes_two_reviews_numbered_shown_and_answered(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 review.run record(s) for session fresh-1, 2 expected", out)
+        self.assertIn("is numbered 2: findings R2.S1; follows up R1.T1", out)
+        self.assertIn("review 2 shown: report handed back; the reply points to its card; answered R2.S1", out)
+        self.assertIn("ran on claude-sonnet-5-5 at medium (3 replies)", out)
+        self.assertIn("plugins match", out)
+        self.assertTrue(out.rstrip().endswith("PASS"), out)
+
+    def test_fresh_check_fails_a_hand_back_recorded_unshown_and_numbered_1_again(self):
+        # the bug fixed in architect 0.1.13: the first report, handed back, was recorded with nothing said to the
+        # user, and the second review didn't count it
+        code, out = self.fresh_session([{"reply": "none"}, {"ids": ["R1.C1"]}])
+        self.assertEqual(code, 1, out)
+        self.assertIn("is numbered 1, should be 2: findings R1.C1", out)
+        self.assertIn("review 1 shown: report handed back; the reply never points to it; nothing said to the user", out)
+
+    def test_fresh_check_fails_a_summary_that_answers_no_finding_by_id(self):
+        # the slip architect 0.1.15 addressed: the report summarised in a sentence, its finding never answered
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "reply": "summary"}])
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL review 2 shown: report handed back; the reply never points to it; never answered R2.S1",
+                      out)
+
+    def test_fresh_check_fails_stale_plugins_and_the_wrong_reviewer(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"], "model": "opus", "effort": "high"}],
+                                       plugins={"architect@mk": "0.1.0", "agentops@mk": "0.3.0"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugins behind", out)
+        self.assertIn("architect 0.1.0 (released 0.2.0)", out)
+        self.assertIn("FAIL review 2 recorded as quick on opus at high effort; quick wants sonnet at medium", out)
+        self.assertIn("FAIL architect 'Architect quick review' asked for opus at high, ran on claude-opus-5-5", out)
+
+    def test_fresh_check_warns_when_a_review_is_recorded_before_it_is_answered(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}], relay_first=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("warn review 1 was recorded (step 10) before its relay (step 11)", out)
+        self.assertTrue(out.rstrip().endswith("PASS (2 warning(s))"), out)
+
+    def test_fresh_check_with_no_numbers_to_read_is_incomplete(self):
+        code, out = self.fresh_session([{}, {}])
+        self.assertEqual(code, 2, out)
+        self.assertIn("review 1 shown: report handed back; the reply points to its card; says it had no findings", out)
+        self.assertIn("has no findings, so its record carries no number", out)
+        self.assertTrue(out.rstrip().endswith("INCOMPLETE"), out)
+
+    def test_fresh_check_waits_for_the_trace(self):
+        r = self.ops("fresh-check", "--marker", "never-pushed", "--no-pull", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no trace for 'never-pushed' in the registry yet", r.stderr)
+
+    def test_trace_keeps_what_each_subagent_ran_on(self):
+        path = self.write_session("ran-1")
+        sub = os.path.join(os.path.dirname(path), "ran-1", "subagents", "agent-1")
+        with open(sub + ".jsonl", "a") as f:
+            f.write(json.dumps({"type": "assistant", "effort": "medium",
+                                "message": {"model": "claude-sonnet-5-5", "content": "x"}}) + "\n")
+        json.dump({"agentType": "architect:architect", "description": "review", "model": "sonnet",
+                   "effort": "medium"}, open(sub + ".meta.json", "w"))
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        s = json.load(open(os.path.join(self.reg, "traces", "2026", "11", "ran-1.json")))["subagents"][0]
+        self.assertEqual((s["model"], s["effort"]), ("sonnet", "medium"))  # what it was asked to run on
+        self.assertEqual(s["ran_on"], [["claude-x", "?", 3], ["claude-sonnet-5-5", "medium", 1]])  # what it ran on
+
+
+import re  # noqa: E402  (here, not in the import line above, so this file merges cleanly with other agentops changes)
+
+
+class FreshCheckRules(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import agentops
+        self.ops = agentops
+
+    def test_review_modes_match_the_architect_skill(self):
+        # the check's table of each mode's model and effort must say what the review skill says
+        skill = os.path.join(HERE, "..", "..", "..", "..", "architect", "skills", "review", "SKILL.md")
+        if not os.path.exists(skill):
+            self.skipTest("the architect plugin isn't next to this one")
+        text = open(skill).read()
+        rows = re.findall(r'^\s*\| (\w+) \|[^|]*\| `model: "(\w+)"`, `effort: "(\w+)"`', text, re.M)
+        self.assertEqual({m for m, _, _ in rows}, set(self.ops.REVIEW_MODES))
+        for mode, model, effort in rows:
+            self.assertIn((model, effort), self.ops.REVIEW_MODES[mode])
+        second = re.search(r'second opinion.*?`model: "(\w+)"`, `effort: "(\w+)"`', text, re.S | re.I)
+        self.assertIn(second.groups(), self.ops.REVIEW_MODES["deep"])
+
+    def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
+        steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")
+        self.assertEqual([(n, k) for n, k, _ in steps], [(1, "AGENT"), (2, "RESULT")])
+        self.assertIn("[3] quoted", steps[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

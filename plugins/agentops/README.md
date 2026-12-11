@@ -49,8 +49,9 @@ The hooks also remind a session at the moment the rule applies: once when a fina
 | Path | What it is |
 |---|---|
 | `skills/ops/SKILL.md` | How Claude uses it (`/agentops:ops`) |
-| `skills/ops/scripts/agentops.py` | The CLI: `init`, `put`/`get`, `publish`, `ls`/`show`/`diff`, `trace`, `hook`, `event`, `sync`, `metrics`, `run` |
+| `skills/ops/scripts/agentops.py` | The CLI: `init`, `put`/`get`, `publish`, `ls`/`show`/`diff`, `trace`, `hook`, `event`, `sync`, `metrics`, `run`, `fresh-check` |
 | `skills/ops/scripts/test_agentops.py` | Its tests (`python3 test_agentops.py`), run against a local stand-in remote and a fake `claude` |
+| `skills/fresh-check/SKILL.md` | `/agentops:fresh-check`: starts a fresh cloud session that does a small task and two quick architect reviews, with no person involved, then checks the registry (`agentops fresh-check`): both reviews recorded, numbered 1 and 2, shown and answered by finding id, on the right model and effort, with the newest plugins. Run it after merges that bump plugin versions |
 | `skills/prs/SKILL.md` | `/agentops:prs`: the status of every open PR, and when agents should check it |
 | `skills/prs/scripts/prs_status.py` | One line per open PR: draft, `behind_by`, required checks, `mergeable_state`, verdict; `--update` brings behind PRs up to date. REST through `gh api`, standard library, Python 3.9+ |
 | `skills/prs/scripts/test_prs_status.py` | Its tests (`python3 test_prs_status.py`), run against a stub `gh` with no network |
