@@ -39,6 +39,7 @@ class DigestTest(unittest.TestCase):
 
     def run_digest(self, *args):
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
+        env.pop("CLAUDE_CONFIG_DIR", None)  # the test machine's own setting would hide the fixtures
         r = subprocess.run([sys.executable, DIGEST, *args], env=env, cwd=self.home,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -193,6 +194,29 @@ class DigestTest(unittest.TestCase):
         self.assertIn("END OF REPORT", out)  # kept whole, not clipped like an event
         self.assertIn("this review is number 2 in this session", out)
 
+    def test_a_report_in_a_task_notification_counts(self):
+        # an architect started in the background: the Agent result only says it launched, and the report
+        # arrives as a task notification naming the agent as its task id (red-team finding lifecycle-4)
+        launched = {"type": "user", "timestamp": "2026-01-01T00:02:05Z",
+                    "toolUseResult": {"agentId": "a1", "status": "async_launched"},
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                "content": "Async agent launched successfully. agentId: a1"}]}}
+        note = {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<result>## Verdict\n"
+                "On track. NOTIFIED REPORT END</result>\n</task-notification>"}}
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"), launched, note])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report)", out)
+        self.assertIn("NOTIFIED REPORT END", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_another_agents_task_notification_is_not_a_review(self):
+        note = {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>b9</task-id>\n<result>## Verdict\nOther agent</result>\n"
+                "</task-notification>"}}
+        self.add_lines([note])
+        self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
+
     def test_a_deep_review_counts_once_and_retro_not_at_all(self):
         # quick review (one call), then a deep review (two calls in one reply), then a retro: two reviews
         r = "## Verdict\nOn track."
@@ -296,6 +320,7 @@ class OutsideOpinionTest(unittest.TestCase):
     def run_outside(self, env_extra=None):
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
         env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)  # the test machine's own setting must not leak in
+        env.pop("CLAUDE_CONFIG_DIR", None)
         env.update(env_extra or {})
         return subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--focus", "the plan"],
                               env=env, cwd=self.home, capture_output=True, text=True)
@@ -327,6 +352,7 @@ class OutsideOpinionTest(unittest.TestCase):
             f.write("# an outside reviewer: sends the session record to its provider\n" + cmd + "\n")
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
         env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)
+        env.pop("CLAUDE_CONFIG_DIR", None)
         r = subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py")], env=env, cwd=self.home,
                            capture_output=True, text=True)
         self.assertIn("from the file", r.stdout)
@@ -335,6 +361,155 @@ class OutsideOpinionTest(unittest.TestCase):
         r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "no-such-reviewer-command --read-stdin"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("command not found: no-such-reviewer-command", r.stdout)
+
+
+class DamagedTranscriptTest(unittest.TestCase):
+    """A line the digest can't use is skipped: one odd line never stops the review. Found by fuzzing the reader."""
+    setUp = DigestTest.setUp
+    run_digest = DigestTest.run_digest
+    add_lines = DigestTest.add_lines
+    call, result, DELIVERED = staticmethod(DigestTest.call), DigestTest.result, DigestTest.DELIVERED
+
+    def append_raw(self, raw):
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        with open(proj, "ab") as f:
+            f.write(raw + b"\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+
+    def test_lines_of_another_shape_are_skipped(self):
+        # valid JSON, but not the shapes the app writes: not an object, null or wrong-typed fields, odd ids
+        odd = [None, [1], "a line", 7,
+               {"type": "user", "message": None},
+               {"type": "assistant", "message": "text"},
+               {"type": "user", "message": {"content": {"type": "text"}}},
+               {"type": "user", "message": {"content": 5}},
+               {"type": "user", "message": {"content": ["text", 5]}},
+               {"type": "assistant", "effort": {"level": 1}, "message": {"model": ["m"], "content": [
+                   {"type": "text", "text": 5}]}},
+               {"type": "assistant", "message": {"id": ["m9"], "content": [
+                   {"type": "tool_use", "id": ["t9"], "name": None, "input": None},
+                   {"type": "tool_use", "id": "t8", "name": "Write", "input": {"file_path": "/tmp/x", "content": 5}}]}},
+               {"type": "user", "toolUseResult": {"agentId": ["a9"]}, "message": {"content": [
+                   {"type": "tool_result", "tool_use_id": ["t9"], "content": [{"type": "text", "text": 7}]}]}},
+               {"type": "attachment", "attachment": ["queued_command"]},
+               {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "go", "origin": "human"}}]
+        report = "## Verdict\nOn track. STILL COUNTED"
+        self.add_lines(odd + [self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                              self.result("t1", "a0f1e2d3c4b5a6978", "2026-01-01T00:03:00Z", report)])
+        out = self.run_digest().stdout
+        self.assertIn("STILL COUNTED", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_line_cut_mid_character_is_skipped(self):
+        # the app was still writing the line: it ends inside a multi-byte character
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": "日本語"}}, ensure_ascii=False)
+        self.append_raw(line.encode("utf-8")[:-4])
+        out = self.run_digest().stdout
+        self.assertIn("LATER REQUEST", out)
+
+    def test_a_string_clipped_mid_emoji_is_written(self):
+        # a lone surrogate (half an emoji, as the app writes a string clipped at a UTF-16 boundary) can't be UTF-8
+        self.append_raw(json.dumps({"type": "user", "timestamp": "2026-01-01T00:32:00Z",
+                                    "message": {"role": "user", "content": "clipped \ud83d"}}).encode("ascii"))
+        self.assertIn("clipped ?", self.run_digest().stdout)
+        path = os.path.join(self.home, "digest.md")
+        self.run_digest("--out", path)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("clipped ?", f.read())
+
+    def test_a_time_without_a_zone_is_read_as_utc(self):
+        self.add_lines([{"type": "assistant", "timestamp": "2026-01-01T00:01:30",
+                         "message": {"role": "assistant", "content": "no zone"}}])
+        out = self.run_digest().stdout
+        self.assertIn("AGENT: no zone", out)
+        self.assertIn("wall time: 31.0 min", out)
+
+
+class EarlierRunFindingsTest(unittest.TestCase):
+    """Found by a red-team, fuzz and mutation test run on the commit before #45, and still present after it."""
+    setUp = DigestTest.setUp
+    run_digest = DigestTest.run_digest
+    add_lines = DigestTest.add_lines
+
+    @staticmethod
+    def entry(kind, t, blocks, msg_id=None, **extra):
+        message = {"role": kind, "content": blocks}
+        if msg_id:
+            message.update(id=msg_id, model="model-x")
+        return dict({"type": kind, "timestamp": t, "message": message}, **extra)
+
+    def test_a_reply_written_one_block_per_line_counts_once(self):
+        # the app writes each content block of a reply as its own line, all with the reply's message id
+        self.add_lines([self.entry("assistant", "2026-01-01T00:02:00Z", [{"type": "thinking", "thinking": ""}],
+                                   "msg_one", effort="high"),
+                        self.entry("assistant", "2026-01-01T00:02:01Z", [{"type": "text", "text": "on it"}],
+                                   "msg_one", effort="high"),
+                        self.entry("assistant", "2026-01-01T00:02:02Z", [{"type": "tool_use", "id": "t1",
+                                   "name": "Bash", "input": {"command": "ls"}}], "msg_one", effort="high")])
+        out = self.run_digest().stdout
+        self.assertIn("model-x at high effort (1 replies", out)
+
+    def test_the_gap_before_a_thinking_line_is_kept(self):
+        # thinking leaves no step, but the time it took is the model's: the next step carries it
+        self.add_lines([self.entry("assistant", "2026-01-01T00:02:40Z", [{"type": "thinking", "thinking": ""}],
+                                   "msg_two"),
+                        self.entry("assistant", "2026-01-01T00:02:41Z", [{"type": "text", "text": "THOUGHT IT OVER"}],
+                                   "msg_two")])
+        # the step before is "working" at 00:01:00, so the gap is 101 s, not the 1 s after the thinking line
+        self.assertIn("(+101s) AGENT: THOUGHT IT OVER", self.run_digest().stdout)
+
+    def test_messages_the_app_writes_itself_are_not_the_users(self):
+        summary = "This session is being continued from a previous conversation that ran out of context. SUMMARY"
+        self.add_lines([self.entry("user", "2026-01-01T00:02:00Z", summary, isCompactSummary=True),
+                        self.entry("user", "2026-01-01T00:03:00Z", [{"type": "text",
+                                   "text": "[Request interrupted by user for tool use]"}])])
+        out = self.run_digest().stdout
+        self.assertNotIn("USER: This session is being continued", out)
+        self.assertNotIn("USER: [Request interrupted", out)
+        self.assertIn("EVENT: This session is being continued", out)
+        self.assertIn("EVENT: [Request interrupted by user for tool use]", out)
+
+    def test_a_subagents_brief_is_not_the_user(self):
+        out = self.run_digest("--include-subagents").stdout
+        self.assertNotIn("USER: SUBAGENT X BRIEF", out)
+        self.assertIn("BRIEF (to the subagent): SUBAGENT X BRIEF", out)
+
+    def test_a_long_request_is_kept_whole(self):
+        # the architect takes the person's request word for word
+        self.add_lines([self.entry("user", "2026-01-01T00:02:00Z", "Please do this. " + "x" * 6000 + " REQUEST END")])
+        self.assertIn("REQUEST END", self.run_digest().stdout)
+
+    def test_a_locale_that_is_not_utf8(self):
+        # a Windows (cp1252) or plain C locale: the transcript is UTF-8 whatever the locale says
+        self.add_lines([self.entry("user", "2026-01-01T00:02:00Z", "Ratón 日本語 ✓")])
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID, LC_ALL="C", LANG="C",
+                   PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        env.pop("PYTHONIOENCODING", None)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        path = os.path.join(self.home, "digest.md")
+        r = subprocess.run([sys.executable, DIGEST, "--out", path], env=env, cwd=self.home, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Ratón 日本語 ✓", f.read())
+        r = subprocess.run([sys.executable, DIGEST], env=env, cwd=self.home, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_config_dir_setting_is_followed(self):
+        # CLAUDE_CONFIG_DIR moves ~/.claude, transcripts included
+        moved = os.path.join(self.home, "elsewhere")
+        os.rename(os.path.join(self.home, ".claude"), moved)
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID, CLAUDE_CONFIG_DIR=moved)
+        r = subprocess.run([sys.executable, DIGEST], env=env, cwd=self.home, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("LATER REQUEST", r.stdout)
+
+    def test_the_note_says_when_the_digest_is_still_too_long(self):
+        # requests are never shortened, so a digest can stay over --max-chars: the note must not say it fits
+        self.add_lines([self.entry("user", f"2026-01-01T00:02:{i:02d}Z", f"request {i} " + "x" * 3000)
+                        for i in range(10)])
+        out = self.run_digest("--max-chars", "5000").stdout
+        self.assertNotIn("shortened to fit", out)
+        self.assertRegex(out, r"still \d+ chars, over the 5000 asked for")
 
 
 if __name__ == "__main__":

@@ -9,23 +9,29 @@ A review looks at one session. The retro looks at all the reviews recorded in th
 
 ## Steps
 
-1. **Gather the reviews.** Days back: the argument if it is a number, else 7.
+1. **Gather the reviews.** Days back: the argument if it is a number, else 7. Write the file with `mktemp`, which uses the session's own temporary folder (`$TMPDIR`) when it has one:
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
-   python3 "${A}skills/ops/scripts/agentops.py" reviews --days <days> --json > /tmp/architect-retro-$$.json
+   F=$(mktemp "${TMPDIR:-/tmp}/architect-retro-XXXXXX")
+   python3 "${A}skills/ops/scripts/agentops.py" reviews --days <days> --json > "$F"
    ```
    If agentops isn't installed or has no registry, say that the retro needs the agentops plugin and a registry, and stop. If the summary shows no reviews in the period, say so and stop.
 
 2. **Spawn the retro agent** with the Agent tool: `subagent_type: "architect:retro"` (or `"retro"`), `model: "opus"`, `effort: "high"`, `run_in_background: false`. The whole brief is:
    ```
-   Reviews: /tmp/architect-retro-<pid>.json
+   Reviews: <the file from step 1>
    Agentops: <path to agentops.py>
    Days: <days>
    ```
+   - **If the result says the report "was delivered to you as a message",** the report isn't in the result: it arrives as a separate hand-back message from that agent (`<agent-message from="…">`), often while you are still in this turn. That message is the report. Wait for it; "delivered" is not done.
 
-3. **Relay and respond.** Show the retro's report in full. Then an **Executor response**, one line per recommendation: *adopt*, *decline* (with the reason) or *needs your call*. A recommendation that changes a plugin, a skill or the user's CLAUDE.md is *needs your call*; ask about those with AskUserQuestion (at most 3, recommended option first).
+3. **Relay and respond.** Show the retro's report in full, in chat, even when the app also shows it as a "Report from subagent" card: a scheduled run's report is read later, from the session's messages. Then an **Executor response**, one line per recommendation: *adopt*, *decline* (with the reason) or *needs your call*. A recommendation that changes a plugin, a skill or the user's CLAUDE.md is *needs your call*.
 
-4. **Record the retro:** `agentops event review.retro --data-file <file>` with `days`, the summary's numbers (`reviews`, `findings`, `follow_through`, `questions_answered`) and the recommendations (one line each). Skip silently if agentops has no registry.
+4. **Record the retro**, before asking anything, so a question nobody answers can't hold up the record: `agentops event review.retro --data-file <file>` with `days`, the summary's numbers (`reviews`, `findings`, `follow_through`, `questions_answered`) and the recommendations (one line each). Skip silently if agentops has no registry.
+
+5. **Ask about the needs-your-call ones.**
+   - **The user started this retro in the session** (they typed `/architect:retro`): ask with AskUserQuestion, at most 3, recommended option first.
+   - **A scheduled task or another session started it**, so nobody is there to answer: don't use AskUserQuestion, which would leave the session waiting. End the report with the questions written out instead, recommended option first, and stop.
 
 ## Running it every week
 
