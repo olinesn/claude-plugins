@@ -125,10 +125,16 @@ class Harness(unittest.TestCase):
         counter = tempfile.mktemp()
         flaky = TESTS + textwrap.dedent(f"""
             def test_flaky():
-                import os
-                n = int(open({counter!r}).read()) if os.path.exists({counter!r}) else 0
-                open({counter!r}, "w").write(str(n + 1))
-                assert n != 2
+                # each run claims the next number atomically (O_EXCL), so exactly one of the parallel runs gets 1 and
+                # fails; a shared counter file could be read by two runs at once and then fail in none of them
+                import itertools, os
+                for n in itertools.count():
+                    try:
+                        os.close(os.open({counter!r} + "." + str(n), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                        break
+                    except FileExistsError:
+                        pass
+                assert n != 1
             """)
         root, out = project(flaky), tempfile.mkdtemp()
         r = sh("baseline", "--root", root, "--target", "calc.py", "--tests", PYTEST, "--out", out,
