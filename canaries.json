@@ -1,5 +1,5 @@
 {
-  "about": "Known bugs, each at a commit before its fix: every new or changed testing plugin must find them again without being told what they are. A canary run's brief names only the repo, commit and target, never the bug. This file is the answer key: keep it out of the run's brief.",
+  "about": "Known bugs, each at a commit before its fix: every new or changed testing plugin must find them again without being told what they are. A canary run's brief names only the repo, commit and target, never the bug. This file is the answer key: keep it out of the run's brief. A result counts as found only when the run's own reproducer fails at the canary's commit and passes at the fix: a neighbouring bug the run found in the same code is not this one.",
   "canaries": [
     {
       "id": "campy-brackets-in-path",
