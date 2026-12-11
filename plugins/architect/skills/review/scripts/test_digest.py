@@ -139,6 +139,76 @@ class DigestTest(unittest.TestCase):
     def test_a_first_review_is_number_one(self):
         self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
 
+    def add_lines(self, entries):
+        """Insert transcript entries after the first exchange, as the newest transcript."""
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        lines = open(proj).read().splitlines()
+        lines[2:2] = [json.dumps(x) for x in entries]
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+
+    @staticmethod
+    def call(tid, t, msg_id, agent="architect:architect"):
+        return {"type": "assistant", "timestamp": t, "message": {"id": msg_id, "role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": "Agent",
+             "input": {"subagent_type": agent, "prompt": "Focus: general review"}}]}}
+
+    # what the Agent result says when the report came back as a hand-back message (the desktop app, 2026-12)
+    DELIVERED = 'This agent\'s report was delivered to you as a message from "{aid}". Read it there; it is not repeated here.'
+
+    def result(self, tid, aid, t, report=None):
+        meta = {"agentId": aid, "agentType": "architect:architect"}
+        if report:
+            meta.update(handback="send", handbackReport={"text": report})
+        return {"type": "user", "timestamp": t, "toolUseResult": meta, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid,
+             "content": [{"type": "text", "text": self.DELIVERED.format(aid=aid)}]}]}}
+
+    @staticmethod
+    def handback_msg(aid, report, t):
+        return {"type": "user", "timestamp": t, "isSynthetic": True, "message": {"role": "user", "content":
+                f'<agent-message from="{aid}">\n[Subagent hand-back] The report follows:\n  {report}\n</agent-message>'}}
+
+    def test_a_report_delivered_as_a_hand_back_counts(self):
+        # The Agent result only says the report "was delivered to you as a message"; the report itself is on
+        # the result's toolUseResult, and arrives again as a hand-back message that must not count twice
+        report = "## Verdict\nNothing material. HANDBACK REPORT BODY"
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.result("t1", "a1", "2026-01-01T00:03:00Z", report),
+                        self.handback_msg("a1", report, "2026-01-01T00:03:01Z")])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report): ## Verdict", out)
+        self.assertIn("HANDBACK REPORT BODY", out)
+        self.assertEqual(out.count("HANDBACK REPORT BODY"), 1)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_hand_back_message_alone_counts(self):
+        # without a stored copy on the result, the hand-back message that follows is the report
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.result("t1", "a1", "2026-01-01T00:03:00Z"),
+                        self.handback_msg("a1", "## Verdict\nOn track. " + "x" * 2000 + " END OF REPORT",
+                                          "2026-01-01T00:03:01Z")])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report)", out)
+        self.assertIn("END OF REPORT", out)  # kept whole, not clipped like an event
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_deep_review_counts_once_and_retro_not_at_all(self):
+        # quick review (one call), then a deep review (two calls in one reply), then a retro: two reviews
+        r = "## Verdict\nOn track."
+        deep = self.call("t2", "2026-01-01T00:05:00Z", "m2")
+        deep["message"]["content"] += self.call("t3", "2026-01-01T00:05:00Z", "m2")["message"]["content"]
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                        self.result("t1", "a1", "2026-01-01T00:03:00Z", r),
+                        deep,
+                        self.result("t2", "a2", "2026-01-01T00:08:00Z", r),
+                        self.result("t3", "a3", "2026-01-01T00:08:01Z", r),
+                        self.call("t4", "2026-01-01T00:09:00Z", "m3", agent="architect:retro"),
+                        self.result("t4", "a4", "2026-01-01T00:10:00Z", r)])
+        out = self.run_digest().stdout
+        self.assertIn("earlier architect reviews in this session: 2", out)
+        self.assertIn("this review is number 3 in this session", out)
+
 
 
 class OutsideOpinionTest(unittest.TestCase):
