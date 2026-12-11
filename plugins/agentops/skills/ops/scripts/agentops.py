@@ -1015,6 +1015,79 @@ def record_event(reg, etype, data):
     return ev
 
 
+# The data of the two event types that metrics and `agentops reviews` count, as the skills that record them document
+# it: review.run in the architect's review skill, redteam.finding in the redteam attack skill (its values from the
+# verifier's verified.json). `agentops event` refuses a record of either type that lacks a field or has one of the
+# wrong type, so a bad record is caught when it is written instead of being counted as nothing. Other types stay
+# free-form. A field's rule is a type, a tuple of the values it may take (where a reader compares them exactly), an
+# object's own fields, or a one-item list for a list's items. A name ending in "?" may be left out or null.
+REVIEW_VERDICTS = ("adopt", "decline", "needs-your-call")
+FOLLOWUP_STATUSES = ("done", "not done", "not followed", "answered", "still open", "moot")
+REDTEAM_VERDICTS = ("confirmed", "rejected", "duplicate", "needs-human")
+EVENT_FIELDS = {
+    "review.run": {"architect": str, "mode": str, "focus?": str, "reviewer": {"model": str, "effort": str},
+                   "second_opinion?": dict,
+                   "findings": [{"id": str, "kind": str, "severity": str, "confidence": str, "claim": str,
+                                 "verdict": REVIEW_VERDICTS}],
+                   "followup?": [{"finding": str, "status": FOLLOWUP_STATUSES}]},
+    "redteam.finding": {"id": str, "lens": str, "severity": str, "verdict": REDTEAM_VERDICTS, "area": str},
+}
+EVENT_SHAPES = {
+    "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep", "focus": "<text>" (optional), '
+                  '"reviewer": {"model", "effort"}, "second_opinion": {...} (deep only), "findings": [{"id": "R1.C1", '
+                  '"kind": "correction|speedup|tradeoff|question|model|reusable", "severity": "critical|important|minor", '
+                  '"confidence": "checked|inferred", "claim": "<one line>", "verdict": "adopt|decline|needs-your-call"}], '
+                  '"followup": [{"finding": "<id>", "status": "done|not done|not followed|answered|still open|moot"}] '
+                  '(none on a first review)}',
+    "redteam.finding": '{"id": "<lens>-<n>", "lens": "inputs|environment|lifecycle|contract", "severity": "S1..S4", '
+                       '"verdict": "confirmed|rejected|duplicate|needs-human", "area": "<the area attacked>"}',
+}
+JSON_KINDS = {str: "a string", dict: "an object", list: "a list", bool: "true/false", int: "a number",
+              float: "a number", type(None): "null"}
+
+
+def field_problems(value, rule, path=""):
+    """(missing, wrong): the fields value lacks, and those whose type or value break rule (see EVENT_FIELDS)."""
+    missing, wrong = [], []
+    if isinstance(rule, dict) and isinstance(value, dict):
+        for key, sub in rule.items():
+            name = key.rstrip("?")
+            at = f"{path}.{name}" if path else name
+            if value.get(name) is None or value.get(name) == "":
+                if not key.endswith("?"):
+                    missing.append(at)
+                continue
+            m, w = field_problems(value[name], sub, at)
+            missing += m
+            wrong += w
+    elif isinstance(rule, list) and isinstance(value, list):
+        for i, item in enumerate(value):
+            m, w = field_problems(item, rule[0], f"{path}[{i}]")
+            missing += m
+            wrong += w
+    elif isinstance(rule, tuple):
+        if value not in rule:
+            wrong.append(f"{path} is {json.dumps(value)}, not one of {', '.join(rule)}")
+    else:
+        want = dict if isinstance(rule, dict) else list if isinstance(rule, list) else rule
+        if not isinstance(value, want):
+            wrong.append(f"{path} is {JSON_KINDS.get(type(value), type(value).__name__)}, should be {JSON_KINDS[want]}")
+    return missing, wrong
+
+
+def event_problems(etype, data):
+    """Why an event of this type and data can't be recorded: a message for the recorder, or None when it can."""
+    if etype not in EVENT_FIELDS:
+        return None
+    missing, wrong = field_problems(data, EVENT_FIELDS[etype])
+    if not missing and not wrong:
+        return None
+    return (f"agentops: {etype} not recorded."
+            + (f" Missing: {', '.join(missing)}." if missing else "")
+            + (f" Wrong: {'; '.join(wrong)}." if wrong else "")
+            + f"\nA {etype} record holds {EVENT_SHAPES[etype]}.\nFix the data and record it again.")
+
+
 def cmd_event(a):
     reg = registry_path()
     if a.data_file:
@@ -1030,6 +1103,9 @@ def cmd_event(a):
             data[k] = json.loads(v)
         except json.JSONDecodeError:
             data[k] = v
+    problem = event_problems(a.type, data)
+    if problem:
+        sys.exit(problem)
     print(record_event(reg, a.type, data)["id"])
 
 
@@ -1094,9 +1170,11 @@ def metrics(reg, days=None):
     m["mutation"] = {k: [{"at": e["at"][:10], "score": e["data"].get("score"),
                           "caught": e["data"].get("caught"), "scored": e["data"].get("scored")} for e in v]
                      for k, v in mut.items()}
-    verdicts = Counter(e["data"].get("verdict") for e in events if e["type"] == "redteam.finding")
+    # a finding recorded before `agentops event` checked them may have no verdict: shown, but left out of the rate
+    verdicts = Counter(e["data"].get("verdict") or "no verdict" for e in events if e["type"] == "redteam.finding")
     m["redteam"] = {"findings": sum(verdicts.values()), "verdicts": dict(verdicts),
-                    "confirm_rate": round(verdicts.get("confirmed", 0) / max(1, sum(verdicts.values())), 2)}
+                    "confirm_rate": round(verdicts.get("confirmed", 0) /
+                                          max(1, sum(verdicts.values()) - verdicts.get("no verdict", 0)), 2)}
     prs = [e["data"] for e in events if e["type"] == "pr.opened"]
     m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),

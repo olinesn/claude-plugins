@@ -30,6 +30,7 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 - **Git rather than a bucket or a database:** every session can already reach GitHub, git history is a free audit log, and you only need one private repo. Each record is a file of its own, so pushes from different machines never conflict.
 - **Digests, not raw transcripts:** a raw transcript is several MB and holds everything that passed through the session. The digest is about 5% of that size, and known secret patterns (tokens, keys, passwords, emails) are redacted before it is stored. A bucket for full transcripts can be added later as another backend.
 - **Immutable versions:** a run that names `redteam:verifier@0.1.0` always means the same text, so metrics can compare agent versions fairly.
+- **Checked records where metrics count them:** `agentops event` refuses a `redteam.finding` or `review.run` that lacks a field its readers need, or has a verdict or status they wouldn't recognize, and names each one (the fields are listed in `skills/ops/SKILL.md`). Fourteen red-team findings were once recorded with only their area, and metrics counted them as findings the verifier hadn't confirmed. Other event types stay free-form.
 
 ## In-lab steps
 

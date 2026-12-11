@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import glob, json, os, subprocess, sys, tempfile, textwrap, time, unittest
+import datetime as dt, glob, json, os, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -313,17 +313,19 @@ class AgentOps(unittest.TestCase):
     def test_reviews_join_findings_with_later_follow_ups(self):
         # Review 1 in a session; review 2 in the same session says what became of review 1's findings
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-1")
-        r1 = {"architect": "0.1.12", "mode": "deep", "focus": "the plan", "findings": [
-            {"id": "R1.C1", "kind": "correction", "severity": "critical", "confidence": "checked",
-             "claim": "no GPU test planned", "verdict": "adopt"},
-            {"id": "R1.S1", "kind": "speedup", "severity": "minor", "confidence": "checked",
-             "claim": "run one test first", "verdict": "adopt"},
-            {"id": "R1.Q1", "kind": "question", "severity": "important", "confidence": "checked",
-             "claim": "branch from dev?", "verdict": "needs-your-call"}]}
+        # the first review has no follow-ups to record, and the second no focus: both may be left out
+        r1 = {"architect": "0.1.12", "mode": "deep", "focus": "the plan", "reviewer": {"model": "m", "effort": "high"},
+              "findings": [
+                  {"id": "R1.C1", "kind": "correction", "severity": "critical", "confidence": "checked",
+                   "claim": "no GPU test planned", "verdict": "adopt"},
+                  {"id": "R1.S1", "kind": "speedup", "severity": "minor", "confidence": "checked",
+                   "claim": "run one test first", "verdict": "adopt"},
+                  {"id": "R1.Q1", "kind": "question", "severity": "important", "confidence": "checked",
+                   "claim": "branch from dev?", "verdict": "needs-your-call"}]}
         path = os.path.join(self.tmp, "r1.json")
         json.dump(r1, open(path, "w"))
         self.ops("event", "review.run", "--data-file", path, env=env)
-        r2 = {"architect": "0.1.12", "mode": "standard", "findings": [],
+        r2 = {"architect": "0.1.12", "mode": "standard", "reviewer": {"model": "m", "effort": "high"}, "findings": [],
               "followup": [{"finding": "R1.C1", "status": "done"}, {"finding": "R1.S1", "status": "not done"},
                            {"finding": "R1.Q1", "status": "answered"}]}
         self.ops("event", "review.run", "--data", json.dumps(r2), env=env)
@@ -346,12 +348,129 @@ class AgentOps(unittest.TestCase):
         self.assertIn("R1.C1 [critical, checked] adopt → done: no GPU test planned", text)
         self.assertIn("Architect reviews: 2, 3 findings", self.ops("metrics").stdout)
 
+    def record_review(self, env, findings, followup=(), **data):
+        """Record a review.run the way the architect skill does: every documented field, through a data file."""
+        data = dict({"architect": "0.1.15", "mode": "quick", "focus": "the plan",
+                     "reviewer": {"model": "model-a", "effort": "medium"}, "findings": findings,
+                     "followup": [{"finding": i, "status": s} for i, s in followup]}, **data)
+        path = os.path.join(self.tmp, f"review-{len(os.listdir(self.tmp))}.json")
+        with open(path, "w") as f:
+            json.dump(data, f)
+        self.ops("event", "review.run", "--data-file", path, env=env)
+
+    def write_review(self, session, data, days_ago):
+        """A review.run event file dated in the past (`agentops event` always stamps the present)."""
+        t = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)
+        eid = t.strftime("%Y%m%dT%H%M%S%f") + "-" + session
+        path = os.path.join(self.reg, "events", t.strftime("%Y"), t.strftime("%m"), eid + ".json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"id": eid, "type": "review.run", "at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "session": session,
+                       "run": None, "data": data}, f)
+
+    @staticmethod
+    def finding(fid, verdict, claim):
+        return {"id": fid, "kind": "correction", "severity": "important", "confidence": "checked", "claim": claim,
+                "verdict": verdict}
+
+    def test_reviews_take_the_newest_later_status_and_rate_only_what_was_checked(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-3")
+        f = self.finding
+        self.record_review(env, [f("R1.C1", "adopt", "add a resume test"), f("R1.S1", "adopt", "cache the build"),
+                                 f("R1.S2", "adopt", "batch the uploads"), f("R1.T1", "adopt", "pin the parser"),
+                                 f("R1.U1", "decline", "split the module"), f("R1.Q1", "needs-your-call", "keep the flag?"),
+                                 f("R1.Q2", "needs-your-call", "ship on Friday?")])
+        self.record_review(env, [], [("R1.C1", "still open"), ("R1.S1", "not followed"), ("R1.U1", "not done"),
+                                     ("R1.Q1", "still open")])
+        self.record_review(env, [], [("R1.C1", "done"), ("R1.S2", "moot"), ("R1.Q1", "answered")])
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        # the newest status wins: "still open" in review 2 became "done" and "answered" in review 3
+        self.assertEqual({x["id"]: x["outcome"] for x in out["reviews"][0]["findings"]},
+                         {"R1.C1": "done", "R1.S1": "not followed", "R1.S2": "moot", "R1.T1": None,
+                          "R1.U1": "not done", "R1.Q1": "answered", "R1.Q2": None})
+        s = out["summary"]
+        self.assertEqual(s["follow_through"], 0.5)  # done 1, not followed 1; moot is neither
+        self.assertEqual((s["adopted_followed_up"], s["adopted_unknown"]), (3, 1))
+        self.assertEqual(s["questions_answered"], 1.0)  # the question no later review checked isn't counted
+        # a declined finding left undone isn't a missed one
+        self.assertEqual([x["claim"] for x in s["not_followed"]], ["cache the build"])
+
+    def test_reviews_follow_up_only_earlier_reviews_of_a_known_session(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-4")
+        f = self.finding
+        # an older architect numbered findings without the review's number: both reviews have a C1
+        self.record_review(env, [f("C1", "adopt", "check the disk first")])
+        self.record_review(env, [f("C1", "adopt", "retry the upload")], [("C1", "not done")])
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        self.assertEqual([[x["outcome"] for x in r["findings"]] for r in out["reviews"]], [["not done"], [None]])
+        self.assertIn("Follow-through: 0% of 1 adopted findings", self.ops("reviews").stdout)
+        # reviews recorded outside a session can't be tied to each other: each stands alone
+        self.record_review(self.env, [f("R1.C1", "adopt", "log the retries")])
+        self.record_review(self.env, [], [("R1.C1", "done")])
+        loose = [r for r in json.loads(self.ops("reviews", "--json").stdout)["reviews"] if r["session"] != "rv-4"]
+        self.assertEqual([r["session"] for r in loose], [r["id"] for r in loose])
+        self.assertEqual(loose[0]["findings"][0]["outcome"], None)
+
+    def test_reviews_days_keeps_the_reviews_inside_the_window(self):
+        self.write_review("rv-old", {"architect": "0.1.15", "mode": "deep", "findings": []}, days_ago=10)
+        # an older record without a mode counts as a standard review
+        self.write_review("rv-new", {"architect": "0.1.9", "findings": []}, days_ago=2)
+        week = json.loads(self.ops("reviews", "--days", "7", "--json").stdout)
+        self.assertEqual([(r["session"], r["mode"]) for r in week["reviews"]], [("rv-new", "standard")])
+        self.assertEqual(len(json.loads(self.ops("reviews", "--json").stdout)["reviews"]), 2)
+        self.assertEqual(json.loads(self.ops("metrics", "--days", "7", "--json").stdout)["reviews"]["reviews"], 1)
+
     def test_event_data_file_must_hold_an_object(self):
         path = os.path.join(self.tmp, "bad.json")
         json.dump(["not", "an", "object"], open(path, "w"))
         r = self.ops("event", "x.y", "--data-file", path, check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("JSON object", r.stderr)
+
+    def events(self):
+        return glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))
+
+    def test_event_refuses_a_red_team_finding_without_its_fields(self):
+        # what a red-team run recorded once: the area alone, so metrics counted findings with no verdict
+        r = self.ops("event", "redteam.finding", "--set", "area=the parser", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("redteam.finding not recorded. Missing: id, lens, severity, verdict.", r.stderr)
+        self.assertIn('"verdict": "confirmed|rejected|duplicate|needs-human"', r.stderr)  # the documented shape
+        r = self.ops("event", "redteam.finding", "--set", "id=inputs-1", "lens=inputs", "severity=S1", "verdict=Confirmed",
+                     "area=", check=False)
+        self.assertIn('Missing: area. Wrong: verdict is "Confirmed", not one of confirmed, rejected, duplicate, '
+                      'needs-human.', r.stderr)
+        self.assertEqual(self.events(), [])
+        # as the redteam skill records it: passes; other types stay free-form
+        self.ops("event", "redteam.finding", "--set", "id=inputs-1", "lens=inputs", "severity=S1", "verdict=confirmed",
+                 "area=the parser")
+        self.ops("event", "x.y", "--set", "n=1")
+        self.assertEqual(len(self.events()), 2)
+
+    def test_event_refuses_a_review_with_missing_or_wrong_fields_and_names_where(self):
+        f = self.finding
+        bad = {"architect": "0.1.15", "mode": 2, "reviewer": {"model": "model-a"},
+               "findings": [f("R1.C1", "adopt", "pin the parser"), dict(f("R1.Q1", "needs your call", "keep it?"), claim=None),
+                            "R1.S1"],
+               "followup": [{"finding": "R0.C1", "status": "finished"}], "second_opinion": ["R1.C1"]}
+        r = self.ops("event", "review.run", "--data", json.dumps(bad), check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Missing: reviewer.effort, findings[1].claim.", r.stderr)
+        for wrong in ("mode is a number, should be a string", "second_opinion is a list, should be an object",
+                      'findings[1].verdict is "needs your call", not one of adopt, decline, needs-your-call',
+                      "findings[2] is a string, should be an object",
+                      'followup[0].status is "finished", not one of done, not done, not followed, answered, '
+                      'still open, moot'):
+            self.assertIn(wrong, r.stderr)
+        self.assertIn("Fix the data and record it again", r.stderr)
+        r = self.ops("event", "review.run", "--set", "architect=0.1.15", check=False)
+        self.assertIn("Missing: mode, reviewer, findings.", r.stderr)
+        self.assertEqual(self.events(), [])
+        # as the architect skill records it, with an empty first review and a deep one's second opinion
+        self.record_review(self.env, [])
+        self.record_review(self.env, [f("R1.C1", "adopt", "pin the parser")], mode="deep",
+                           second_opinion={"model": "model-b", "agreed": ["R1.C1"], "added": 0})
+        self.assertEqual(len(self.events()), 2)
 
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
@@ -618,8 +737,9 @@ class AgentOps(unittest.TestCase):
         self.ops("trace", "--transcript", self.write_session("s-3"), "--cwd", self.tmp)
         self.ops("event", "mutation.run", "--data", json.dumps({"target": "a.py", "score": 0.75, "caught": 18, "scored": 24}))
         self.ops("event", "mutation.run", "--data", json.dumps({"target": "a.py", "score": 0.96, "caught": 23, "scored": 24}))
-        for v in ("confirmed", "confirmed", "rejected", "duplicate"):
-            self.ops("event", "redteam.finding", "--set", f"verdict={v}")
+        for n, v in enumerate(("confirmed", "confirmed", "rejected", "duplicate")):
+            self.ops("event", "redteam.finding", "--set", f"id=inputs-{n}", "lens=inputs", "severity=S2", f"verdict={v}",
+                     "area=the parser")
         self.ops("event", "pr.opened", "--set", "source=mutation", "url=https://x/1")
         m = json.loads(self.ops("metrics", "--json").stdout)
         self.assertEqual(m["sessions"], 1)
@@ -630,6 +750,23 @@ class AgentOps(unittest.TestCase):
         text = self.ops("metrics").stdout
         self.assertIn("75% (", text)
         self.assertIn("confirm rate 50%", text)
+
+    def test_metrics_show_findings_recorded_without_a_verdict_and_leave_them_out_of_the_rate(self):
+        # recorded before `agentops event` checked red-team findings: the area alone
+        path = os.path.join(self.reg, "events", "2026", "12", "20261206T100000000000-0000aaaa.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"id": "20261206T100000000000-0000aaaa", "type": "redteam.finding",
+                       "at": "2026-12-06T10:00:00.000000Z", "session": "s-9", "run": None, "data": {"area": "the parser"}}, f)
+        for n, v in enumerate(("confirmed", "rejected")):
+            self.ops("event", "redteam.finding", "--set", f"id=inputs-{n}", "lens=inputs", "severity=S2", f"verdict={v}",
+                     "area=the parser")
+        m = json.loads(self.ops("metrics", "--json").stdout)["redteam"]
+        self.assertEqual(m, {"findings": 3, "verdicts": {"no verdict": 1, "confirmed": 1, "rejected": 1},
+                             "confirm_rate": 0.5})
+        text = self.ops("metrics").stdout
+        self.assertIn("no verdict 1", text)
+        self.assertIn("confirm rate 50%", text)  # 1 confirmed of the 2 with a verdict
 
     # ---------------------------------------------------------------- orchestration
 

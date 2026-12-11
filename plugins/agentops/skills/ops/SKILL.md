@@ -68,10 +68,13 @@ Tools and skills record their outcomes so metrics can follow them over time:
 | Event | Data | Recorded by |
 |---|---|---|
 | `mutation.run` | `target`, `score`, `caught`, `scored`, `survived`, `tests` | `/mutation:run`, after its report |
-| `redteam.finding` | `id`, `lens`, `severity`, `verdict`, `area` | `/redteam:attack`, after the verifier |
+| `redteam.finding` | **all required:** `id` (e.g. `inputs-1`), `lens`, `severity` (S1–S4), `verdict` (`confirmed`, `rejected`, `duplicate` or `needs-human`), `area` (the area attacked) | `/redteam:attack`, after the verifier |
+| `review.run` | **required:** `architect` (its version), `mode`, `reviewer` (`{"model", "effort"}`), `findings` (each with `id`, `kind`, `severity`, `confidence`, `claim` and `verdict`: `adopt`, `decline` or `needs-your-call`); **when there is one:** `focus`, `second_opinion` (deep reviews), `followup` (each with `finding` and `status`: `done`, `not done`, `not followed`, `answered`, `still open` or `moot`) | `/architect:review`, after its report |
 | `pr.opened` | `url`, `repo`, `source` (mutation, redteam, …) | whoever opened it |
 
-Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'`. Then run `agentops sync`.
+Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'` or `--data-file <file>`. Then run `agentops sync`.
+
+**`redteam.finding` and `review.run` are checked**, because metrics and `agentops reviews` count them: a record that lacks a required field, has one of the wrong type, or a verdict or status not in the lists above is refused, nothing is recorded, and the command exits non-zero with a message naming each field (`findings[1].verdict`) and the shape the type takes. Fix the data and record it again. Other event types are free-form. Findings recorded before this check may have no verdict: metrics shows them as `no verdict` and leaves them out of the confirm rate.
 
 ## Open pull requests
 
