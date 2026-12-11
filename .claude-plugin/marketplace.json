@@ -36,7 +36,7 @@
       "name": "fuzz",
       "source": "./plugins/fuzz",
       "description": "Fuzz testing with Hypothesis property tests: rules the code must keep for every input, thousands of generated inputs to break them, every failure pinned, and the properties left running in CI without flaking.",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "name": "pr-standards",
