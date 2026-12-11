@@ -194,6 +194,29 @@ class DigestTest(unittest.TestCase):
         self.assertIn("END OF REPORT", out)  # kept whole, not clipped like an event
         self.assertIn("this review is number 2 in this session", out)
 
+    def test_a_report_in_a_task_notification_counts(self):
+        # an architect started in the background: the Agent result only says it launched, and the report
+        # arrives as a task notification naming the agent as its task id (red-team finding lifecycle-4)
+        launched = {"type": "user", "timestamp": "2026-01-01T00:02:05Z",
+                    "toolUseResult": {"agentId": "a1", "status": "async_launched"},
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                "content": "Async agent launched successfully. agentId: a1"}]}}
+        note = {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<result>## Verdict\n"
+                "On track. NOTIFIED REPORT END</result>\n</task-notification>"}}
+        self.add_lines([self.call("t1", "2026-01-01T00:02:00Z", "m1"), launched, note])
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (architect's report)", out)
+        self.assertIn("NOTIFIED REPORT END", out)
+        self.assertIn("this review is number 2 in this session", out)
+
+    def test_another_agents_task_notification_is_not_a_review(self):
+        note = {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>b9</task-id>\n<result>## Verdict\nOther agent</result>\n"
+                "</task-notification>"}}
+        self.add_lines([note])
+        self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
+
     def test_a_deep_review_counts_once_and_retro_not_at_all(self):
         # quick review (one call), then a deep review (two calls in one reply), then a retro: two reviews
         r = "## Verdict\nOn track."

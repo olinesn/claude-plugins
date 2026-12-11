@@ -124,8 +124,9 @@ def is_architect_call(inp):
 
 # A subagent's report can come back outside its Agent result: the result then only says the report "was
 # delivered to you as a message", and the report itself arrives as a hand-back message from the agent (and is
-# also stored on the result's toolUseResult as handbackReport).
-HANDBACK = re.compile(r'<agent-message from="([^"]+)"')
+# also stored on the result's toolUseResult as handbackReport). An architect that ran in the background reports in
+# a task notification instead, which names the agent as its task id.
+HANDBACK = re.compile(r'<agent-message from="([^"]+)"|<task-id>([^<]+)</task-id>')
 
 
 def is_review_relay(text):
@@ -150,11 +151,12 @@ def parse(path, result_chars, stats, sidechain_ok):
         reported.add(aid)
 
     def handback(dt, text):
-        """True if text is an architect's hand-back that is now a REVIEW step, or a repeat of one."""
+        """True if text is an architect's hand-back (or task notification) that is now a REVIEW step, or a repeat
+        of one."""
         m = HANDBACK.search(text[:400])
         if not m:
             return False
-        aid = m.group(1)
+        aid = m.group(1) or m.group(2).strip()
         if aid in reported:
             return True
         if aid in waiting and "Verdict" in text:
