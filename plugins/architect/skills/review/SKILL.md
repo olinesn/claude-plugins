@@ -43,6 +43,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 5. **Relay and respond.** Don't repeat the header. Where the report arrived decides how it reaches the user:
    - **In the Agent result:** show it to the user in full; do not summarize it.
    - **As a hand-back message** (step 3): the app already shows it in full as a "Report from subagent" card, so don't paste it again. Say in one line that the full report is in that card.
+   - **Answer it in the next message you write, before any other tool call.** A hand-back report often arrives while you are in the middle of other work. That is the moment to write the Executor response, not to record the review or go back to the task: in fresh-session checks on 11 December, sessions recorded every hand-back review first, and in one of them the user never saw an answer to 5 of its 6 findings.
 
    In deep mode, the same goes for each of the two reports. Either way, always add a short section, **Executor response**, even for a single minor finding: one line per finding, by its id (including the lines under "Since the last review" and any second-opinion findings): *adopt*, *decline* (with the reason) or *needs your call*. Never fold the findings into a summary sentence instead: the user needs each id and your answer to it. With no findings, say so in one line. Be honest: if a finding is right, say so plainly.
    - **Check before you adopt.** If a finding rests on a fact you can check in a command or two, check it first and say what you found. Decline a finding whose fact turns out wrong, and say so.
@@ -50,7 +51,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
 6. **Ask the user's questions as choices.** Put the report's "Questions for the user" and every *needs your call* item into one question to the user with the AskUserQuestion tool, if you have it. Ask at most 3 questions in plain words, with your recommended option first and marked "(Recommended)". If there are more, list the rest after it under **Still open**. The next review checks whether they were answered. Without AskUserQuestion, end your message with the same questions as a numbered list, each with its options.
 
-7. **Record the review**, only after steps 5 and 6, in the agent registry, if agentops is set up, so its follow-through can be measured (`agentops reviews`, and `/architect:retro` across sessions). Write the record to a file and pass it with `--data-file`:
+7. **Record the review**, only after steps 5 and 6 are on screen: the record's verdicts are copied from your Executor response, so write that message first, in the agent registry, if agentops is set up, so its follow-through can be measured (`agentops reviews`, and `/architect:retro` across sessions). Write the record to a file and pass it with `--data-file`:
 
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
