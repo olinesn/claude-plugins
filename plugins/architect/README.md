@@ -34,7 +34,7 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 
 Every finding has an id (`R2.C1`: the second review's first course correction), a severity (critical, important or minor) and a confidence (checked or inferred). Inferred minor findings are left out.
 
-**Records and retro.** With the agentops plugin and a registry, each review is recorded as a `review.run` event: its findings, the executor's verdict on each, and, from the next review in the same session, what became of the last one's findings. `agentops reviews` shows the follow-through and answer rates. `/architect:retro [days]` reads a period's reviews, checks follow-through itself where no later review did (from the sessions' redacted digests), and reports what wasn't carried out, problems that recur across sessions, and where the reviewer is weak. It can run as a weekly scheduled task.
+**Records and retro.** With the agentops plugin and a registry, each review is recorded as a `review.run` event: its findings, the executor's verdict on each, and, from the next review in the same session, what became of the last one's findings. `agentops reviews` shows the follow-through and answer rates. A hook holds the record until the session has answered each finding by id: an agentops command that records a `review.run` is refused while any of its finding ids is missing from the session's own messages since the review's report arrived, so the verdicts in the registry are answers the user saw. When it can't tell (no record it can read, no report in the transcript), it lets the command through. `/architect:retro [days]` reads a period's reviews, checks follow-through itself where no later review did (from the sessions' redacted digests), and reports what wasn't carried out, problems that recur across sessions, and where the reviewer is weak. It can run as a weekly scheduled task.
 
 The working agent starts the architect with nothing but a focus. The architect builds a digest of the transcript and takes the goal word for word from the user's messages. That way the working agent's own summary of its work can't steer the review. The working agent shows the report in full and answers each finding with *adopt*, *decline* (with a reason) or *needs your call*. It checks a finding's facts before adopting it, and applies adopted fixes that keep the scope the same. Anything that changes scope goes to the user as a question with choices (at most 3, recommended option first).
 
@@ -60,6 +60,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | Path | What it is |
 |---|---|
 | `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
+| `skills/review/scripts/answer_check.py` | The hook that holds a review's record until each finding has an answer by id in the session's own messages |
 | `agents/architect.md` | The reviewer's rubric: how it works, its modes, finding ids, what it must do, and the report format |
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |

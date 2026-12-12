@@ -1,5 +1,5 @@
 {
-  "description": "architect: remind each session when to offer an architect review",
+  "description": "architect: remind each session when to offer an architect review, and hold the recording of a review (agentops event review.run) until the session's own messages since the report name every finding id",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,18 @@
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.md\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py\" hook",
+            "timeout": 20
           }
         ]
       }
