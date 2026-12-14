@@ -15,7 +15,7 @@
 - For the architect plugin, run `python3 plugins/architect/skills/review/scripts/test_digest.py`.
 - If you change any plugin's hooks, run `python3 tests/test_hooks.py`.
 - With other pull requests open, run `dev/trial-merge.sh` (all open ones, or the numbers you name): it merges them onto `main` in a throwaway worktree, flags conflicts and plugins bumped by more than one, and runs CI's checks on the result.
-- Before changing how pr-standards' hook matches private names, run `plugins/pr-standards/skills/write/scripts/compare.py` on the owner's past commands (on their Mac, where the list is) and give the counts in the PR.
+- Before changing how pr-standards' hook matches private names or reads pull request descriptions, run `plugins/pr-standards/skills/write/scripts/compare.py` on the owner's past commands (on their Mac, where the list is) and give the counts in the PR.
 - Tests in one PR and the fix in another, both open: mark the failing test `xfail` only while the bug is there (a condition that runs the pinned inputs), never strict either way, or `main` goes red at the second merge. The fuzz skill's step 5 says how.
 
 ## Splitting work across helpers

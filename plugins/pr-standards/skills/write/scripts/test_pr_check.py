@@ -993,6 +993,21 @@ class Compare(unittest.TestCase):
         self.assertIn("True: gh pr close 3 --comment '<NAME>'", out)
         self.assertNotIn("host-zeta", out)
 
+    def test_reports_what_each_version_holds_a_description_for(self):
+        old = self.code.replace("(lines[:1] if exact else lines)", "[DISCLOSURE]")  # a version asking for no line
+        self.assertNotEqual(old, self.code)
+        self.write("s/pr_check.py", old)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
+                        "-qam", "no first line"], check=True, capture_output=True)
+        self.write("s/pr_check.py", self.code)
+        bodies = (GOOD, GOOD.replace(LINE, ""), "Ran on host-zeta.\n" + GOOD)
+        self.write("cmds.json", json.dumps([f"gh pr create -t T --body {shlex.quote(b)}" for b in bodies] + ["ls"]))
+        out = self.compare("--cwd", self.repo, "cmds.json")
+        self.assertIn("commands: 3 descriptions read, held on HEAD 0, here 2", out)
+        self.assertIn("commands: passes -> held for the first line: gh pr create", out)
+        self.assertIn("commands: passes -> held for the first line (has the line): gh pr create", out)
+        self.assertNotIn("host-zeta", out)
+
 
 class Hook(Base):
     """The script as Claude Code runs it: it never fails, and prints nothing or JSON."""
