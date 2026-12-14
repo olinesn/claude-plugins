@@ -148,6 +148,92 @@ def readings(command):
         log(f"command not read, so no description checked: {fault}")
 
 
+def opens_pull_request(words):
+    return any(words[i:i + 3] == ["gh", "pr", "create"] for i in range(len(words))) or any(
+        words[i:i + 2] == ["gh", "api"] and any(PULLS_PATH.match(w) for w in words[i + 2:]) for i in range(len(words)))
+
+
+def resolve(path, cwd):
+    return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+
+
+def file_text(path, files):
+    """What a file holds at this point of the command line: what an earlier command wrote there, else what is on disk,
+    else None."""
+    if path in files:
+        return files[path]
+    try:
+        return read_file(path, os.sep)
+    except OSError:
+        return None
+
+
+def output(seg, prev, words, cwd, files):
+    """What `cat` or `tee` writes: the files cat names, or what it reads on stdin (its heredoc, or that of a `cat`
+    piped into it). UNKNOWN for any other command, or input this can't read."""
+    if words[:1] not in (["cat"], ["tee"]):
+        return UNKNOWN
+    if words[0] == "cat":
+        sources = [w for w in words[1:] if w == "-" or not w.startswith("-")]
+        if sources:
+            texts = [None if w == "-" else file_text(resolve(w, cwd), files) for w in sources]
+            return UNKNOWN if any(t is None or t is UNKNOWN for t in texts) else "".join(texts)
+    feed = seg
+    if not feed["heredocs"] and seg["piped"] and prev and [w for w, _ in prev["words"]] == ["cat"]:
+        feed = prev
+    if not feed["heredocs"]:
+        return UNKNOWN
+    text, as_written = feed["heredocs"][-1]
+    if not as_written and literal(text) is UNKNOWN:  # <<EOF holding only "$BODY"
+        return UNKNOWN
+    return text + "\n"
+
+
+def follow_writes(segs, cwd, files):
+    """Goes through the commands up to the one that opens the pull request, noting in files {path: text, or UNKNOWN}
+    what each writes through a redirect or tee. True once it reaches that command."""
+    prev = None
+    for seg in segs:
+        if follow_writes(seg["inner"], cwd, files):  # a cd inside $( ) ends with it
+            return True
+        words = [w for w, _ in seg["words"]]
+        while words and (ASSIGNMENT.match(words[0]) or words[0] in LEADING):
+            words = words[1:]
+        if opens_pull_request(words):
+            return True
+        if words[:1] == ["cd"] and len(words) > 1:
+            cwd = resolve(words[1], cwd)
+        targets = [(t, op.endswith(">>")) for op, t, _ in seg["redirects"] if op in (">", ">>", ">|", "&>", "&>>")]
+        if words[:1] == ["tee"]:
+            targets += [(w, bool({"-a", "--append"} & set(words))) for w in words[1:] if not w.startswith("-")]
+        if targets:
+            text = output(seg, prev, words, cwd, files)
+            for target, append in targets:
+                path = resolve(target, cwd)
+                before = (file_text(path, files) or "") if append else ""
+                files[path] = UNKNOWN if text is UNKNOWN or before is UNKNOWN else before + text
+        prev = seg
+    return False
+
+
+def written_files(command, cwd):
+    """{path: text or UNKNOWN} for the files a command line writes before it opens the pull request: they don't hold
+    it yet when the hook runs."""
+    files = {}
+    if ">" in command or "tee" in command:
+        try:
+            follow_writes(shell_segments(command), cwd, files)
+        except Exception as e:  # a line it can't follow: the files are read as they are on disk
+            log(f"writes not followed: {type(e).__name__}: {e}")
+    return files
+
+
+def body_file(path, cwd, files):
+    """The text a pull request takes from a file: what the command line writes there, else what is on disk."""
+    text = files.get(resolve(path, cwd))
+    return read_file(path, cwd) if text is None else text
+
+
 def flag_values(words, i, names):
     """For words[i] a flag in names (`--body x`, `--body=x`, `-bx`), its value and the next index; else None."""
     w = words[i]
@@ -161,7 +247,7 @@ def flag_values(words, i, names):
     return None
 
 
-def gh_pr_create(words, cwd, command):
+def gh_pr_create(words, cwd, command, files):
     """The pull request a `gh pr create ...` opens: {repo, head, body}."""
     pr = {"repo": None, "head": None, "body": ""}
     i = 3
@@ -172,7 +258,7 @@ def gh_pr_create(words, cwd, command):
             if got:
                 value, i = got
                 if key == "file":
-                    pr["body"] = UNKNOWN if value == "-" else read_file(value, cwd)
+                    pr["body"] = UNKNOWN if value == "-" else body_file(value, cwd, files)
                     if value == "-" and "<<" in command:
                         pr["body"] = command  # a heredoc on stdin: its text is in the command
                 else:
@@ -183,7 +269,7 @@ def gh_pr_create(words, cwd, command):
     return pr
 
 
-def gh_api_create(words, cwd, command):
+def gh_api_create(words, cwd, command, files):
     """The pull request a `gh api repos/o/r/pulls ...` POST opens, or None if the call isn't one."""
     path, method, fields, body, head, i = None, None, False, "", None, 2
     while i < len(words):
@@ -200,7 +286,7 @@ def gh_api_create(words, cwd, command):
             typed = w.startswith(("-F", "--field"))
             if key == "body":
                 if typed and val.startswith("@"):
-                    body = UNKNOWN if val == "@-" else read_file(val[1:], cwd)
+                    body = UNKNOWN if val == "@-" else body_file(val[1:], cwd, files)
                     if val == "@-" and "<<" in command:
                         body = command
                 else:
@@ -215,8 +301,12 @@ def gh_api_create(words, cwd, command):
             if value == "-":
                 body = command if "<<" in command else UNKNOWN
             else:
-                data = json.loads(read_file(value, cwd))
-                body, head = data.get("body") or "", data.get("head")
+                text = body_file(value, cwd, files)
+                if text is UNKNOWN:
+                    body = UNKNOWN
+                else:
+                    data = json.loads(text)
+                    body, head = data.get("body") or "", data.get("head")
             continue
         if flag_values(words, i, ("--header", "-H", "--jq", "-q", "--template", "-t", "--hostname", "--cache",
                                   "--preview", "-p")):
@@ -305,17 +395,18 @@ def pull_request(data):
     command = args.get("command") if tool == "Bash" else None
     if not isinstance(command, str) or "gh" not in command:
         return None, cwd
+    files = written_files(command, cwd)
     for tree in readings(command):
-        pr, at = find_pull_request(tree, command, cwd)
+        pr, at = find_pull_request(tree, command, cwd, files)
         if pr:
             return pr, at
     return None, cwd
 
 
-def find_pull_request(tree, command, cwd):
+def find_pull_request(tree, command, cwd, files):
     """(the pull request the first of these commands opens, its directory), or (None, cwd). See readings."""
     for words, inner in tree:
-        pr, at = find_pull_request(inner, command, cwd)  # a cd inside $( ) ends with it
+        pr, at = find_pull_request(inner, command, cwd, files)  # a cd inside $( ) ends with it
         if pr:
             return pr, at
         env = {}
@@ -325,11 +416,11 @@ def find_pull_request(tree, command, cwd):
         if len(words) >= 2 and words[0] == "cd":
             cwd = os.path.join(cwd, os.path.expanduser(words[1]))
         if len(words) >= 3 and words[0] == "gh" and words[1] == "pr" and words[2] == "create":
-            pr = gh_pr_create(words, cwd, command)
+            pr = gh_pr_create(words, cwd, command, files)
             pr["repo"] = pr["repo"] or env.get("GH_REPO")  # gh's -R wins over $GH_REPO
             return read_heredoc(pr, command), cwd
         if len(words) >= 3 and words[0] == "gh" and words[1] == "api":
-            pr = gh_api_create(words, cwd, command)
+            pr = gh_api_create(words, cwd, command, files)
             if pr:
                 return read_heredoc(pr, command), cwd
     return None, cwd

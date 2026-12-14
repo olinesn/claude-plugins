@@ -165,6 +165,59 @@ class Reading(Base):
         with open(os.path.join(self.home, "hook.log")) as f:
             self.assertIn("command not read", f.read())
 
+    def test_a_body_file_the_command_writes_is_checked_before_it_exists(self):
+        create = "gh pr create -t T --head h --body-file body.md"
+        for command in ("cat > body.md <<'EOF'\n{}EOF\n" + create,
+                        "cat <<'EOF' > body.md && " + create + "\n{}EOF",
+                        "cat > body.md <<EOF\n{}EOF\n" + create,
+                        "tee body.md >/dev/null <<'EOF'\n{}EOF\n" + create,
+                        "cat <<'EOF' | tee body.md\n{}EOF\n" + create,
+                        "mkdir -p d && cd d && cat > body.md <<'EOF'\n{}EOF\n" + create,
+                        "cat > d/body.md <<'EOF'\n{}EOF\ncd d && " + create,
+                        "f=b.md; cat > \"$f\" <<'EOF'\n{}EOF\ngh pr create -t T --head h -F \"$f\"",
+                        "cat > body.md <<'EOF'\n{}EOF\nurl=$(" + create + ")",
+                        "cat > body.md <<'EOF'\n{}EOF\ngh api repos/o/r/pulls -f head=h -F body=@body.md"):
+            self.assertChecked(lambda body, command=command: command.format(body))
+        self.assertChecked(lambda body: "cat > pr.json <<'EOF'\n" + json.dumps({"head": "h", "body": body})
+                                        + "\nEOF\ngh api repos/o/r/pulls --input pr.json")
+
+    def opening(self, write, sid):
+        return self.denied(bash(write + "gh pr create -t T --head h --body-file body.md", self.repo, sid=sid))
+
+    def heredoc(self, text, to="> body.md"):
+        return f"cat {to} <<'EOF'\n{text}EOF\n"
+
+    def test_what_the_command_writes_counts_not_an_older_file(self):
+        self.write("body.md", BARE)
+        self.assertIsNone(self.opening(self.heredoc(GOOD), "new"))
+        self.write("body.md", GOOD)
+        self.assertIn('"Why"', self.opening(self.heredoc(BARE), "old") or "")
+
+    def test_a_body_file_put_together_in_parts(self):
+        rest = GOOD.replace(LINE + "\n", "")
+        self.assertIsNone(self.opening(self.heredoc(LINE + "\n") + self.heredoc(rest, ">> body.md"), "a"))
+        self.assertIn("first line", self.opening(self.heredoc(rest) + self.heredoc(LINE + "\n", ">> body.md"), "b") or "")
+        self.write("top.md", LINE + "\n")
+        self.assertIsNone(self.opening(self.heredoc(rest, "> rest.md") + "cat top.md rest.md > body.md\n", "c"))
+        self.write("body.md", LINE + "\n")
+        self.assertIsNone(self.opening(self.heredoc(rest, ">> body.md"), "d"))
+
+    def test_a_body_file_written_some_other_way_is_let_through_and_logged(self):
+        self.write("body.md", BARE)  # the older text: not what will be sent
+        for i, write in enumerate(("echo hi > body.md; ", "printf '%s' \"$BODY\" > body.md && ",
+                                   "gh pr view 3 --json body -q .body > body.md; ", "cat <<EOF > body.md\n$BODY\nEOF\n",
+                                   "sort notes.md | tee body.md; ", "{ echo a; echo b; } > body.md; ")):
+            self.assertIsNone(self.opening(write, f"w{i}"), write)
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertEqual(f.read().count("body not readable"), 6)
+
+    def test_only_writes_before_the_pull_request_and_to_its_file_count(self):
+        self.write("body.md", BARE)
+        self.assertIn('"Why"', self.opening(self.heredoc(GOOD, "> other.md"), "other") or "")
+        after = "gh pr create -t T --head h --body-file body.md\n" + self.heredoc(GOOD)
+        self.assertIn('"Why"', self.denied(bash(after, self.repo, sid="after")) or "")
+        self.assertIn('"Why"', self.opening("cat body.md > copy.md 2>/dev/null; ", "read") or "")
+
     def test_body_files_read_relative_to_the_directory_the_command_runs_in(self):
         self.write("sub/body.md", GOOD)
         for cmd in ("gh pr create -t T --body-file sub/body.md", "gh pr create -t T -F sub/body.md",
