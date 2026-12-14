@@ -13,6 +13,16 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 - **A skill, `/pr-standards:write`,** holding the full standard: an outcome title with its key number, what went wrong and how it was found first, evidence with specifics, then "Change", "Checks run", "Not checked", "Docs" and "Version" under headings, and an AI disclosure. Sessions read it before writing a pull request.
 - **A hook** on every pull request a session opens: `gh pr create` (`--body`, `--body-file`, `-F`), `gh api .../pulls` POSTs (`-f body=`, `-F body=@file`, `--input`) and the GitHub MCP tools' `create_pull_request`. If the description lacks a required heading, or its first line isn't the standard's AI disclosure, it denies that call once, listing what's missing. The next call for the same pull request goes through, so it can't trap a session.
 - **A pull request to another repository** than the session's own is held first, the same way: once, then the next call goes through. The desktop app binds a pull request, and runs CI Auto-fix on it, only for the repository the session started in, so the message names both repositories and says to start a session in the target's checkout (`start_session` with that folder as its `cwd`) and do the pull request work there. See below.
+- **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks. See below.
+
+## After the call
+
+The check before a call has to cut the description out of a shell command, and can't always: a shell variable, `--fill`, a file written by another program. So once a pull request is opened or its description changed, `after_check.py` asks `gh pr view` for the description GitHub has and runs the same check on it, with no shell parsing. It can't stop anything by then: it says which headings or first line are missing, and the session fixes them with `gh pr edit`.
+
+- **After:** `gh pr create`; `gh pr edit` with `--body`, `-b`, `--body-file` or `-F`; a `gh api` write to `.../pulls` or `.../pulls/N` (`body=` or `--input`); and the GitHub MCP tools that create a pull request, or update one's body.
+- **Which pull request:** the URL `gh` prints on its own line, the `html_url` `gh api` returns, or the number in the `gh api` path or the MCP tool's arguments. Up to 10 after one call.
+- **Not seen:** a command that exits non-zero (even after the pull request was made), one run in the background, output sent elsewhere (`>/dev/null`, a variable never printed), edits made by a script that calls `gh` itself, and any session without `gh`. These go unchecked; problems are in `~/.pr-standards/hook.log`.
+- Private names aren't its job: they have to be stopped before anything is sent, which the check before the call does.
 
 ## The first line
 
@@ -58,7 +68,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 ## Limits
 
 - **Another repository:** a `GH_REPO` set by `export` on an earlier line, or `gh repo set-default`, isn't seen: the folder's remotes decide. A fork that isn't a remote of the session's checkout counts as another repository.
-- It checks pull requests as they're opened, not later edits to a description (`gh api -X PATCH .../pulls/N`).
+- Before a call, it checks pull requests only as they're opened. Later edits to a description are checked after the fact (above).
 - The deny message doesn't say that the next call goes through, so a session rewrites the description rather than resending it.
 - It checks headings and the disclosure, not whether the content is good. The skill covers the rest.
 - A body the shell fills in (`--body "$BODY"`, `--body-file -` fed from a pipe) can't be read beforehand: it goes through, and the hook notes it in its log.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for pr_check.py, the pr-standards hook. Standard library and git only. Run: python3 test_pr_check.py"""
-import json, os, shlex, subprocess, sys, tempfile, unittest
+import json, os, re, shlex, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1007,6 +1007,133 @@ class Compare(unittest.TestCase):
         self.assertIn("commands: passes -> held for the first line: gh pr create", out)
         self.assertIn("commands: passes -> held for the first line (has the line): gh pr create", out)
         self.assertNotIn("host-zeta", out)
+
+
+class After(Base):
+    """after_check.py: the description GitHub has, read once a pull request is opened or its description changed."""
+
+    URL = "https://github.com/o/r/pull/7"
+
+    def setUp(self):
+        super().setUp()
+        import after_check
+        self.after = after_check
+        self.bodies, self.viewed = {}, []
+        self._view = after_check.view
+        after_check.view = lambda url: self.viewed.append(url) or self.bodies.get(url)
+        self.bodies[self.URL] = GOOD.replace(LINE, "")
+
+    def tearDown(self):
+        self.after.view = self._view
+        super().tearDown()
+
+    def note(self, command, stdout="", tool="Bash", tool_input=None, response=None):
+        self.viewed.clear()
+        data = {"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": self.repo, "tool_name": tool,
+                "tool_input": tool_input or {"command": command},
+                "tool_response": response if response is not None else {"stdout": stdout, "stderr": ""}}
+        answer = self.after.check(data)
+        if answer is None:
+            return None
+        out = answer["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PostToolUse")
+        self.assertNotIn("permissionDecision", out)
+        return out["additionalContext"]
+
+    def test_says_what_a_new_pull_request_s_description_lacks_on_github(self):
+        # bodies the check before the call can't read
+        for command in ('gh pr create -t T --body "$BODY"', "gh pr create --fill",
+                        "printf x > b.md; gh pr create -t T --body-file b.md",
+                        'url=$(gh pr create -t T -F "$S/b.md"); echo "$url"'):
+            note = self.note(command, f"remote: hi\n{self.URL}\n")
+            self.assertIn(self.URL, note, command)
+            self.assertIn("first line", note, command)
+            self.assertIn("gh pr edit", note, command)
+            self.assertNotIn('"Change"', note, command)
+        self.bodies[self.URL] = GOOD
+        self.assertIsNone(self.note("gh pr create --fill", self.URL + "\n"))
+        self.assertEqual(self.viewed, [self.URL])
+
+    def test_checks_headings_from_the_repo_s_template(self):
+        self.write(".github/pull_request_template.md", "## Docs\n")
+        self.bodies[self.URL] = GOOD
+        self.assertIn('"Docs"', self.note("gh pr create --fill", self.URL))
+
+    def test_checks_a_description_that_was_changed(self):
+        for command in ("gh pr edit 7 --body-file b.md", "gh pr edit 7 -F b.md", 'gh pr edit 7 --body "$B"',
+                        "gh pr edit 7 --title T \\\n  --body x"):
+            self.assertIn(self.URL, self.note(command, self.URL + "\n"), command)
+        api = json.dumps({"url": "https://api.github.com/repos/o/r/pulls/7", "html_url": self.URL,
+                          "body": "see https://github.com/o/r/pull/3"})
+        for command, stdout in (("gh api -X PATCH repos/o/r/pulls/7 -f body=x --jq .number", "7\n"),
+                                ("gh api repos/o/r/pulls/7 -X PATCH -F body=@b.md", api),
+                                ("gh api repos/o/r/pulls -f head=h -f body=x", api),
+                                ('gh api "repos/$R/pulls" --input p.json', api),
+                                ("gh api repos/o/r/pulls -f head=h -f body=x --jq .html_url", self.URL + "\n")):
+            self.assertIn(self.URL, self.note(command, stdout), command)
+            self.assertEqual(self.viewed, [self.URL], command)
+
+    def test_leaves_other_commands_alone(self):
+        for command in ("gh pr view 7", "gh pr list", "ls", "gh pr edit 7 --add-label x", "gh pr comment 7 --body x",
+                        "gh api repos/o/r/pulls/7", "gh api repos/o/r/pulls/7/comments -f body=x",
+                        "gh api repos/o/r/pulls/7/reviews --input r.json", "gh api repos/o/r/issues/7 -f body=x"):
+            self.assertIsNone(self.note(command, self.URL + "\n"), command)
+            self.assertEqual(self.viewed, [], command)
+        # a link in passing is not the pull request the command opened
+        self.assertIsNone(self.note("gh pr create --help", f"see {self.URL} for an example"))
+        self.assertEqual(self.viewed, [])
+
+    def test_checks_each_of_several_up_to_a_limit(self):
+        urls = [f"https://github.com/o/r/pull/{n}" for n in range(1, 14)]
+        for url in urls:
+            self.bodies[url] = "no"
+        note = self.note("for n in 1 2 3; do gh pr edit $n -F b.md; done", "\n".join(urls + urls[:1]))
+        self.assertEqual(self.viewed, urls[:10])
+        self.assertIn("3 more were not checked", note)
+
+    def test_mcp_tools(self):
+        made = [{"type": "text", "text": json.dumps({"id": 1, "url": self.URL})}]
+        args = {"owner": "o", "repo": "r", "title": "T", "head": "h", "body": "x"}
+        note = self.note(None, tool="mcp__github__create_pull_request", tool_input=args, response=made)
+        self.assertIn(self.URL, note)
+        whole = {"body": "after https://github.com/o/r/pull/3", "html_url": self.URL}  # its own link, not the body's
+        self.note(None, tool="mcp__github__create_pull_request", tool_input=args, response=whole)
+        self.assertEqual(self.viewed, [self.URL])
+        self.note(None, tool="mcp__github__create_pull_request", tool_input=args,
+                  response=[{"type": "text", "text": json.dumps(whole)}])
+        self.assertEqual(self.viewed, [self.URL])
+        args = {"owner": "o", "repo": "r", "pullNumber": 7, "body": "x"}
+        self.assertIn(self.URL, self.note(None, tool="mcp__github__update_pull_request", tool_input=args, response=[]))
+        args = {"owner": "o", "repo": "r", "pullNumber": 7, "state": "closed"}
+        self.assertIsNone(self.note(None, tool="mcp__github__update_pull_request", tool_input=args, response=made))
+
+    def test_says_nothing_when_github_can_t_be_read(self):
+        self.bodies.clear()
+        self.assertIsNone(self.note("gh pr create --fill", self.URL))
+
+    def test_run_as_claude_code_runs_it(self):
+        with open(os.path.join(os.path.dirname(HERE), "..", "..", "hooks", "hooks.json")) as f:
+            groups = json.load(f)["hooks"]["PostToolUse"]
+        for tool in ("Bash", "mcp__github__create_pull_request", "mcp__github__update_pull_request"):
+            self.assertTrue(any(re.fullmatch(g["matcher"], tool) for g in groups), tool)
+        self.assertTrue(all("after_check.py" in h["command"] for g in groups for h in g["hooks"]))
+        fake = tempfile.mkdtemp()
+        with open(os.path.join(fake, "gh"), "w") as f:  # the real fetch, with a gh that answers for GitHub
+            f.write("#!/bin/sh\necho '{\"body\": \"Fixes it.\"}'\n")
+        os.chmod(os.path.join(fake, "gh"), 0o755)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], PR_STANDARDS_HOME=self.home)
+
+        def run(event):
+            return subprocess.run([sys.executable, os.path.join(HERE, "after_check.py")], input=event, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        event = {"hook_event_name": "PostToolUse", "cwd": self.repo, "tool_name": "Bash",
+                 "tool_input": {"command": "gh pr create --fill"}, "tool_response": {"stdout": self.URL + "\n"}}
+        r = run(json.dumps(event))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Not checked", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+        for quiet in ("{}", "", "not json", "[1]"):
+            r = run(quiet)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), quiet)
 
 
 class Hook(Base):
