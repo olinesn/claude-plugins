@@ -6,6 +6,7 @@ import json, os, subprocess, sys, tempfile, time, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "answer_check.py")
 IDS = ["R1.C1", "R1.S1", "R1.T1"]
+PAUSE = "ARCHITECT_ANSWER_CHECK_PAUSE"
 RECORD = {"architect": "0.1.17", "mode": "quick", "focus": "general review",
           "reviewer": {"model": "sonnet", "effort": "medium"},
           "findings": [{"id": i, "kind": "correction", "severity": "minor", "confidence": "checked",
@@ -58,7 +59,7 @@ class AnswerCheck(unittest.TestCase):
         event = {"tool_name": "Bash", "tool_input": {"command": command or self.command},
                  "transcript_path": path if transcript else os.path.join(self.dir, "none.jsonl"), "cwd": self.dir}
         r = subprocess.run([sys.executable, CHECK, "hook"], input=raw if raw is not None else json.dumps(event),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, env=dict(os.environ, **{PAUSE: "0.01"}))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
 
@@ -133,6 +134,42 @@ class AnswerCheck(unittest.TestCase):
         os.utime(old, (time.time() - 60, time.time() - 60))
         command = f"python3 agentops.py event review.run --data-file {self.dir}/architect-review-$$.json"
         self.assertIn("R1.C1", self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=command))
+
+    def test_an_answer_the_app_writes_a_moment_late_is_seen(self):
+        # A fresh session's answer, written just before the record command in the same message, reached the
+        # transcript after the hook had read it, and the hook refused (a fresh-session check on 14 December)
+        path = os.path.join(self.dir, "t.jsonl")
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in started() + [hand_back(REPORT)]))
+        event = {"tool_input": {"command": self.command}, "transcript_path": path, "cwd": self.dir}
+        p = subprocess.Popen([sys.executable, CHECK, "hook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             env=dict(os.environ, **{PAUSE: "0.5"}))
+        p.stdin.write(json.dumps(event))
+        p.stdin.close()
+        time.sleep(0.2)
+        with open(path, "a") as f:
+            f.write(json.dumps(says(ANSWER)) + "\n")
+        out = p.stdout.read()
+        p.stdout.close()
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual(out, "")
+
+    def test_each_record_a_loop_names_is_checked(self):
+        # the same check's session recorded both reviews in one loop; the hook couldn't read `$n` and let it through
+        second = dict(RECORD, findings=[dict(f, id=f["id"].replace("R1", "R2")) for f in RECORD["findings"]])
+        with open(os.path.join(self.dir, "architect-review-2.json"), "w") as f:
+            json.dump(second, f)
+        os.rename(self.file, os.path.join(self.dir, "architect-review-1.json"))
+        loop = ('A=x; for n in 1 2; do python3 "${A}agentops.py" event review.run --data-file '
+                f'{self.dir}/architect-review-$n.json; done')
+        brace = f"agentops event review.run --data-file {self.dir}/architect-review-{{1,2}}.json"
+        report2 = REPORT.replace("R1", "R2")
+        first = started() + [hand_back(REPORT), says(ANSWER)]
+        for command in (loop, brace):
+            held = self.hook(first + [hand_back(report2), says("Recording both.")], command=command)
+            self.assertIn("findings R2.C1, R2.S1, R2.T1 have", held, command[:40])
+            self.assertIsNone(self.hook(first + [hand_back(report2), says(ANSWER.replace("R1", "R2"))],
+                                        command=command))
 
     def test_it_lets_the_command_through_when_it_cannot_tell(self):
         unanswered = started() + [hand_back(REPORT), says("Recording it.")]

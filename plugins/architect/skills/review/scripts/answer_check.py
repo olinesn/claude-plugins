@@ -10,9 +10,10 @@ the record (the command's own text when it holds the record, else its --data-fil
 review's report arrived, and denies the command, every time, while any id is missing from the session's own text
 written since then. Text only: ids in a tool call (the record itself, a question card) don't count.
 
-It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no report
-in it. Run: answer_check.py hook (the event on stdin)."""
-import glob, json, os, re, shlex, sys
+Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
+starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
+report in it. Run: answer_check.py hook (the event on stdin)."""
+import glob, json, os, re, shlex, sys, time
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
 AGENT_TOOLS = ("Agent", "Task")
@@ -49,12 +50,37 @@ def ids_in(text):
     return re.findall(r'\\?"id\\?"\s*:\s*\\?"([^"\\]+)', text)
 
 
-def data_file(command, cwd):
-    """The --data-file path the command names, resolved; None when it names none or the hook can't resolve it."""
+def loop_values(command):
+    """The values a shell `for VAR in a b c; do` gives each of its variables, as the command line spells them."""
+    out = {}
+    for var, values in re.findall(r"\bfor\s+(\w+)\s+in\s+([^;\n]*?)\s*;\s*do\b", command):
+        words = values.split()
+        if words and not any(c in values for c in "$`*?["):
+            out[var] = words
+    return out
+
+
+def braces(path):
+    """A path with one {a,b} in it, as the shell expands it."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", path)
+    if not m:
+        return [path]
+    return [p for v in m.group(1).split(",") for p in braces(path[:m.start()] + v + path[m.end():])]
+
+
+def data_files(command, cwd):
+    """The --data-file paths the command names, resolved. A path the hook can't resolve is left out: a variable
+    it can't see, or `$$` (the shell's process id) matching no file. `$$` gives the newest file that fits, and a
+    `for` loop's variable gives one path per value."""
     try:
-        words = shlex.split(command, comments=False, posix=True)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)  # `;`, `&&` and `|` end a word
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        words = list(lexer)
     except ValueError:
         words = command.split()
+    loops = loop_values(command)
+    out = []
     for i, w in enumerate(words):
         path = None
         if w == "--data-file" and i + 1 < len(words):
@@ -63,28 +89,37 @@ def data_file(command, cwd):
             path = w.split("=", 1)[1]
         if path is None:
             continue
-        path = os.path.expanduser(os.path.expandvars(path.replace("$$", "\0")))
-        if not os.path.isabs(path):
-            path = os.path.join(cwd or os.getcwd(), path)
-        if "\0" in path:  # the shell's process id, which the hook can't know: take the newest file that fits
-            hits = glob.glob(glob.escape(path).replace("\0", "*"))
-            return max(hits, key=os.path.getmtime) if hits else None
-        return None if "$" in path else path
-    return None
+        paths = [path]
+        for var, values in loops.items():
+            pattern = re.compile(r"\$(?:" + var + r"\b|\{" + var + r"\})")
+            paths = [pattern.sub(v, p) for p in paths for v in values] if any(pattern.search(p) for p in paths) \
+                else paths
+        for p in [b for q in paths for b in braces(q)]:
+            p = os.path.expanduser(os.path.expandvars(p.replace("$$", "\0")))
+            if not os.path.isabs(p):
+                p = os.path.join(cwd or os.getcwd(), p)
+            if "\0" in p:  # the shell's process id, which the hook can't know: take the newest file that fits
+                hits = glob.glob(glob.escape(p).replace("\0", "*"))
+                p = max(hits, key=os.path.getmtime) if hits else None
+            if p and "$" not in p:
+                out.append(p)
+    return out
 
 
 def finding_ids(command, cwd):
+    """The finding ids of each record the command holds or names, one list per record."""
     if '"findings' in command or '\\"findings' in command:  # the record is in the command (--data, a heredoc)
-        return ids_in(command.split("findings", 1)[1])
-    path = data_file(command, cwd)
-    if not path:
-        return []
-    try:
-        with open(path) as f:
-            record = json.load(f)
-        return [f["id"] for f in record.get("findings") or [] if isinstance(f, dict) and isinstance(f.get("id"), str)]
-    except Exception:
-        return []
+        return [ids_in(command.split("findings", 1)[1])]
+    out = []
+    for path in data_files(command, cwd):
+        try:
+            with open(path) as f:
+                record = json.load(f)
+            out.append([f["id"] for f in record.get("findings") or []
+                        if isinstance(f, dict) and isinstance(f.get("id"), str)])
+        except Exception:
+            continue
+    return out
 
 
 def unanswered(ids, transcript):
@@ -119,17 +154,23 @@ def unanswered(ids, transcript):
     return [fid for fid in ids if not named(fid, text)]
 
 
-def check(event):
+def check(event, tries=4, pause=1.0):
     command = (event.get("tool_input") or {}).get("command") or ""
     if not re.search(r"\bevent\s+review\.run\b", command):
         return None
-    ids = list(dict.fromkeys(finding_ids(command, event.get("cwd"))))
+    records = [list(dict.fromkeys(ids)) for ids in finding_ids(command, event.get("cwd")) if ids]
     transcript = event.get("transcript_path")
-    if not ids or not transcript or not os.path.exists(transcript):
+    if not records or not transcript or not os.path.exists(transcript):
         return None
-    missing = unanswered(ids, transcript)
-    if not missing:
-        return None
+    for attempt in range(tries):
+        # The app can write the transcript a moment after the hook starts: text the session wrote just before
+        # this command, in the same message, may not be there yet. Look again before refusing.
+        missing = [fid for ids in records for fid in (unanswered(ids, transcript) or [])]
+        if not missing:
+            return None
+        if attempt + 1 < tries:
+            time.sleep(pause)
+    missing = list(dict.fromkeys(missing))
     reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your messages "
               "since its report arrived. Step 5 of /architect:review comes first: an Executor response with one line "
               "per finding, by its id (adopt, decline with the reason, or needs your call), in your message to the "
@@ -143,7 +184,8 @@ def main():
         sys.exit("usage: answer_check.py hook  (a PreToolUse event on stdin)")
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
-        out = check(json.loads(raw or "{}"))
+        pause = float(os.environ.get("ARCHITECT_ANSWER_CHECK_PAUSE") or 1.0)  # tests shorten it
+        out = check(json.loads(raw or "{}"), pause=pause)
     except Exception:
         out = None  # never block a command because this check broke
     if out:
