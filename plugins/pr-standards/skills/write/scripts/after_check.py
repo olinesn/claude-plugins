@@ -108,6 +108,7 @@ def check(data):
             continue
         repo = url.split("github.com/", 1)[1].rsplit("/pull/", 1)[0]
         gaps = pr_check.missing(body, pr_check.template_for(repo, cwd)[0])
+        pr_check.log(f"after: {url}: " + (f"lacks {', '.join(gaps)}" if gaps else "passes"))
         if gaps:
             lines.append(f"- {url} lacks {', '.join(gaps)}")
     if left:

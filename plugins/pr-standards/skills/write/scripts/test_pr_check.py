@@ -1107,6 +1107,17 @@ class After(Base):
         args = {"owner": "o", "repo": "r", "pullNumber": 7, "state": "closed"}
         self.assertIsNone(self.note(None, tool="mcp__github__update_pull_request", tool_input=args, response=made))
 
+    def test_logs_each_description_it_read(self):
+        # a description that passes says nothing to the session, so the log is how to tell it was read at all
+        self.bodies[self.URL] = GOOD
+        self.note("gh pr edit 7 -F b.md", self.URL + "\n")
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertIn(f"after: {self.URL}: passes", f.read())
+        self.bodies[self.URL] = "no"
+        self.note("gh pr edit 7 -F b.md", self.URL + "\n")
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertRegex(f.read(), rf"after: {re.escape(self.URL)}: lacks .*first line")
+
     def test_says_nothing_when_github_can_t_be_read(self):
         self.bodies.clear()
         self.assertIsNone(self.note("gh pr create --fill", self.URL))
