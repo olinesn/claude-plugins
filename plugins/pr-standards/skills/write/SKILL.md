@@ -5,7 +5,7 @@ description: The owner's standard for pull request descriptions - outcome title,
 
 # Writing a pull request description
 
-Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading or the AI disclosure, it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying.
+Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading, or its first line isn't the AI disclosure (step 1's, exactly), it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying.
 
 Open a pull request only for the repository this session started in: the desktop app binds a pull request, and runs CI Auto-fix on it, only for that one. The hook holds, once, a pull request to any other repository (by `-R`, or from a `cd` into another repo's clone). For work in another repository, start a session in its checkout (`start_session` with that folder as its `cwd`) and do the pull request work there.
 
@@ -66,7 +66,7 @@ The hook checks headings and the disclosure only as a pull request is opened. To
 
 - **Use the plugin's checker, not your own regexes,** which go out of date when the standard changes: add this skill's `scripts/` to `sys.path` and `import pr_check`.
 - **Headings and disclosure:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
-- **First line:** `missing` accepts any 🤖 or "Claude Code" as a disclosure, so compare the first line with step 1's exact one yourself.
+- **First line:** `missing` checks this too: the disclosure is a gap unless the body's first line is step 1's, exactly (trailing spaces aside). A footer or a reworded line doesn't count.
 - **Private names:** search each title and body with the regexes from `pr_check.private_names()` (`~/.claude/private-names.txt`). `[]` means no list here: say names weren't checked.
 - **Still read them:** the checker doesn't judge plain language or catch names missing from the list.
 - **Back up** each description before changing it, somewhere lasting, not `/tmp`. GitHub's edit history keeps every version too, private names included.
