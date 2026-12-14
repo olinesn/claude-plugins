@@ -100,7 +100,9 @@ def segments(command):
 
 def literal(value):
     """A body given on the command line, or UNKNOWN when the shell fills it in ("$BODY", "$(cat f)"). A heredoc
-    in $(cat <<'EOF' ...) is readable: its text is right there."""
+    in $(cat <<'EOF' ...) is readable: its text is right there. So is $'...', read as bash reads it."""
+    if value.startswith("$'") and value.endswith("'"):  # shell_segments keeps it as written
+        return ansi_c(value[2:-1])
     if "<<" not in value and re.match(r"\s*(\$[A-Za-z_{(]|`)", value):
         return UNKNOWN
     return value
@@ -113,6 +115,37 @@ def read_file(path, cwd):
         raise OSError(f"not a regular file: {path}")  # as for a missing file: logged, and let through
     with open(path, errors="replace") as f:
         return f.read(MAX_FED)
+
+
+def walk(segs):
+    """(the command before it, the command) for every command shell_segments read, those inside $( ) first."""
+    prev = None
+    for seg in segs:
+        yield from walk(seg["inner"])
+        yield prev, seg
+        prev = seg
+
+
+def word_tree(segs):
+    return [([w for w, _ in seg["words"]], word_tree(seg["inner"])) for seg in segs]
+
+
+def readings(command):
+    """The command's simple commands as [(words, the commands inside its $( ))], read two ways. shell_segments knows
+    that a heredoc's text isn't part of the command, so an apostrophe or quote in it can't upset the words; segments()
+    loses those, but also sees a command in a heredoc fed to a shell. The first goes first when there is a heredoc."""
+    ways = [lambda: word_tree(shell_segments(command)), lambda: [(words, []) for words in segments(command)]]
+    read = False
+    for way in ways if "<<" in command else ways[::-1]:
+        try:
+            tree = way()
+        except Exception as e:  # one reading's fault mustn't stop the other
+            fault = f"{type(e).__name__}: {e}"
+            continue
+        read = True
+        yield tree
+    if not read:
+        log(f"command not read, so no description checked: {fault}")
 
 
 def flag_values(words, i, names):
@@ -205,9 +238,7 @@ def heredoc_body(command):
     gives it no such way, or can't be followed. segments() keeps the $(cat ...) around the first, and has only the
     whole line for the second, so neither shows what the first line is."""
     try:
-        before = None
-        for seg in shell_segments(command):
-            prev, before = before, seg
+        for prev, seg in walk(shell_segments(command)):
             words = [w for w, _ in seg["words"]]
             create = next((i for i in range(len(words)) if words[i:i + 3] == ["gh", "pr", "create"]), None)
             api = next((i for i in range(len(words)) if words[i:i + 2] == ["gh", "api"]
@@ -274,11 +305,19 @@ def pull_request(data):
     command = args.get("command") if tool == "Bash" else None
     if not isinstance(command, str) or "gh" not in command:
         return None, cwd
-    try:
-        segs = segments(command)
-    except ValueError:  # unbalanced quotes: a shell would refuse it too
-        return None, cwd
-    for words in segs:
+    for tree in readings(command):
+        pr, at = find_pull_request(tree, command, cwd)
+        if pr:
+            return pr, at
+    return None, cwd
+
+
+def find_pull_request(tree, command, cwd):
+    """(the pull request the first of these commands opens, its directory), or (None, cwd). See readings."""
+    for words, inner in tree:
+        pr, at = find_pull_request(inner, command, cwd)  # a cd inside $( ) ends with it
+        if pr:
+            return pr, at
         env = {}
         while words and re.match(r"^\w+=", words[0]):  # FOO=bar gh ...
             key, _, value = words[0].partition("=")
@@ -442,7 +481,8 @@ class _Reader:
 
     @staticmethod
     def _new(start, piped):
-        return {"start": start, "end": start, "words": [], "redirects": [], "heredocs": [], "piped": piped}
+        return {"start": start, "end": start, "words": [], "redirects": [], "heredocs": [], "inner": [],
+                "piped": piped}
 
     def _add(self, text, sure=True, quoted=False):
         if self.cur is None:
@@ -494,6 +534,7 @@ class _Reader:
         nxt = s[i + 1:i + 2]
         if nxt == "(":
             inner, end = _Reader(s, i + 2, ")").run()
+            self.seg["inner"] += inner
             self._add(s[i:end], sure=_cat_heredoc(inner))
             self.i = end
         elif nxt == "{":
@@ -626,8 +667,9 @@ def _cat_heredoc(segs):
 def shell_segments(command):
     """The simple commands of a shell command line, split at && || ; | & ( ) and newlines outside quotes,
     substitutions and heredocs: [{"words": [(text, sure)], "redirects": [(op, text, sure)], "heredocs":
-    [(text, sure)], "piped", "start", "end"}]. A word is sure when what the shell makes of it is all in its text: no
-    variable or command substitution, except $(cat <<'EOF' ... EOF). Raises Unsure where it can't follow."""
+    [(text, sure)], "inner": the commands inside its $( ), "piped", "start", "end"}]. A word is sure when what the
+    shell makes of it is all in its text: no variable or command substitution, except $(cat <<'EOF' ... EOF). Raises
+    Unsure where it can't follow."""
     return _Reader(command, 0, None).run()[0]
 
 

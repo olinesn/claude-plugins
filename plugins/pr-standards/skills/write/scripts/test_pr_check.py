@@ -103,6 +103,68 @@ class Reading(Base):
         none = cmd.replace(LINE, "")
         self.assertIn("AI disclosure", self.denied(bash(none, self.repo)))
 
+    def assertChecked(self, command_for):
+        """command_for(description) opens a pull request: a good description goes through; one without the headings,
+        without the disclosure or with it further down is held."""
+        repo = self.repo
+        rest = GOOD.replace(LINE + "\n", "")
+        for i, (body, gap) in enumerate([(GOOD, None), (BARE, '"Why"'), (rest, "first line"),
+                                         (rest + LINE + "\n", "first line")]):
+            body = body + 'It doesn\'t work: the "can\'t open" error.\n'
+            command = command_for(body)
+            reason = self.denied(bash(command, repo, sid=f"{i}-{len(command)}-{command[:40]}"))
+            if gap is None:
+                self.assertIsNone(reason, command)
+            else:
+                self.assertIn(gap, reason or "", command)
+
+    def test_an_apostrophe_in_a_heredoc_on_stdin_does_not_skip_the_check(self):
+        for command in ("gh pr create -t T --head h --body-file - <<'EOF'\n{}EOF",
+                        "cat <<'EOF' | gh pr create -t T --head h --body-file -\n{}EOF",
+                        "gh api repos/o/r/pulls -f title=T -f head=h -F body=@- <<'EOF'\n{}EOF"):
+            self.assertChecked(lambda body, command=command: command.format(body))
+        self.assertChecked(lambda body: "gh api repos/o/r/pulls --input - <<'EOF'\n"
+                                        + json.dumps({"head": "h", "body": body + "it's"}) + "\nEOF")
+
+    def test_a_quoted_apostrophe_in_a_substituted_heredoc_does_not_skip_the_check(self):
+        self.assertChecked(lambda body: f"gh pr create -t T --head h --body \"$(cat <<'EOF'\n{body}EOF\n)\"")
+        self.assertChecked(lambda body: f"gh api repos/o/r/pulls -f head=h -f body=\"$(cat <<'EOF'\n{body}EOF\n)\"")
+
+    def test_an_earlier_heredoc_s_apostrophe_does_not_skip_the_check(self):
+        self.assertChecked(lambda body: "cat > notes.md <<'EOF'\nit's a note\nEOF\ngh pr create -t T --head h "
+                                        f"--body {shlex.quote(body)}")
+
+    def test_a_pull_request_opened_inside_a_substitution_is_checked(self):
+        create = "gh pr create -t T --head h --body-file - <<'EOF'\n{}EOF\n"
+        self.assertChecked(lambda body: "url=$(" + create.format(body) + ")")
+        self.assertChecked(lambda body: 'echo "opened $(' + create.format(body) + ')"')
+
+    def test_an_apostrophe_the_word_splitter_takes_for_a_quote_does_not_skip_the_check(self):
+        def ansi(body):  # bash's $'...', where \' is an apostrophe
+            return "$'" + body.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+        self.assertChecked(lambda body: f"gh pr create -t T --head h --body {ansi(body)}")
+        self.assertChecked(lambda body: f"gh pr create -t T --head h --body {shlex.quote(body)}  # it's ready")
+
+    def test_a_command_in_a_heredoc_is_not_the_one_that_runs(self):
+        example = "cat > doc.md <<'EOF'\ngh pr create --body example\nEOF\n"
+        real = example + f"gh pr create -t T --head h --body {shlex.quote(GOOD)}"
+        self.assertIsNone(self.denied(bash(real, self.repo)))
+
+    def test_a_heredoc_fed_to_a_shell_is_still_checked(self):
+        reason = self.denied(bash("bash <<'EOF'\ngh pr create -t T --head h --body short\nEOF", self.repo))
+        self.assertIn('"Why"', reason)
+
+    def test_a_cd_inside_a_substitution_ends_with_it(self):
+        self.write("body.md", GOOD)
+        command = ('here="$(cd / && pwd)"; cat <<\'EOF\'\nx\nEOF\n'
+                   "gh pr create -t T --head h --body-file body.md")
+        self.assertEqual(pr_check.pull_request(bash(command, self.repo))[1], self.repo)
+
+    def test_a_command_neither_reader_can_follow_is_let_through_and_logged(self):
+        self.assertIsNone(self.denied(bash("gh pr create --body 'it", self.repo)))
+        with open(os.path.join(self.home, "hook.log")) as f:
+            self.assertIn("command not read", f.read())
+
     def test_body_files_read_relative_to_the_directory_the_command_runs_in(self):
         self.write("sub/body.md", GOOD)
         for cmd in ("gh pr create -t T --body-file sub/body.md", "gh pr create -t T -F sub/body.md",
