@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Fire a plugin's hooks for real: a headless Claude Code session, with this checkout's copy of the plugin, runs one
+# shell command, and this prints what the hooks said about it.
+#
+#   dev/live-hook.sh <plugin> '<command>' [log file]
+#   dev/live-hook.sh pr-standards "gh pr edit 61 --body-file $PWD/body.md" ~/.pr-standards/hook.log
+#
+# The session runs in the current directory, on Haiku, allowed only that exact command. This prints the command it
+# ran, the answer of every PreToolUse and PostToolUse hook (the plugins already installed fire too, and Claude Code
+# doesn't say which plugin a hook belongs to), the lines the run added to the log file, and the session's last answer.
+# Exit 0 when the session ran the command, 1 when it didn't, 2 on a usage error. The run's events stay in a file
+# under $TMPDIR, named at the end.
+#
+# The command really runs: anything it changes, on disk or on GitHub, is changed. Needs a signed-in `claude` and
+# python3. On a shared machine, run it under the machine's test lock.
+set -u
+[ $# -ge 2 ] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+repo=$(cd "$(dirname "$0")/.." && pwd)
+plugin="$repo/plugins/$1"
+[ -f "$plugin/.claude-plugin/plugin.json" ] || { echo "no plugin at $plugin"; exit 2; }
+command=$2
+log=${3:-}
+events=$(mktemp "${TMPDIR:-/tmp}/live-hook-XXXXXX")
+lines=0
+[ -n "$log" ] && [ -f "$log" ] && lines=$(wc -l < "$log")
+
+claude -p "Run exactly this bash command once with the Bash tool, then answer with the word done. Do nothing else, \
+even if a hook suggests it:
+$command" \
+	--plugin-dir "$plugin" --model haiku --allowedTools "Bash($command)" \
+	--output-format stream-json --verbose --include-hook-events < /dev/null > "$events" 2> "$events.err"
+status=$?
+[ "$status" -eq 0 ] || { echo "claude exited $status:"; tail -5 "$events.err"; }
+
+EVENTS="$events" COMMAND="$command" python3 - <<'EOF'
+import json, os, sys
+ran = False
+with open(os.environ["EVENTS"]) as f:
+    for line in f:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") == "assistant":
+            for c in d["message"].get("content") or []:
+                if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                    ran = ran or c["input"].get("command") == os.environ["COMMAND"]
+                    print("ran:", c["input"].get("command"))
+        elif d.get("subtype") == "hook_response" and d.get("hook_name", "").startswith(("PreToolUse", "PostToolUse")):
+            print(f"{d['hook_name']} ({d.get('outcome')}):", (d.get("output") or "").strip() or "(nothing)")
+        elif d.get("type") == "result":
+            print("answer:", str(d.get("result")).strip()[:500])
+sys.exit(0 if ran else 1)
+EOF
+ran=$?
+if [ -n "$log" ] && [ -f "$log" ]; then
+	echo "added to $log:"
+	tail -n "+$((lines + 1))" "$log"
+fi
+echo "events: $events"
+exit "$ran"

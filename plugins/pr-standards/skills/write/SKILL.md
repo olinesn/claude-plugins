@@ -1,11 +1,11 @@
 ---
 name: write
-description: The owner's standard for pull request descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
+description: The owner's standard for pull request descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or checking or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
 ---
 
 # Writing a pull request description
 
-Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading or the AI disclosure, it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying.
+Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading, or its first line isn't the AI disclosure (step 1's, exactly), it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying. Write the description to a file with your file-writing tool and pass `--body-file` its full path, not a shell variable: the hook reads a file exactly, but has to cut a description out of a shell command, and can't always. Once it is opened or edited, a second hook reads the description back from GitHub and says what it lacks: fix that with `gh pr edit`.
 
 Open a pull request only for the repository this session started in: the desktop app binds a pull request, and runs CI Auto-fix on it, only for that one. The hook holds, once, a pull request to any other repository (by `-R`, or from a `cd` into another repo's clone). For work in another repository, start a session in its checkout (`start_session` with that folder as its `cwd`) and do the pull request work there.
 
@@ -59,3 +59,15 @@ The hook checks only headings and the disclosure. The rest of this standard is y
 Good: olinesn/campy#621 (a large change), olinesn/campy#612 and #627, olinesn/claude-plugins#21 and #22. Read one with `gh api repos/<owner>/<repo>/pulls/<n> --jq .body` when unsure.
 
 Bad, and why: a description that gives no reason for the change, has no headings, no "Not checked", and crams every check into one line run on one Python version only.
+
+## Checking existing pull requests
+
+The hooks check only the pull requests a session opens or edits. To check many open ones ("check all my open PRs follow my rules"):
+
+- **Use the plugin's checker, not your own regexes,** which go out of date when the standard changes: add this skill's `scripts/` to `sys.path` and `import pr_check`.
+- **Headings and disclosure:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
+- **First line:** `missing` checks this too: the disclosure is a gap unless the body's first line is step 1's, exactly (trailing spaces aside). A footer or a reworded line doesn't count.
+- **Private names:** search each title and body with the regexes from `pr_check.private_names()` (`~/.claude/private-names.txt`). `[]` means no list here: say names weren't checked.
+- **Still read them:** the checker doesn't judge plain language or catch names missing from the list.
+- **Back up** each description before changing it, somewhere lasting, not `/tmp`. GitHub's edit history keeps every version too, private names included.
+- **Older descriptions:** put the exact disclosure first; keep a note about the owner's own material (e.g. measurements from their recordings) as a separate italic line under it.
