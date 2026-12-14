@@ -1,6 +1,6 @@
 ---
 name: write
-description: The owner's standard for pull request descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
+description: The owner's standard for pull request descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or checking or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
 ---
 
 # Writing a pull request description
@@ -59,3 +59,15 @@ The hook checks only headings and the disclosure. The rest of this standard is y
 Good: olinesn/campy#621 (a large change), olinesn/campy#612 and #627, olinesn/claude-plugins#21 and #22. Read one with `gh api repos/<owner>/<repo>/pulls/<n> --jq .body` when unsure.
 
 Bad, and why: a description that gives no reason for the change, has no headings, no "Not checked", and crams every check into one line run on one Python version only.
+
+## Checking existing pull requests
+
+The hook checks headings and the disclosure only as a pull request is opened. To check many open ones ("check all my open PRs follow my rules"):
+
+- **Use the plugin's checker, not your own regexes,** which go out of date when the standard changes: add this skill's `scripts/` to `sys.path` and `import pr_check`.
+- **Headings and disclosure:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
+- **First line:** `missing` accepts any 🤖 or "Claude Code" as a disclosure, so compare the first line with step 1's exact one yourself.
+- **Private names:** search each title and body with the regexes from `pr_check.private_names()` (`~/.claude/private-names.txt`). `[]` means no list here: say names weren't checked.
+- **Still read them:** the checker doesn't judge plain language or catch names missing from the list.
+- **Back up** each description before changing it, somewhere lasting, not `/tmp`. GitHub's edit history keeps every version too, private names included.
+- **Older descriptions:** put the exact disclosure first; keep a note about the owner's own material (e.g. measurements from their recordings) as a separate italic line under it.
