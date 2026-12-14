@@ -13,7 +13,7 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 - **A skill, `/pr-standards:write`,** holding the full standard: an outcome title with its key number, what went wrong and how it was found first, evidence with specifics, then "Change", "Checks run", "Not checked", "Docs" and "Version" under headings, and an AI disclosure. Sessions read it before writing a pull request.
 - **A hook** on every pull request a session opens: `gh pr create` (`--body`, `--body-file`, `-F`), `gh api .../pulls` POSTs (`-f body=`, `-F body=@file`, `--input`) and the GitHub MCP tools' `create_pull_request`. If the description lacks a required heading, or its first line isn't the standard's AI disclosure, it denies that call once, listing what's missing. The next call for the same pull request goes through, so it can't trap a session.
 - **A pull request to another repository** than the session's own is held first, the same way: once, then the next call goes through. The desktop app binds a pull request, and runs CI Auto-fix on it, only for the repository the session started in, so the message names both repositories and says to start a session in the target's checkout (`start_session` with that folder as its `cwd`) and do the pull request work there. See below.
-- **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks. See below.
+- **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks, and reminds it when a pull request it opened isn't a draft. See below.
 
 ## After the call
 
@@ -23,6 +23,15 @@ The check before a call has to cut the description out of a shell command, and c
 - **Which pull request:** the URL `gh` prints on its own line, the `html_url` `gh api` returns, or the number in the `gh api` path or the MCP tool's arguments. Up to 10 after one call.
 - **Not seen:** a command that exits non-zero (even after the pull request was made), one run in the background, output sent elsewhere (`>/dev/null`, a variable never printed), edits made by a script that calls `gh` itself, and any session without `gh`. These go unchecked; problems are in `~/.pr-standards/hook.log`.
 - Private names aren't its job: they have to be stopped before anything is sent, which the check before the call does.
+
+## Drafts
+
+The owner's standard opens every pull request as a draft (`gh pr create --draft`) and marks it ready (`gh pr ready <n>`) only once every check its "Checks run" lists has a result, CI included. Since 0.1.10:
+
+- **The skill** says so where it tells a session to open the pull request, and the check before the call says so when it holds one for missing headings.
+- **After the call,** the same `gh pr view` that reads back the description asks GitHub whether the pull request is a draft (`isDraft`). When a call opened one that GitHub has as ready for review, the session is told, with `gh pr ready <url> --undo` to make it a draft again. GitHub's answer covers every way of opening one (`--draft`, `-d`, `draft: true` in `gh api` or an MCP tool), so no command line is parsed for it.
+- **It reminds, it doesn't hold:** a reminder can only reach the session after the call has run, and holding every pull request opened without `--draft` would also stop the rare one that should be open for review at once, or a repository that has no drafts. Edits to a pull request's description get no reminder: it may have been marked ready on purpose.
+- **Not seen:** the calls the read-back doesn't see ("After the call", above), and a pull request whose `gh pr view` answer has no `isDraft`.
 
 ## The first line
 

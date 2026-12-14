@@ -1,6 +1,6 @@
 ---
 name: write
-description: The owner's standard for pull request descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or checking or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
+description: The owner's standard for pull requests - open each as a draft, marked ready only once its checks have results - and for their descriptions - outcome title, what went wrong and how it was found, evidence with numbers, Change, Checks run, Not checked, Docs, Version, an AI disclosure, headings throughout. Read it before writing or opening any pull request, or checking or rewriting a pull request's description, in any repo. Use when the user says /pr-standards:write, or when the pr-standards hook held a pull request.
 ---
 
 # Writing a pull request description
@@ -8,6 +8,8 @@ description: The owner's standard for pull request descriptions - outcome title,
 Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading, or its first line isn't the AI disclosure (step 1's, exactly), it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying. Write the description to a file with your file-writing tool and pass `--body-file` its full path, not a shell variable: the hook reads a file exactly, but has to cut a description out of a shell command, and can't always. Once it is opened or edited, a second hook reads the description back from GitHub and says what it lacks: fix that with `gh pr edit`.
 
 Open a pull request only for the repository this session started in: the desktop app binds a pull request, and runs CI Auto-fix on it, only for that one. The hook holds, once, a pull request to any other repository (by `-R`, or from a `cd` into another repo's clone). For work in another repository, start a session in its checkout (`start_session` with that folder as its `cwd`) and do the pull request work there.
+
+**Open every pull request as a draft**, in every repository: `gh pr create --draft` (with `gh api` or the GitHub MCP tools, `draft: true`). Mark it ready with `gh pr ready <n>` only once every check its "Checks run" lists has a result, CI included. A pull request opened ready while its CI still runs tells the owner it's finished when it isn't. If one went out ready by mistake, `gh pr ready <n> --undo` makes it a draft again; the hook that reads the description back after the call says so when GitHub has a new pull request as ready.
 
 ## Which headings are required
 

@@ -280,6 +280,12 @@ class Required(Base):
         self.assertIsNotNone(self.denied(bash(cmd + " --head other", self.repo)))  # another PR: held once too
         self.assertIsNotNone(self.denied(bash(cmd, self.repo, sid="s2")))  # another session: held once too
 
+    def test_the_hold_says_to_open_it_as_a_draft(self):
+        # olinesn/campy#718 went out ready for review while its CI ran: a session reopening one is told how
+        reason = self.denied(bash(f"gh pr create -t T --body {shlex.quote(BARE)}", self.repo))
+        for part in ("as a draft", "gh pr create --draft", "gh pr ready", "Checks run", "CI included"):
+            self.assertIn(part, reason)
+
     def test_no_body_at_all_is_held(self):
         self.assertIsNotNone(self.denied(bash("gh pr create --fill", self.repo)))
 
@@ -1018,9 +1024,14 @@ class After(Base):
         super().setUp()
         import after_check
         self.after = after_check
-        self.bodies, self.viewed = {}, []
+        self.bodies, self.drafts, self.viewed = {}, {}, []
         self._view = after_check.view
-        after_check.view = lambda url: self.viewed.append(url) or self.bodies.get(url)
+
+        def view(url):  # what GitHub has; a draft unless a test says otherwise
+            self.viewed.append(url)
+            body = self.bodies.get(url)
+            return None if body is None else {"body": body, "isDraft": self.drafts.get(url, True)}
+        after_check.view = view
         self.bodies[self.URL] = GOOD.replace(LINE, "")
 
     def tearDown(self):
@@ -1107,6 +1118,54 @@ class After(Base):
         args = {"owner": "o", "repo": "r", "pullNumber": 7, "state": "closed"}
         self.assertIsNone(self.note(None, tool="mcp__github__update_pull_request", tool_input=args, response=made))
 
+    def test_reminds_when_a_new_pull_request_is_not_a_draft(self):
+        # olinesn/campy#718 was opened ready for review while its CI still ran
+        self.bodies[self.URL], self.drafts[self.URL] = GOOD, False
+        api = json.dumps({"html_url": self.URL, "draft": False})
+        made = [{"type": "text", "text": json.dumps({"id": 1, "url": self.URL})}]
+        for command, stdout, tool, args in (
+                ("gh pr create -t T -F b.md", self.URL + "\n", "Bash", None),
+                ('url=$(gh pr create --fill); echo "$url"', self.URL + "\n", "Bash", None),
+                ("gh api repos/o/r/pulls -f head=h -f body=x", api, "Bash", None),
+                (None, "", "mcp__github__create_pull_request",
+                 {"owner": "o", "repo": "r", "title": "T", "head": "h", "body": "x"})):
+            note = self.note(command, stdout, tool=tool, tool_input=args, response=made if args else None)
+            self.assertIsNotNone(note, command or tool)
+            self.assertIn("not as a draft", note, command or tool)
+            self.assertIn(f"`gh pr ready {self.URL} --undo`", note, command or tool)
+            self.assertIn("Checks run", note, command or tool)
+            self.assertNotIn("lacks", note, command or tool)  # the description itself passes
+
+    def test_says_both_when_a_new_ready_one_also_lacks_headings(self):
+        self.drafts[self.URL] = False
+        note = self.note("gh pr create --fill", self.URL + "\n")
+        self.assertIn("lacks", note)
+        self.assertIn(f"gh pr ready {self.URL} --undo", note)
+
+    def test_no_draft_reminder_for_a_draft_an_edit_or_when_github_doesn_t_say(self):
+        self.bodies[self.URL] = GOOD
+        for draft in (True, None):  # None: GitHub's answer had no isDraft
+            self.drafts[self.URL] = draft
+            self.assertIsNone(self.note("gh pr create --draft --fill", self.URL + "\n"), draft)
+            self.assertEqual(self.viewed, [self.URL])
+        # marked ready already: editing its description isn't opening it
+        self.drafts[self.URL] = False
+        api = json.dumps({"html_url": self.URL})
+        for command, stdout in (("gh pr edit 7 --body-file b.md", self.URL + "\n"),
+                                ("gh api -X PATCH repos/o/r/pulls/7 -f body=x", api)):
+            self.assertIsNone(self.note(command, stdout), command)
+            self.assertEqual(self.viewed, [self.URL], command)
+        args = {"owner": "o", "repo": "r", "pullNumber": 7, "body": "x"}
+        self.assertIsNone(self.note(None, tool="mcp__github__update_pull_request", tool_input=args, response=[]))
+
+    def test_logs_whether_a_new_one_is_a_draft(self):
+        self.bodies[self.URL] = GOOD
+        for draft, said in ((False, "opened ready for review"), (True, "opened as a draft")):
+            self.drafts[self.URL] = draft
+            self.note("gh pr create --fill", self.URL + "\n")
+            with open(os.path.join(self.home, "hook.log")) as f:
+                self.assertIn(f"after: {self.URL}: passes; {said}", f.read())
+
     def test_logs_each_description_it_read(self):
         # a description that passes says nothing to the session, so the log is how to tell it was read at all
         self.bodies[self.URL] = GOOD
@@ -1145,6 +1204,23 @@ class After(Base):
         for quiet in ("{}", "", "not json", "[1]"):
             r = run(quiet)
             self.assertEqual((r.returncode, r.stdout), (0, ""), quiet)
+
+    def test_run_as_claude_code_asks_github_whether_it_is_a_draft(self):
+        # a gh that answers isDraft only when asked for it, as the real one does
+        fake = tempfile.mkdtemp()
+        with open(os.path.join(fake, "gh"), "w") as f:
+            f.write(f"#!{sys.executable}\nimport json, sys\nd = {{'body': {GOOD!r}}}\n"
+                    "if 'isDraft' in ' '.join(sys.argv):\n    d['isDraft'] = False\nprint(json.dumps(d))\n")
+        os.chmod(os.path.join(fake, "gh"), 0o755)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], PR_STANDARDS_HOME=self.home)
+        event = {"hook_event_name": "PostToolUse", "cwd": self.repo, "tool_name": "Bash",
+                 "tool_input": {"command": "gh pr create --fill"}, "tool_response": {"stdout": self.URL + "\n"}}
+        r = subprocess.run([sys.executable, os.path.join(HERE, "after_check.py")], input=json.dumps(event), env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout, "no reminder for a pull request opened ready for review")
+        note = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f"gh pr ready {self.URL} --undo", note)
 
 
 class Hook(Base):
