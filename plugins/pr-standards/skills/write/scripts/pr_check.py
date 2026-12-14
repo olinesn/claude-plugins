@@ -1272,7 +1272,9 @@ def check(data):
         return None
     source = "its pull request template" if template else "the default standard"
     reason = (f"Not opened yet: the description lacks {', '.join(gaps)} (required by {source}). "
-              "Rewrite it to the standard in the pr-standards:write skill, then open the pull request again.")
+              "Rewrite it to the standard in the pr-standards:write skill, then open the pull request again, as a "
+              "draft (`gh pr create --draft`): mark it ready with `gh pr ready <n>` only once every check its "
+              "\"Checks run\" lists has a result, CI included.")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
 

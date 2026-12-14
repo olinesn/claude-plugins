@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """pr-standards' PostToolUse hook: after a session opens a pull request or changes one's description, reads the
-description GitHub now has and says what it lacks.
+description GitHub now has and says what it lacks, and, for one it opened, whether GitHub has it as a draft.
 
 The check before the call (pr_check.py) has to cut the description out of a shell command, and can't always: a shell
 variable, `--fill`, a file written by another program. This one reads GitHub's copy, so it needs no shell parsing. It
 runs after the fact, so it only tells the session, and `gh pr edit` fixes it. Private names are not its job: they have
 to be stopped before anything is sent, which pr_check.py does.
+
+The owner's standard opens every pull request as a draft and marks it ready only once every check its "Checks run"
+lists has a result. GitHub's own isDraft tells whether one was, however it was opened (`--draft`, `-d`, `draft: true`
+in gh api or an MCP tool), so a new one GitHub has as ready for review gets a reminder with the command that makes it a
+draft again. It reminds and never blocks: by the time it runs the pull request is open.
 
 It learns which pull request from the call's output (the URL `gh pr create` and `gh pr edit` print, the html_url
 `gh api` returns) or from the call itself (a `gh api` path, an MCP tool's arguments), then asks `gh pr view`.
@@ -81,13 +86,29 @@ def targets(data):
     return list(dict.fromkeys(urls))
 
 
+def opens(data):
+    """Whether this call opens pull requests, not only edits them: `gh pr create`, a `gh api` write to .../pulls
+    with no number, an MCP create_pull_request. A line that both opens one and edits another counts as opening."""
+    tool = data.get("tool_name") or ""
+    mcp = MCP_TOOL.match(tool)
+    if mcp:
+        return mcp.group(1) == "create"
+    command = (data.get("tool_input") or {}).get("command")
+    if tool != "Bash" or not isinstance(command, str):
+        return False
+    api = API_PULLS.search(command)
+    return bool(CREATE.search(command) or (api and not api.group(2) and API_BODY.search(command)))
+
+
 def view(url):
-    """The description GitHub has, or None when it can't be read."""
+    """{"body": the description GitHub has, "isDraft": True, False, or None when not given}, or None when it can't
+    be read."""
     try:
-        r = subprocess.run(["gh", "pr", "view", url, "--json", "body"], capture_output=True, encoding="utf-8",
-                           timeout=10)
+        r = subprocess.run(["gh", "pr", "view", url, "--json", "body,isDraft"], capture_output=True,
+                           encoding="utf-8", timeout=10)
         if r.returncode == 0:
-            return json.loads(r.stdout)["body"]
+            data = json.loads(r.stdout)
+            return {"body": data["body"], "isDraft": data.get("isDraft")}
         pr_check.log(f"after: gh pr view {url}: exit {r.returncode}")
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
         pr_check.log(f"after: gh pr view {url}: {type(e).__name__}")
@@ -98,26 +119,38 @@ def check(data):
     """The hook's JSON answer, or None when there is nothing to say."""
     urls = targets(data)
     cwd = data.get("cwd") or os.getcwd()
-    start, lines, left = time.monotonic(), [], 0
+    opened = opens(data)
+    start, lines, ready, left = time.monotonic(), [], [], 0
     for i, url in enumerate(urls):
         if i >= MAX_PRS or time.monotonic() - start > BUDGET:
             left = len(urls) - i
             break
-        body = view(url)
-        if body is None:
+        pr = view(url)
+        if pr is None:
             continue
         repo = url.split("github.com/", 1)[1].rsplit("/pull/", 1)[0]
-        gaps = pr_check.missing(body, pr_check.template_for(repo, cwd)[0])
-        pr_check.log(f"after: {url}: " + (f"lacks {', '.join(gaps)}" if gaps else "passes"))
+        gaps = pr_check.missing(pr["body"], pr_check.template_for(repo, cwd)[0])
+        state = {True: "; opened as a draft", False: "; opened ready for review"}.get(pr["isDraft"], "")
+        pr_check.log(f"after: {url}: " + (f"lacks {', '.join(gaps)}" if gaps else "passes") + (state if opened else ""))
         if gaps:
             lines.append(f"- {url} lacks {', '.join(gaps)}")
+        if opened and pr["isDraft"] is False:  # None: GitHub didn't say, so nothing to remind
+            ready.append(url)
     if left:
         lines.append(f"- {left} more were not checked: check them with pr_check.missing()")
-    if not lines:
+    notes = []
+    if lines:
+        notes.append("pr-standards read back the description GitHub now has:\n" + "\n".join(lines) + "\nFix it with "
+                     "`gh pr edit <url> --body-file <full path>`; the standard is in the pr-standards:write skill.")
+    if ready:
+        notes.append("pr-standards: GitHub has the pull request this call opened as ready for review, not as a "
+                     "draft. The owner's standard (pr-standards:write skill): open every pull request as a draft, and "
+                     "mark it ready (`gh pr ready`) only once every check its \"Checks run\" lists has a result, CI "
+                     "included. Unless that is already so, make it a draft again now:\n"
+                     + "\n".join(f"- `gh pr ready {url} --undo`" for url in ready))
+    if not notes:
         return None
-    note = ("pr-standards read back the description GitHub now has:\n" + "\n".join(lines) + "\nFix it with "
-            "`gh pr edit <url> --body-file <full path>`; the standard is in the pr-standards:write skill.")
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n".join(notes)}}
 
 
 def main():
