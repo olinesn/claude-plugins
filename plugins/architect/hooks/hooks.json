@@ -7,7 +7,8 @@
           {
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.md\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       }
@@ -18,8 +19,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py\" hook",
-            "timeout": 20
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py\" hook",
+            "timeout": 20,
+            "onFailure": "continue"
           }
         ]
       }

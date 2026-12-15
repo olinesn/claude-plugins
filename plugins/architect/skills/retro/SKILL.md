@@ -9,7 +9,7 @@ A review looks at one session. The retro looks at all the reviews recorded in th
 
 ## Steps
 
-1. **Gather the reviews.** Days back: the argument if it is a number, else 7. Write the file with `mktemp`, which uses the session's own temporary folder (`$TMPDIR`) when it has one:
+1. **Gather the reviews.** Days back: the argument if it is a number, else 7. Write the file with `mktemp`, which uses the session's own temporary folder (`$TMPDIR`) when it has one: On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
    F=$(mktemp "${TMPDIR:-/tmp}/architect-retro-XXXXXX")

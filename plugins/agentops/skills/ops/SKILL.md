@@ -7,6 +7,8 @@ description: The agent registry and its tools. Publish agents, skills, workflows
 
 The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/agentops.py <command>`, called **`agentops`** below. Its data lives in the user's private registry repo; `~/.agentops/config.json` says where the clone is. Tell the user what you ran and what it showed.
 
+On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 ## First time on a machine
 
 ```bash

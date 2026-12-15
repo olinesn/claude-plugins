@@ -7,8 +7,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
-            "timeout": 20
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
+            "timeout": 20,
+            "onFailure": "continue"
           }
         ]
       },
@@ -17,8 +18,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
-            "timeout": 20
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/pr_check.py\" hook",
+            "timeout": 20,
+            "onFailure": "continue"
           }
         ]
       }
@@ -29,8 +31,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/after_check.py\"",
-            "timeout": 60
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/after_check.py\"",
+            "timeout": 60,
+            "onFailure": "continue"
           }
         ]
       },
@@ -39,8 +42,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/after_check.py\"",
-            "timeout": 60
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/write/scripts/after_check.py\"",
+            "timeout": 60,
+            "onFailure": "continue"
           }
         ]
       }

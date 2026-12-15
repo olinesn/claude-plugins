@@ -12,37 +12,37 @@
       "name": "architect",
       "source": "./plugins/architect",
       "description": "An outside reviewer for agent sessions: reads the session transcript cold and reports speed-ups, blind spots, and implicit tradeoffs.",
-      "version": "0.1.18"
+      "version": "0.1.19"
     },
     {
       "name": "mutation",
       "source": "./plugins/mutation",
       "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
-      "version": "0.1.3"
+      "version": "0.1.4"
     },
     {
       "name": "redteam",
       "source": "./plugins/redteam",
       "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
-      "version": "0.1.7"
+      "version": "0.1.8"
     },
     {
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.18"
+      "version": "0.1.19"
     },
     {
       "name": "fuzz",
       "source": "./plugins/fuzz",
       "description": "Fuzz testing with Hypothesis property tests: rules the code must keep for every input, thousands of generated inputs to break them, every failure pinned, and the properties left running in CI without flaking.",
-      "version": "0.1.2"
+      "version": "0.1.3"
     },
     {
       "name": "pr-standards",
       "source": "./plugins/pr-standards",
       "description": "The owner's standard for pull request descriptions, as a skill to read before writing one and a hook that holds a pull request once if it goes to another repository than the session's own or its description lacks the required headings or an AI disclosure, and holds, every time, any pull request, comment or commit message with a name from the owner's private list. After a description is written, it is read back from GitHub and checked again, and a new pull request that GitHub has as ready for review, not as a draft, gets a reminder to make it a draft.",
-      "version": "0.1.10"
+      "version": "0.1.11"
     }
   ]
 }

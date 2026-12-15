@@ -13,7 +13,7 @@ The aim is to find the ways an area of software breaks its promises **under cond
 - **Base:** the branch PRs target. Use the repo's default branch, or what its `CLAUDE.md` says.
 - **Out directory:** a scratch directory outside the repo, `<out>`, with subfolders `wt/`, `findings/` and `repro/`.
 - **Test command:** the project's, from its CI config or README.
-- **PR status:** if the `agentops` plugin is installed, load its `prs` skill (`/agentops:prs`) for the full path of `prs_status.py`, and call it `prs-status` below. It prints one line per open PR with a verdict: ready, behind, checks running, failing, conflict or draft.
+- **PR status:** if the `agentops` plugin is installed, load its `prs` skill (`/agentops:prs`) for the full path of `prs_status.py`, and call it `prs-status` below. It prints one line per open PR with a verdict: ready, behind, checks running, failing, conflict or draft. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 - **Baseline:** run the tests for the area once on the base commit. Write down any that already fail, so nobody later blames them on a fix.
 
 ## 1. Contract

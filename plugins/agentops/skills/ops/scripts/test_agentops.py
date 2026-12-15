@@ -995,6 +995,34 @@ class AgentOps(unittest.TestCase):
 import re  # noqa: E402  (here, not in the import line above, so this file merges cleanly with other agentops changes)
 
 
+class LockTest(unittest.TestCase):
+    """The registry lock, on every OS (fcntl on macOS and Linux, msvcrt on Windows): one holder at a time."""
+
+    def test_a_second_process_waits_for_the_first(self):
+        home = tempfile.mkdtemp()
+        log = os.path.join(home, "order.log")
+        code = textwrap.dedent("""\
+            import sys, time
+            sys.path.insert(0, sys.argv[1])
+            import agentops
+            with agentops.Lock(None):
+                open(sys.argv[2], "a").write(sys.argv[3] + " in\\n")
+                time.sleep(float(sys.argv[4]))
+                open(sys.argv[2], "a").write(sys.argv[3] + " out\\n")
+            with agentops.Lock(None):  # taken again once let go
+                pass
+            """)
+        env = dict(os.environ, AGENTOPS_HOME=os.path.join(home, ".agentops"))
+        first = subprocess.Popen([sys.executable, "-c", code, HERE, log, "A", "1.5"], env=env)
+        for _ in range(100):
+            if os.path.exists(log):
+                break
+            time.sleep(0.05)
+        second = subprocess.run([sys.executable, "-c", code, HERE, log, "B", "0"], env=env, timeout=60)
+        self.assertEqual((first.wait(60), second.returncode), (0, 0))
+        self.assertEqual(open(log).read().split("\n")[:4], ["A in", "A out", "B in", "B out"])
+
+
 class FreshCheckRules(unittest.TestCase):
     def setUp(self):
         sys.path.insert(0, HERE)

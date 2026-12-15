@@ -75,7 +75,10 @@ def run_tests(cmd, ws, timeout):
         status = "pass" if p.returncode == 0 else "fail"
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            if hasattr(os, "killpg"):
+                os.killpg(p.pid, signal.SIGKILL)
+            else:  # Windows: no process groups here; end the shell, then its whole tree
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
         except ProcessLookupError:
             pass
         out, _ = p.communicate()

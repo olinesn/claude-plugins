@@ -9,6 +9,8 @@ Hypothesis generates inputs, looks for one that breaks a rule, and shrinks it to
 
 The CLI is `python3 ${CLAUDE_SKILL_DIR}/scripts/fuzz.py`, called **`fuzz`** below. Read `${CLAUDE_SKILL_DIR}/properties.md` before writing any property.
 
+On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 ## 0. Set the repo up, once (in the first PR)
 
 1. **Hypothesis, pinned, for every Python the repo's CI runs.** Pinning matters because a new Hypothesis can generate different inputs, which in CI would mean new failures nobody changed code for. Pin it wherever the repo installs its test dependencies: the CI workflow's install line, a requirements file or a test extra. Read the CI matrix first, then check each of its Pythons against PyPI's `Requires-Python` for the version you pin. **Don't assume a pin works on a Python from the version number alone.** In November 2026 the newest release was 6.170.24, which needs Python 3.11 or newer; 3.10's newest was 6.168.5, and 3.9's was 6.141.1. If the matrix only has 3.11 and newer, one pin covers it: `hypothesis==6.170.24`. Otherwise add one marker per Python:

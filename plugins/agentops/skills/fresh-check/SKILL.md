@@ -17,6 +17,8 @@ This check repeats that hand test with nobody around. It takes about 3 minutes a
 
 **Needs:** the claude-code-remote tools (`create_session`, `get_session`, `archive_session`, `list_events`), agentops connected to the registry (`agentops doctor`), and a clone of the plugins repo. Below, **`agentops`** means `python3 <agentops plugin folder>/skills/ops/scripts/agentops.py`.
 
+On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 ## Steps
 
 1. **Make a marker**, unique to this run: `echo "fsc-$(date -u +%Y%m%d-%H%M)-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n')"`.

@@ -7,6 +7,8 @@ description: Status of every open pull request in a repo, one line each - draft 
 
 The script is `python3 ${CLAUDE_SKILL_DIR}/scripts/prs_status.py`, called **`prs-status`** below. It reads GitHub through `gh api` (REST only, so it also works in cloud sessions where `gh pr` and GraphQL are blocked). It needs only Python 3.9+ and a logged-in `gh`, so it runs the same on macOS and Linux.
 
+On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 ```bash
 prs-status [owner/repo] [--author LOGIN] [--head BRANCH] [--head-prefix PREFIX] [--base BRANCH] [--update] [--json]
 ```

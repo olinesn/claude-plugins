@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs a plugin's Python script with a Python that really runs: hooks.json calls
+#   sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" <script.py> [args...]
+# PLUGINS_PYTHON, if set, is used as is (a full path, e.g. C:/Users/me/miniconda3/python.exe).
+# On macOS and Linux it is python3, as before. On Windows (Git Bash) python3 is often the Microsoft Store's
+# shortcut, which runs no Python, so it is tried first and python next; with neither, this says what to set.
+# Exits with the script's own code, or 1 when no Python starts: never 2, which would block the action.
+# Every copy of this file (one per plugin with Python hooks) is the same; tests/test_hooks.py checks that.
+if [ -n "${PLUGINS_PYTHON:-}" ]; then
+	exec "$PLUGINS_PYTHON" "$@"
+fi
+if [ "${OS:-}" != Windows_NT ]; then
+	exec python3 "$@"
+fi
+for py in python3 python; do
+	if "$py" -c "" </dev/null >/dev/null 2>&1; then
+		exec "$py" "$@"
+	fi
+done
+echo "No Python runs here: python3 and python are missing or are the Microsoft Store's shortcut. Set PLUGINS_PYTHON to python.exe's full path (in ~/.claude/settings.json, under \"env\")." >&2
+exit 1
