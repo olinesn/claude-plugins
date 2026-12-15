@@ -131,12 +131,18 @@ class Hooks(unittest.TestCase):
         self.assertEqual(run(bash[0], root, self.home, event("ls -la")).stdout, "")
         first = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
         self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), self.pr_standards_log())
         out = json.loads(first.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("Not checked", out["permissionDecisionReason"])
         again = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # held once, then through
 
+
+    def pr_standards_log(self):
+        """What pr-standards logged, for a failure's message: it logs its own faults rather than fail the session."""
+        log = os.path.join(self.home, ".pr-standards", "hook.log")
+        return "pr-standards' hook.log:\n" + (open(log, encoding="utf-8").read() if os.path.exists(log) else "(none)")
 
     def event(self, command):
         return json.dumps({"session_id": "s", "cwd": self.home, "tool_name": "Bash", "tool_input": {"command": command}})
@@ -176,7 +182,9 @@ class Hooks(unittest.TestCase):
         root, bash = self.pr_standards_bash_hook()  # and the check really runs: a bare pull request is held
         first = run(bash, root, self.home, self.event("gh pr create --title T --body 'Fixes it.'"), path=path,
                     OS="Windows_NT")
-        self.assertEqual(json.loads(first.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", first.stderr)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), self.pr_standards_log())
+        self.assertEqual(json.loads(first.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_on_windows_a_real_python3_comes_first(self):
         path, log = fake_bin(self.home, python3_runs=True, python_runs=True)
@@ -201,6 +209,21 @@ class Hooks(unittest.TestCase):
         self.assertEqual(r.returncode, 1)  # not 2, which would block the call
         self.assertIn("PLUGINS_PYTHON", r.stderr)
         self.assertEqual(r.stdout, "")
+
+    def test_on_windows_python_reads_and_writes_utf_8(self):
+        # Claude Code sends and reads UTF-8; Windows' own code page (cp1252) lost pr-standards' answer, whose
+        # disclosure line has an emoji (found by the Windows CI job)
+        script = os.path.join(self.home, "mode.py")
+        with open(script, "w") as f:
+            f.write("import sys; print(sys.flags.utf8_mode)\n")
+        launcher = os.path.join(ROOT, "plugins", "pr-standards", "hooks", "python.sh")
+        command = f"sh '{launcher}' '{script}'"
+        path, _ = fake_bin(self.home, python3_runs=True, python_runs=True)
+        for extra in ({}, {"PLUGINS_PYTHON": sys.executable}):
+            r = run(command, self.home, self.home, path=path, OS="Windows_NT", **extra)
+            self.assertEqual(r.stdout.strip(), "1", r.stderr)
+            r = run(command, self.home, self.home, path=path, OS="Windows_NT", PYTHONUTF8="0", **extra)
+            self.assertEqual(r.stdout.strip(), "0", r.stderr)  # one the owner set stays
 
     def test_PLUGINS_PYTHON_is_used_as_is(self):
         path, log = fake_bin(self.home, python3_runs=False, python_runs=False)
