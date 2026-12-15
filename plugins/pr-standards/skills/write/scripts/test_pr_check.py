@@ -338,6 +338,67 @@ class Required(Base):
                                            outside)))
 
 
+class Placeholders(Base):
+    """A placeholder left from a template: talmolab/luc3d#612 went out with `- CI: CI_RESULT` never filled in."""
+
+    REAL = os.path.join(HERE, "testdata", "descriptions")  # real descriptions, as GitHub had them on 2026-12-15
+
+    def test_a_placeholder_a_template_left_is_held_once_and_named(self):
+        body = GOOD.replace("- tests: passed\n", "- tests: passed\n- CI: CI_RESULT\n")
+        cmd = f"gh pr create -t T --body {shlex.quote(body)}"
+        reason = self.denied(bash(cmd, self.repo))
+        self.assertIn("CI_RESULT", reason)
+        self.assertIn('"- CI: CI_RESULT"', reason)
+        self.assertIn("backticks", reason)  # what to do when it is meant
+        self.assertNotIn('"Change"', reason)
+        self.assertIsNone(self.denied(bash(cmd, self.repo)))  # held once, like a missing heading
+
+    def test_listed_with_the_other_gaps_in_one_hold(self):
+        gaps = pr_check.missing(BARE + "\nResults: TBD\n", None)
+        self.assertIn('"Change"', gaps)
+        self.assertTrue(any("TBD" in g for g in gaps), gaps)
+
+    def test_placeholder_forms(self):
+        for line, token in (("- CI: CI_RESULT", "CI_RESULT"), ("Tests: RESULTS", "RESULTS"), ("TODO_FILL", "TODO_FILL"),
+                            ("Merged: TBD.", "TBD"), ("Fixes #XXX", "XXX"), ("- [TODO] say why", "TODO"),
+                            ("time: {RUN_TIME_VALUE} s", "RUN_TIME_VALUE"), ("FIXME: numbers", "FIXME"),
+                            ("> **Outcome:** OUTCOME", "OUTCOME"), ("1. PLACEHOLDER", "PLACEHOLDER")):
+            self.assertEqual(pr_check.placeholders(GOOD + line + "\n"), [(token, line)], line)
+
+    def test_ordinary_capitals_and_code_are_not_placeholders(self):
+        for line in ("CI passed on the PR; NOTE the API change in SLEAP.", "Rig log: RIG_CLEAN, then RIG_CONTAMINATED",
+                     "GPU, CPU, JSON, HEVC, README, CLAUDE.md, USB", "PASS 12, FAIL 0, CHANGES 3, INCOMPLETE",
+                     "- CI: `CI_RESULT` is the name the template used", "``TODO_FILL`` in double backticks",
+                     "<!-- CI: CI_RESULT -->", "see [results](https://example.com/RESULTS/TBD)",
+                     "https://example.com/TODO", "RESULTS.md and docs/RESULTS and $RESULTS_DIR",
+                     "results: tbd, todo", "MAX_RESULTSET", "ExpectedRESULTS"):
+            self.assertEqual(pr_check.placeholders(line), [], line)
+        fenced = "```\nCI: CI_RESULT\nTODO\n```\n~~~\nTBD\n~~~\n"
+        self.assertEqual(pr_check.placeholders(fenced), [])
+        self.assertEqual(pr_check.placeholders("<!-- a template's\nTODO: fill in -->\n"), [])
+
+    def test_each_placeholder_named_once_and_at_most_five(self):
+        body = GOOD + "".join(f"- r{i}: RESULT_{i}\n" for i in range(7)) + "again RESULT_0\n"
+        gaps = [g for g in pr_check.missing(body, None) if "placeholder" in g]
+        self.assertEqual(len(gaps), 6, gaps)
+        self.assertIn("2 more placeholders", gaps[-1])
+
+    def test_real_descriptions_pass(self):
+        names = sorted(os.listdir(self.REAL))
+        self.assertGreaterEqual(len(names), 5)
+        for name in names:
+            with open(os.path.join(self.REAL, name), encoding="utf-8") as f:
+                body = f.read()
+            self.assertEqual(pr_check.placeholders(body), [], name)
+            self.assertFalse([g for g in pr_check.missing(body, None) if "placeholder" in g], name)
+
+    def test_the_hook_holds_a_placeholder_in_a_body_file(self):
+        body = GOOD.replace("- tests: passed\n", "- tests: passed\n- CI: CI_RESULT\n")
+        path = self.write("body.md", body)
+        reason = self.denied(bash(f"gh pr create -t T --body-file {shlex.quote(path)}", self.repo))
+        self.assertIn("CI_RESULT", reason)
+
+
 class OtherRepo(Base):
     """A pull request to another repo than the session's own is held once: the desktop app can bind a pull request,
     and run CI Auto-fix on it, only for the session's own repo. self.repo (o/r) is the session's folder."""
@@ -1069,6 +1130,12 @@ class After(Base):
         self.write(".github/pull_request_template.md", "## Docs\n")
         self.bodies[self.URL] = GOOD
         self.assertIn('"Docs"', self.note("gh pr create --fill", self.URL))
+
+    def test_a_placeholder_left_by_an_edit_is_reported(self):
+        self.bodies[self.URL] = GOOD + "- CI: CI_RESULT\n"
+        note = self.note("gh pr edit 7 --body-file b.md", self.URL + "\n")
+        self.assertIn("CI_RESULT", note)
+        self.assertIn("gh pr edit", note)
 
     def test_checks_a_description_that_was_changed(self):
         for command in ("gh pr edit 7 --body-file b.md", "gh pr edit 7 -F b.md", 'gh pr edit 7 --body "$B"',

@@ -2,7 +2,8 @@
 """pr-standards' PreToolUse hook: checks the description of each pull request a session opens.
 
 It looks at `gh pr create`, `gh api .../pulls` POSTs and the GitHub MCP tools' create_pull_request calls. If the
-body lacks a required heading, or its first line isn't the standard's AI disclosure (DISCLOSURE, exactly), it denies
+body lacks a required heading, its first line isn't the standard's AI disclosure (DISCLOSURE, exactly), or it
+still holds a placeholder left from a template (placeholders: `- CI: CI_RESULT`), it denies
 that call once, saying what's missing; the next call for the same pull request goes through. The required headings are
 those of the target repo's pull request template, or DEFAULT_HEADINGS when it has none. A heading whose line says "optional" (e.g. `## In short <!-- optional -->`) is
 not required.
@@ -524,6 +525,41 @@ def missing(body, template, exact=True):
     lines = body.split("\n")
     if not any(line.rstrip() == DISCLOSURE for line in (lines[:1] if exact else lines)):
         out.append(f'the AI disclosure as its first line, exactly: "{DISCLOSURE}"')
+    found = placeholders(body)
+    for token, line in found[:MAX_PLACEHOLDERS]:
+        out.append(f'a real value in place of {token}, a placeholder left from a template (in "{line}"; if it is '
+                   f'meant as written, put it in backticks)')
+    if len(found) > MAX_PLACEHOLDERS:
+        out.append(f"a real value in place of {len(found) - MAX_PLACEHOLDERS} more placeholders")
+    return out
+
+
+# Words a template leaves for its writer to replace. An all-caps token counts as a placeholder when it is one of these,
+# or joins one with underscores (CI_RESULT, TODO_FILL). Ordinary all-caps words (CI, API, SLEAP, RIG_CLEAN, PASS,
+# CHANGES) are not on the list: a survey of 300 of the owner's descriptions found these words in none of them.
+PLACEHOLDER_WORDS = {"TODO", "TBD", "TBA", "TBC", "TKTK", "FIXME", "XXX", "XXXX", "PLACEHOLDER", "FILL", "FILLIN",
+                     "FILLME", "INSERT", "RESULT", "RESULTS", "OUTCOME", "VALUE", "VALUES", "NUMBER", "NUMBERS",
+                     "DETAILS", "SUMMARY", "DESCRIPTION"}
+CAPS_TOKEN = re.compile(r"(?<![\w$/.\\-])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*(?![\w/\\-]|\.\w)")
+MAX_PLACEHOLDERS = 5
+
+
+def placeholders(body):
+    """[(token, the line it is on)] for each placeholder left in the description, in order, each token once. Text in
+    code (fences, `inline`), HTML comments and links is skipped: a constant named there is meant."""
+    out, seen, fenced = [], set(), False
+    for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        prose = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", " ", line)  # inline code, `x` or ``x``
+        prose = re.sub(r"\]\([^)]*\)|<?https?://\S+", " ", prose)  # link targets and bare URLs
+        for token in CAPS_TOKEN.findall(prose):
+            if token not in seen and any(part in PLACEHOLDER_WORDS for part in token.split("_")):
+                seen.add(token)
+                out.append((token, line.strip()[:120]))
     return out
 
 
