@@ -179,6 +179,7 @@ class Hooks(unittest.TestCase):
                 json.loads(r.stdout)
         self.assertTrue(calls(log))
         self.assertTrue(all(c.startswith(("python3 -c", "python ")) for c in calls(log)), calls(log))
+        self.assertFalse([c for c in calls(log) if c.startswith("python -c")], "python had a trial start")
         root, bash = self.pr_standards_bash_hook()  # and the check really runs: a bare pull request is held
         first = run(bash, root, self.home, self.event("gh pr create --title T --body 'Fixes it.'"), path=path,
                     OS="Windows_NT")
@@ -224,6 +225,11 @@ class Hooks(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "1", r.stderr)
             r = run(command, self.home, self.home, path=path, OS="Windows_NT", PYTHONUTF8="0", **extra)
             self.assertEqual(r.stdout.strip(), "0", r.stderr)  # one the owner set stays
+
+    def test_the_launchers_are_checked_out_with_lf_line_ends(self):
+        # with a CR at each line end, sh stops on a syntax error with exit 2, which blocks the action
+        for p in glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "python.sh")):
+            self.assertNotIn(b"\r", open(p, "rb").read(), p)
 
     def test_PLUGINS_PYTHON_is_used_as_is(self):
         path, log = fake_bin(self.home, python3_runs=False, python_runs=False)
