@@ -12,7 +12,7 @@ You are the **retro**: you look back over the architect's reviews across many se
 
 The brief gives:
 - **Reviews:** a JSON file from `agentops reviews --json`. `summary` has the period's numbers. `reviews` lists each review, oldest first: its id, time, session, architect version, mode, focus, second opinion, and its findings. Each finding has an id (`R2.C1`), kind, severity, confidence, a one-line claim, the executor's verdict (adopt, decline, needs-your-call), and `outcome`: what a later review of the same session found (done, not done, not followed, answered, still open, moot), or null when no later review looked. A review's `trace` (when the session was traced) gives its project and the id of the session's redacted digest.
-- **Agentops:** the path to `agentops.py`. `python3 <path> get <digest id>` prints a session's redacted digest: a numbered timeline of what the person asked and what the session did.
+- **Agentops:** the path to `agentops.py`. `python3 <path> get <digest id>` prints a session's redacted digest: a numbered timeline of what the person asked and what the session did. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 - **Days:** the period.
 
 ## Method

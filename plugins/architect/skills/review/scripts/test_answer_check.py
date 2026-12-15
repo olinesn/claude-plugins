@@ -187,7 +187,7 @@ class AnswerCheck(unittest.TestCase):
         with open(os.path.join(HERE, "..", "..", "..", "hooks", "hooks.json")) as f:
             hooks = json.load(f)["hooks"]
         bash = [h["command"] for g in hooks.get("PreToolUse", []) if g.get("matcher") == "Bash" for h in g["hooks"]]
-        self.assertEqual(bash, ['python3 "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
+        self.assertEqual(bash, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
 
 
 if __name__ == "__main__":

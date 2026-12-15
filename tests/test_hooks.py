@@ -3,18 +3,61 @@
 
 Each SessionStart command must exit 0, and each plugin with a SessionStart hook must print something, since that
 output is the rule the session gets. Every other hook must exit 0 on an empty event and print nothing or JSON."""
-import glob, json, os, re, subprocess, tempfile, unittest
+import glob, json, os, re, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGINS = sorted(glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "hooks.json")))
+# The shell Claude Code runs a hook's command in: sh or bash, and Git Bash on Windows (HOOK_TEST_BASH names its
+# bash.exe there, since a bare "bash" can find WSL's in System32 first)
+BASH = os.environ.get("HOOK_TEST_BASH", "bash")
+LAUNCHER = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" '
 
 
-def run(command, plugin_root, home, stdin="{}"):
-    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin_root, HOME=home, AGENTOPS_HOME=os.path.join(home, ".agentops"))
-    for k in ("PR_STANDARDS_HOME", "AGENTOPS_REGISTRY", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID"):
+def run(command, plugin_root, home, stdin="{}", path=None, **extra):
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin_root, HOME=home, USERPROFILE=home,
+               AGENTOPS_HOME=os.path.join(home, ".agentops"))
+    for k in ("PR_STANDARDS_HOME", "AGENTOPS_REGISTRY", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE",
+              "CLAUDE_CODE_REMOTE_SESSION_ID", "PLUGINS_PYTHON", "OS"):
         env.pop(k, None)
-    return subprocess.run(["bash", "-c", command], env=env, input=stdin, capture_output=True, text=True,
+    if os.name == "nt":
+        env["OS"] = "Windows_NT"
+    if path:
+        env["PATH"] = path + os.pathsep + env["PATH"]
+    env.update(extra)
+    return subprocess.run([BASH, "-c", command], env=env, input=stdin, capture_output=True, text=True,
                           cwd=home, timeout=60)
+
+
+def fake_bin(home, python3_runs, python_runs):
+    """A folder to put first on PATH, with a python3 and a python that each note their call in calls.log, then either
+    run this Python or fail as the Microsoft Store's shortcut does (exit 9009, which a shell sees as 49)."""
+    d = os.path.join(home, "bin")
+    os.makedirs(d, exist_ok=True)
+    log = os.path.join(home, "calls.log")
+    for name, runs in (("python3", python3_runs), ("python", python_runs)):
+        body = f"exec '{sys.executable}' \"$@\"" if runs else \
+            "echo 'Python was not found; run without arguments to install from the Microsoft Store' >&2; exit 49"
+        with open(os.path.join(d, name), "w", newline="\n") as f:
+            f.write(f"#!/bin/sh\necho {name} \"$*\" >> '{log}'\n{body}\n")
+        os.chmod(os.path.join(d, name), 0o755)
+    return d, log
+
+
+def calls(log):
+    return open(log).read().splitlines() if os.path.exists(log) else []
+
+
+def python_hooks():
+    """(plugin root, event, command) for each hook that runs a Python script."""
+    out = []
+    for path in PLUGINS:
+        root = os.path.dirname(os.path.dirname(path))
+        for event, groups in json.load(open(path))["hooks"].items():
+            for g in groups:
+                for h in g["hooks"]:
+                    if ".py" in h["command"]:
+                        out.append((root, event, h["command"]))
+    return out
 
 
 class Hooks(unittest.TestCase):
@@ -88,11 +131,113 @@ class Hooks(unittest.TestCase):
         self.assertEqual(run(bash[0], root, self.home, event("ls -la")).stdout, "")
         first = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
         self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), self.pr_standards_log())
         out = json.loads(first.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("Not checked", out["permissionDecisionReason"])
         again = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # held once, then through
+
+
+    def pr_standards_log(self):
+        """What pr-standards logged, for a failure's message: it logs its own faults rather than fail the session."""
+        log = os.path.join(self.home, ".pr-standards", "hook.log")
+        return "pr-standards' hook.log:\n" + (open(log, encoding="utf-8").read() if os.path.exists(log) else "(none)")
+
+    def event(self, command):
+        return json.dumps({"session_id": "s", "cwd": self.home, "tool_name": "Bash", "tool_input": {"command": command}})
+
+    def pr_standards_bash_hook(self):
+        root = os.path.join(ROOT, "plugins", "pr-standards")
+        groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
+        return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]][0]
+
+    def test_every_python_hook_goes_through_the_launcher(self):
+        hooks = python_hooks()
+        self.assertGreaterEqual(len(hooks), 9)
+        for root, event, command in hooks:
+            self.assertTrue(command.startswith(LAUNCHER + '"${CLAUDE_PLUGIN_ROOT}/'), f"{root} {event}: {command}")
+        copies = {open(p, "rb").read() for p in glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "python.sh"))}
+        self.assertEqual(len(copies), 1, "the plugins' copies of hooks/python.sh differ")
+        for root in {r for r, _, _ in hooks}:
+            self.assertTrue(os.path.isfile(os.path.join(root, "hooks", "python.sh")), root)
+
+    def test_every_hook_lets_the_action_go_ahead_when_it_fails(self):
+        # on Windows without Git Bash, a failed PreToolUse hook blocks the call unless onFailure says "continue"
+        for path in PLUGINS:
+            for event, groups in json.load(open(path))["hooks"].items():
+                for g in groups:
+                    for h in g["hooks"]:
+                        self.assertEqual(h.get("onFailure"), "continue", f"{path} {event}: {h['command']}")
+
+    def test_on_windows_python_stands_in_for_a_python3_that_runs_no_python(self):
+        path, log = fake_bin(self.home, python3_runs=False, python_runs=True)
+        for root, event, command in python_hooks():
+            r = run(command, root, self.home, path=path, OS="Windows_NT")
+            self.assertEqual(r.returncode, 0, f"{root} {event}: {r.stderr}")
+            if event != "SessionStart" and r.stdout.strip():
+                json.loads(r.stdout)
+        self.assertTrue(calls(log))
+        self.assertTrue(all(c.startswith(("python3 -c", "python ")) for c in calls(log)), calls(log))
+        self.assertFalse([c for c in calls(log) if c.startswith("python -c")], "python had a trial start")
+        root, bash = self.pr_standards_bash_hook()  # and the check really runs: a bare pull request is held
+        first = run(bash, root, self.home, self.event("gh pr create --title T --body 'Fixes it.'"), path=path,
+                    OS="Windows_NT")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), self.pr_standards_log())
+        self.assertEqual(json.loads(first.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_on_windows_a_real_python3_comes_first(self):
+        path, log = fake_bin(self.home, python3_runs=True, python_runs=True)
+        root, bash = self.pr_standards_bash_hook()
+        r = run(bash, root, self.home, self.event("ls"), path=path, OS="Windows_NT")
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertEqual([c.split()[0] for c in calls(log)], ["python3", "python3"])  # the check, then the run
+
+    @unittest.skipIf(os.name == "nt", "OS is always Windows_NT on Windows")
+    def test_off_windows_python3_runs_as_before(self):
+        path, log = fake_bin(self.home, python3_runs=True, python_runs=False)
+        root, bash = self.pr_standards_bash_hook()
+        r = run(bash, root, self.home, self.event("ls"), path=path)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertEqual(len(calls(log)), 1)  # no extra start to check it
+        self.assertTrue(calls(log)[0].startswith("python3 "), calls(log))
+
+    def test_with_no_python_the_hook_fails_without_blocking_and_says_what_to_set(self):
+        path, log = fake_bin(self.home, python3_runs=False, python_runs=False)
+        root, bash = self.pr_standards_bash_hook()
+        r = run(bash, root, self.home, self.event("gh pr create --title T --body x"), path=path, OS="Windows_NT")
+        self.assertEqual(r.returncode, 1)  # not 2, which would block the call
+        self.assertIn("PLUGINS_PYTHON", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_on_windows_python_reads_and_writes_utf_8(self):
+        # Claude Code sends and reads UTF-8; Windows' own code page (cp1252) lost pr-standards' answer, whose
+        # disclosure line has an emoji (found by the Windows CI job)
+        script = os.path.join(self.home, "mode.py")
+        with open(script, "w") as f:
+            f.write("import sys; print(sys.flags.utf8_mode)\n")
+        launcher = os.path.join(ROOT, "plugins", "pr-standards", "hooks", "python.sh")
+        command = f"sh '{launcher}' '{script}'"
+        path, _ = fake_bin(self.home, python3_runs=True, python_runs=True)
+        for extra in ({}, {"PLUGINS_PYTHON": sys.executable}):
+            r = run(command, self.home, self.home, path=path, OS="Windows_NT", **extra)
+            self.assertEqual(r.stdout.strip(), "1", r.stderr)
+            r = run(command, self.home, self.home, path=path, OS="Windows_NT", PYTHONUTF8="0", **extra)
+            self.assertEqual(r.stdout.strip(), "0", r.stderr)  # one the owner set stays
+
+    def test_the_launchers_are_checked_out_with_lf_line_ends(self):
+        # with a CR at each line end, sh stops on a syntax error with exit 2, which blocks the action
+        for p in glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "python.sh")):
+            self.assertNotIn(b"\r", open(p, "rb").read(), p)
+
+    def test_PLUGINS_PYTHON_is_used_as_is(self):
+        path, log = fake_bin(self.home, python3_runs=False, python_runs=False)
+        root, bash = self.pr_standards_bash_hook()
+        for os_name in ("Windows_NT", ""):
+            r = run(bash, root, self.home, self.event("ls"), path=path, OS=os_name, PLUGINS_PYTHON=sys.executable)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertEqual(calls(log), [])
 
 
 if __name__ == "__main__":

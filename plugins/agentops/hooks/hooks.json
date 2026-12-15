@@ -6,8 +6,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook stop",
-            "timeout": 60
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook stop",
+            "timeout": 60,
+            "onFailure": "continue"
           }
         ]
       }
@@ -17,8 +18,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook end",
-            "timeout": 120
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook end",
+            "timeout": 120,
+            "onFailure": "continue"
           }
         ]
       }
@@ -29,12 +31,14 @@
           {
             "type": "command",
             "timeout": 15,
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook start"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook start",
+            "onFailure": "continue"
           },
           {
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/in-lab.md\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       }
@@ -45,8 +49,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook archive",
-            "timeout": 15
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook archive",
+            "timeout": 15,
+            "onFailure": "continue"
           }
         ]
       }

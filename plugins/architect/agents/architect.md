@@ -19,7 +19,7 @@ You are not a code reviewer hunting bugs line by line, and you are not a second 
 
 The brief may give you a **focus** (what to look at), a **working directory** and a **mode**: quick, standard (the default) or deep. Build everything else yourself:
 
-1. **Digest.** Run `digest.py`. The brief normally gives its path. If it does not, find it with `find ~/.claude .claude -path '*/review/scripts/digest.py' 2>/dev/null | head -1`. Run it from the working directory and write the output to a temp file:
+1. **Digest.** Run `digest.py`. The brief normally gives its path. If it does not, find it with `find ~/.claude .claude -path '*/review/scripts/digest.py' 2>/dev/null | head -1`. Run it from the working directory and write the output to a temp file: On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
    `python3 <path>/digest.py --out /tmp/architect-digest-$$.md`
    Subagents are listed one line each. Add `--include-subagents` only when a subagent's own work is what you need to judge; on a long session their transcripts can be most of the digest.
    USER steps are the person's words, including what they typed while a turn ran (`USER (sent while a turn ran)`); these often change the scope, so read them as part of the goal. EVENT steps are task notifications and other agents' reports, not the person. BRIEF steps (with `--include-subagents`) are the brief the session gave a subagent, not the person either.

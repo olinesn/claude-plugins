@@ -14,6 +14,8 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 /plugin install pr-standards@olinesn-tools
 ```
 
+The plugins need Python 3.9 or later. **On Windows**, install [Git for Windows](https://git-scm.com/downloads/win) first: the hooks run in its Git Bash, and without it they don't run (a failed hook never blocks anything). There, where `python3` is the Microsoft Store's shortcut that runs no Python, the hooks use `python`. If neither is a real Python in Git Bash, set `PLUGINS_PYTHON` to python.exe's full path, under `"env"` in `~/.claude/settings.json`, for example `"PLUGINS_PYTHON": "C:/Users/<you>/miniconda3/python.exe"`.
+
 ## Plugins
 
 | Plugin | What it does |
@@ -30,7 +32,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 1. Put it in `plugins/<name>/`, with `.claude-plugin/plugin.json` inside.
 2. Add an entry to `.claude-plugin/marketplace.json`.
 3. Run `claude plugin validate .` and `ruff check .` from the repository root.
-4. If it has scripts, give them tests and add them to `.github/workflows/checks.yml`. Hooks are tested by `tests/test_hooks.py`, which runs every plugin's hooks: SessionStart must print, the others must print nothing or JSON.
+4. If it has scripts, give them tests and add them to `.github/workflows/checks.yml`. Hooks are tested by `tests/test_hooks.py`, which runs every plugin's hooks: SessionStart must print, the others must print nothing or JSON. A hook that runs a Python script calls it through the plugin's own copy of `hooks/python.sh` (`sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/<script>.py"`), which picks a Python that runs on Windows too, and sets `"onFailure": "continue"`.
 5. If it's a testing plugin, run it on the canaries in `canaries.json` that name it: it has to find those known bugs again without being told what they are.
 
 ## License

@@ -24,9 +24,14 @@ Commands (`agentops <command> -h` for each):
   doctor     check this machine's setup: registry, remote, plugins, hooks
   fresh-check  check what a fresh session's architect reviews left in the registry (skills/fresh-check)
 """
-import argparse, concurrent.futures as cf, datetime as dt, fcntl, glob, hashlib, json, os, re, shlex
+import argparse, concurrent.futures as cf, datetime as dt, glob, hashlib, json, os, re, shlex
 import shutil, statistics, subprocess, sys, time, uuid
 from collections import Counter, defaultdict
+try:
+    import fcntl  # macOS, Linux
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 HOME = os.environ.get("AGENTOPS_HOME", os.path.expanduser("~/.agentops"))
 CONFIG = os.path.join(HOME, "config.json")
@@ -623,12 +628,26 @@ class Lock:
         os.makedirs(HOME, exist_ok=True)
 
     def __enter__(self):
-        self.f = open(self.path, "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        if fcntl:
+            self.f = open(self.path, "w")
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        else:  # Windows: lock the file's first byte (without truncating it under another holder's lock);
+            self.f = open(self.path, "a")  # LK_LOCK gives up after 10 s, so wait on, as flock does
+            while True:
+                self.f.seek(0)
+                try:
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    pass
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.f, fcntl.LOCK_UN)
+        if fcntl:
+            fcntl.flock(self.f, fcntl.LOCK_UN)
+        else:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
         self.f.close()
 
 

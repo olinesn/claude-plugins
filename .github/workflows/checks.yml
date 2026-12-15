@@ -75,3 +75,20 @@ jobs:
         run: python plugins/architect/skills/review/scripts/test_answer_check.py
       - name: pr-standards
         run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
+
+  tests-windows:
+    # On Windows, hooks run in Git Bash, where python3 is often the Microsoft Store's shortcut, which runs no
+    # Python: the hooks' launcher must fall back to python. Also the registry lock, which uses msvcrt there.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: hooks
+        env:
+          HOOK_TEST_BASH: C:\Program Files\Git\bin\bash.exe
+        run: python tests/test_hooks.py
+      - name: agentops lock
+        run: python plugins/agentops/skills/ops/scripts/test_agentops.py LockTest

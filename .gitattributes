@@ -1,0 +1,2 @@
+# Hooks run these with sh, and a CR at a line end is a syntax error there: exit 2, which blocks the action
+*.sh text eol=lf

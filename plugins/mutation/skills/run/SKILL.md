@@ -23,6 +23,8 @@ Keep the user posted with one short line as each step starts and ends. They shou
 
 ## 2. Baseline
 
+On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 ```bash
 python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target <file> \
   --tests "<test command>" --out <out> --jobs <N> --rounds 2 --coverage

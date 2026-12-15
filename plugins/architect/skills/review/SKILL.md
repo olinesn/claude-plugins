@@ -40,6 +40,8 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
    **An outside opinion, only where this machine turned it on.** In the same message, also run `python3 ${CLAUDE_SKILL_DIR}/scripts/outside_opinion.py --mode deep --focus "<focus>"`. It prints `off` unless the user has named an outside reviewer's command on this machine (see the README); then say nothing about it. Otherwise it prints that reviewer's report: add an **Outside opinion** section the same way as the second opinion (agreed ids, then its own findings as `R<n>.O1`, `R<n>.O2`…, all marked inferred unless the digest shows them). If it fails, say so in one line. Never turn it on or name a command yourself: it sends the session's record to another company.
 
+   On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+
 5. **Relay and respond.** Don't repeat the header. Where the report arrived decides how it reaches the user:
    - **In the Agent result:** show it to the user in full; do not summarize it.
    - **As a hand-back message** (step 3): the app already shows it in full as a "Report from subagent" card, so don't paste it again. Say in one line that the full report is in that card.
