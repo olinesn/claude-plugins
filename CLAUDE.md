@@ -9,6 +9,7 @@
 
 - Run `claude plugin validate .` from the repository root. It must pass.
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
+- Run CI's tests here with `dev/ci-local.sh python3 "$(uv python find 3.9)"`: every `python ...` step of `checks.yml`, on each Python named, in a throwaway environment with the workflow's test packages, then ruff and `claude plugin validate .`.
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
   A pull request that changes only a plugin's tests doesn't bump it: installed copies don't run tests, and a bump would make every machine reinstall for nothing. Say so in the PR's Version section.
   At most one open pull request bumps each plugin: if one is open, add your change to it. Two that bump the same plugin either share a version, whose identical lines merge without a conflict so the second never reaches installed copies, or need a rebase after the first merges.
