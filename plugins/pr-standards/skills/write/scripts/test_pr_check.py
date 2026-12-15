@@ -351,18 +351,28 @@ class Placeholders(Base):
         self.assertIn('"- CI: CI_RESULT"', reason)
         self.assertIn("backticks", reason)  # what to do when it is meant
         self.assertNotIn('"Change"', reason)
+        self.assertNotIn("required by", reason)  # nothing lacks a heading: only the placeholder is named
+        self.assertTrue(reason.startswith("Not opened yet: the description still holds"), reason)
         self.assertIsNone(self.denied(bash(cmd, self.repo)))  # held once, like a missing heading
 
     def test_listed_with_the_other_gaps_in_one_hold(self):
         gaps = pr_check.missing(BARE + "\nResults: TBD\n", None)
         self.assertIn('"Change"', gaps)
         self.assertTrue(any("TBD" in g for g in gaps), gaps)
+        reason = self.denied(bash(f"gh pr create -t T --body {shlex.quote(BARE + 'Results: TBD')}", self.repo))
+        # the headings' sentence ends before the placeholder's, so "required by" is about the headings only
+        lacks, _, rest = reason.partition("(required by the default standard). Also, it still holds")
+        self.assertIn('"Not checked"', lacks)
+        self.assertNotIn("TBD", lacks)
+        self.assertIn("TBD", rest)
 
     def test_placeholder_forms(self):
         for line, token in (("- CI: CI_RESULT", "CI_RESULT"), ("Tests: RESULTS", "RESULTS"), ("TODO_FILL", "TODO_FILL"),
                             ("Merged: TBD.", "TBD"), ("Fixes #XXX", "XXX"), ("- [TODO] say why", "TODO"),
                             ("time: {RUN_TIME_VALUE} s", "RUN_TIME_VALUE"), ("FIXME: numbers", "FIXME"),
-                            ("> **Outcome:** OUTCOME", "OUTCOME"), ("1. PLACEHOLDER", "PLACEHOLDER")):
+                            ("> **Outcome:** OUTCOME", "OUTCOME"), ("1. PLACEHOLDER", "PLACEHOLDER"),
+                            ("Opened as #PR_NUMBER", "PR_NUMBER"), ("| ruff | RESULT |", "RESULT"),
+                            ("**CI:** RESULT", "RESULT")):
             self.assertEqual(pr_check.placeholders(GOOD + line + "\n"), [(token, line)], line)
 
     def test_ordinary_capitals_and_code_are_not_placeholders(self):
@@ -371,7 +381,11 @@ class Placeholders(Base):
                      "- CI: `CI_RESULT` is the name the template used", "``TODO_FILL`` in double backticks",
                      "<!-- CI: CI_RESULT -->", "see [results](https://example.com/RESULTS/TBD)",
                      "https://example.com/TODO", "RESULTS.md and docs/RESULTS and $RESULTS_DIR",
-                     "results: tbd, todo", "MAX_RESULTSET", "ExpectedRESULTS"):
+                     "results: tbd, todo", "MAX_RESULTSET", "ExpectedRESULTS",
+                     # a template's own headings and labels are not slots to fill (architect review R1.T1)
+                     "## SUMMARY", "### TEST RESULTS ###", "**SUMMARY**", "**RESULTS:**",
+                     "<details><summary>SUMMARY</summary>", "Setext heading TODO\n---",
+                     "| TEST | RESULT |\n|---|:---:|\n| ruff | passed |"):
             self.assertEqual(pr_check.placeholders(line), [], line)
         fenced = "```\nCI: CI_RESULT\nTODO\n```\n~~~\nTBD\n~~~\n"
         self.assertEqual(pr_check.placeholders(fenced), [])

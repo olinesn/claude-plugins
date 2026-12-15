@@ -45,7 +45,7 @@ Since 0.1.9 an apostrophe or quote in a heredoc, in a `$'…'` string or in a co
 
 talmolab/luc3d#612 went out with `- CI: CI_RESULT` in its description: the template's slot for the CI result, never filled in. So the check also counts as missing each all-caps token in the prose that is a placeholder word, or joins one with underscores: `TODO`, `TBD`, `TBA`, `TBC`, `TKTK`, `FIXME`, `XXX`, `PLACEHOLDER`, `FILL`, `INSERT`, `RESULT(S)`, `OUTCOME`, `VALUE(S)`, `NUMBER(S)`, `DETAILS`, `SUMMARY`, `DESCRIPTION`, as in `CI_RESULT` or `TODO_FILL`. It names each one, at most five, with the line it is on.
 
-Other all-caps words pass (`CI`, `API`, `SLEAP`, `RIG_CLEAN`, `PASS`, `CHANGES`): none of these words was in any of 300 of the owner's descriptions from 2026-11-30 to 2026-12-15, across 17 repositories. Text in code (fences, `` `inline` ``), HTML comments, link targets and URLs is skipped, as is a token that is part of a path, a file name or a `$VARIABLE`. A placeholder word meant as written goes in backticks. `testdata/descriptions/` holds five of those descriptions, which the tests check still pass.
+Other all-caps words pass (`CI`, `API`, `SLEAP`, `RIG_CLEAN`, `PASS`, `CHANGES`): none of these words was in any of 300 of the owner's descriptions from 2026-11-30 to 2026-12-15, across 17 repositories. Text in code (fences, `` `inline` ``), HTML comments, link targets and URLs is skipped, and so are headings (a template's own `## SUMMARY` isn't a slot to fill), a table's header row and `<summary>` labels, as is a token that is part of a path, a file name or a `$VARIABLE`. A placeholder word meant as written goes in backticks. `testdata/descriptions/` holds five of those descriptions, which the tests check still pass.
 
 ## Which repository
 

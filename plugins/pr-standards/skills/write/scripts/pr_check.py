@@ -527,10 +527,10 @@ def missing(body, template, exact=True):
         out.append(f'the AI disclosure as its first line, exactly: "{DISCLOSURE}"')
     found = placeholders(body)
     for token, line in found[:MAX_PLACEHOLDERS]:
-        out.append(f'a real value in place of {token}, a placeholder left from a template (in "{line}"; if it is '
+        out.append(f'{PLACEHOLDER_GAP} {token}, a placeholder left from a template (in "{line}"; if it is '
                    f'meant as written, put it in backticks)')
     if len(found) > MAX_PLACEHOLDERS:
-        out.append(f"a real value in place of {len(found) - MAX_PLACEHOLDERS} more placeholders")
+        out.append(f"{PLACEHOLDER_GAP} {len(found) - MAX_PLACEHOLDERS} more placeholders")
     return out
 
 
@@ -542,20 +542,25 @@ PLACEHOLDER_WORDS = {"TODO", "TBD", "TBA", "TBC", "TKTK", "FIXME", "XXX", "XXXX"
                      "DETAILS", "SUMMARY", "DESCRIPTION"}
 CAPS_TOKEN = re.compile(r"(?<![\w$/.\\-])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*(?![\w/\\-]|\.\w)")
 MAX_PLACEHOLDERS = 5
+PLACEHOLDER_GAP = "a real value in place of"  # how each placeholder's item in missing() starts
+HEADING_LINE = re.compile(r"^\s{0,3}#{1,6}\s|^\s*\*\*[^*]+\*\*:?\s*$")  # as headings() reads them
+TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")  # the line under a table's header
 
 
 def placeholders(body):
     """[(token, the line it is on)] for each placeholder left in the description, in order, each token once. Text in
-    code (fences, `inline`), HTML comments and links is skipped: a constant named there is meant."""
+    code (fences, `inline`), HTML comments and links is skipped: a constant named there is meant. So are headings
+    (a template's own `## SUMMARY` is not a slot to fill), a table's header row and <summary> labels."""
     out, seen, fenced = [], set(), False
-    for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).splitlines():
+    lines = re.sub(r"<!--.*?-->", "", body, flags=re.S).splitlines()
+    for i, line in enumerate(lines):
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
-        if fenced:
+        if fenced or HEADING_LINE.match(line) or (i + 1 < len(lines) and TABLE_RULE.match(lines[i + 1])):
             continue
         prose = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", " ", line)  # inline code, `x` or ``x``
-        prose = re.sub(r"\]\([^)]*\)|<?https?://\S+", " ", prose)  # link targets and bare URLs
+        prose = re.sub(r"\]\([^)]*\)|<?https?://\S+|<summary>.*?</summary>", " ", prose, flags=re.I)
         for token in CAPS_TOKEN.findall(prose):
             if token not in seen and any(part in PLACEHOLDER_WORDS for part in token.split("_")):
                 seen.add(token)
@@ -1307,7 +1312,12 @@ def check(data):
         log(f"{key}: still missing {', '.join(gaps)}; let through, as held once already")
         return None
     source = "its pull request template" if template else "the default standard"
-    reason = (f"Not opened yet: the description lacks {', '.join(gaps)} (required by {source}). "
+    slots = [g for g in gaps if g.startswith(PLACEHOLDER_GAP)]
+    lacks = [g for g in gaps if not g.startswith(PLACEHOLDER_GAP)]
+    said = [f"the description lacks {', '.join(lacks)} (required by {source})"] if lacks else []
+    if slots:
+        said.append(("it" if lacks else "the description") + " still holds what a template left to fill in: it needs " + "; ".join(slots))
+    reason = ("Not opened yet: " + ". Also, ".join(said) + ". "
               "Rewrite it to the standard in the pr-standards:write skill, then open the pull request again, as a "
               "draft (`gh pr create --draft`): mark it ready with `gh pr ready <n>` only once every check its "
               "\"Checks run\" lists has a result, CI included.")
