@@ -5,7 +5,7 @@ description: The owner's standard for pull requests - open each as a draft, mark
 
 # Writing a pull request description
 
-Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading, or its first line isn't the AI disclosure (step 1's, exactly), it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying. Write the description to a file with your file-writing tool and pass `--body-file` its full path, not a shell variable: the hook reads a file exactly, but has to cut a description out of a shell command, and can't always. Once it is opened or edited, a second hook reads the description back from GitHub and says what it lacks: fix that with `gh pr edit`.
+Read this before you open a pull request or rewrite one's description. A hook (`scripts/pr_check.py`) checks each pull request a session opens: if the body lacks a required heading, its first line isn't the AI disclosure (step 1's, exactly), or it still holds a placeholder from a template (an all-caps `CI_RESULT`, `TBD`, `TODO` or `RESULTS` in the prose), it denies the call once and lists what's missing. Rewrite the body, then open it again; a second call for the same pull request goes through even if something is still missing, so get it right rather than retrying. Write the description to a file with your file-writing tool and pass `--body-file` its full path, not a shell variable: the hook reads a file exactly, but has to cut a description out of a shell command, and can't always. Once it is opened or edited, a second hook reads the description back from GitHub and says what it lacks: fix that with `gh pr edit`.
 
 Open a pull request only for the repository this session started in: the desktop app binds a pull request, and runs CI Auto-fix on it, only for that one. The hook holds, once, a pull request to any other repository (by `-R`, or from a `cd` into another repo's clone). For work in another repository, start a session in its checkout (`start_session` with that folder as its `cwd`) and do the pull request work there.
 
@@ -17,7 +17,7 @@ Open a pull request only for the repository this session started in: the desktop
 - **Otherwise:** Why, Change, Checks run, Not checked.
 - Plus the AI disclosure, always.
 
-The hook checks only headings and the disclosure. The rest of this standard is yours to keep.
+Fill in every slot a template leaves; a placeholder word you mean as written goes in backticks. The hook checks only headings, the disclosure and placeholders. The rest of this standard is yours to keep.
 
 ## The standard
 
@@ -67,7 +67,7 @@ Bad, and why: a description that gives no reason for the change, has no headings
 The hooks check only the pull requests a session opens or edits. To check many open ones ("check all my open PRs follow my rules"):
 
 - **Use the plugin's checker, not your own regexes,** which go out of date when the standard changes: add this skill's `scripts/` to `sys.path` and `import pr_check`.
-- **Headings and disclosure:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
+- **Headings, disclosure and placeholders:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
 - **First line:** `missing` checks this too: the disclosure is a gap unless the body's first line is step 1's, exactly (trailing spaces aside). A footer or a reworded line doesn't count.
 - **Private names:** search each title and body with the regexes from `pr_check.private_names()` (`~/.claude/private-names.txt`). `[]` means no list here: say names weren't checked.
 - **Still read them:** the checker doesn't judge plain language or catch names missing from the list.
