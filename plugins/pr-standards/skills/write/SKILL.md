@@ -69,7 +69,7 @@ The hooks check only the pull requests a session opens or edits. To check many o
 - **Use the plugin's checker, not your own regexes,** which go out of date when the standard changes: add this skill's `scripts/` to `sys.path` and `import pr_check`.
 - **Headings, disclosure and placeholders:** `pr_check.missing(body, template)`, with `template` from `pr_check.remote_template("owner/name")`.
 - **First line:** `missing` checks this too: the disclosure is a gap unless the body's first line is step 1's, exactly (trailing spaces aside). A footer or a reworded line doesn't count.
-- **Private names:** search each title and body with the regexes from `pr_check.private_names()` (`~/.claude/private-names.txt`). `[]` means no list here: say names weren't checked.
+- **Private names:** `pr_check.private_names()` reads `~/.claude/private-names.txt` and returns a list of tuples `(rx, name, instead)`: `rx` is already compiled and ignores case, so call `rx.search(text)` and never pass it to `re.compile`; `name` is the name as listed; `instead` is what to write in its place (`""` when the list gives nothing). Check each title and body as the hook does: `hits = [(name, instead) for rx, name, instead in pr_check.private_names() if rx.search(text)]`. `[]` from `private_names()` means no list here: say names weren't checked.
 - **Still read them:** the checker doesn't judge plain language or catch names missing from the list.
 - **Back up** each description before changing it, somewhere lasting, not `/tmp`. GitHub's edit history keeps every version too, private names included.
 - **Older descriptions:** put the exact disclosure first; keep a note about the owner's own material (e.g. measurements from their recordings) as a separate italic line under it.
