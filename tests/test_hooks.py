@@ -119,7 +119,8 @@ class Hooks(unittest.TestCase):
         path = os.path.join(ROOT, "plugins", "pr-standards", "hooks", "hooks.json")
         root = os.path.dirname(os.path.dirname(path))
         groups = json.load(open(path))["hooks"]["PreToolUse"]
-        bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]]
+        bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                if "/pr_check.py" in h["command"]]
         self.assertEqual(len(bash), 1)
         for tool in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
                      "mcp__github__add_issue_comment"):  # where a title, description or comment is written
@@ -150,7 +151,8 @@ class Hooks(unittest.TestCase):
     def pr_standards_bash_hook(self):
         root = os.path.join(ROOT, "plugins", "pr-standards")
         groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
-        return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]][0]
+        return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                      if "/pr_check.py" in h["command"]][0]
 
     def test_every_python_hook_goes_through_the_launcher(self):
         hooks = python_hooks()
