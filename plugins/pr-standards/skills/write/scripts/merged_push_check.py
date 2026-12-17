@@ -13,17 +13,16 @@ are skipped) it:
     the current branch (its local name and its upstream's name) in the folder the command runs in;
   - finds the GitHub repository from the remote (pushRemote, remote.pushDefault, the branch's remote, origin; or a URL);
   - asks GitHub for pull requests from that branch of that repository, in the repository and in its parent when it
-    is a fork: one `gh api graphql` call (~0.3 s); where gh is missing or not signed in, GitHub's REST API instead
-    (2 or 3 requests, with $GH_TOKEN or $GITHUB_TOKEN when set, else without a sign-in, which public repositories
-    answer);
+    is a fork: one `gh api graphql` call (~0.3 s); where that fails (no gh, signed out, GraphQL blocked as in cloud
+    sessions, no network), GitHub's REST API instead (2 or 3 requests, with $GH_TOKEN or $GITHUB_TOKEN when set,
+    else without a sign-in, which public repositories answer);
   - refuses the push when none of them is open and the newest is merged or closed.
 
 It lets through: a push that deletes a branch (--delete, -d, `:branch`), --dry-run, tags only, --all/--mirror (not
 judged), a branch with no pull request or with an open one, a non-GitHub remote. It never stops a command because it
-broke or GitHub couldn't be reached. When gh is signed in but its call fails (network, an unknown repository), the
-push runs and the session is told to check the state itself. When there is no signed-in gh and the REST API doesn't
-answer either (a private repository with no token, its rate limit), the push runs, the session is told once (its
-pushes go unchecked, so it should check with its GitHub tools), and each such push goes to ~/.pr-standards/hook.log.
+broke or GitHub couldn't be reached: when neither gh nor the REST API answers (a private repository with no token,
+another repository than a cloud session's own, the rate limit, no network), the push runs, the session is told once
+per repository that its pushes there go unchecked, and each such push goes to ~/.pr-standards/hook.log.
 A cloud session's remote (http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>) counts as GitHub.
 
     python3 merged_push_check.py < event.json         tests: test_merged_push_check.py
@@ -54,7 +53,6 @@ _PULLS = ("pullRequests(headRefName:$head,first:20,orderBy:{field:CREATED_AT,dir
           "createdAt mergedAt closedAt baseRefName headRepository{nameWithOwner}}}")
 QUERY = ("query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){nameWithOwner "
          + _PULLS + " parent{nameWithOwner " + _PULLS + "}}}")
-SIGNED_OUT = 4  # gh's exit code when it has no sign-in
 # A cloud session's remotes go through a local proxy to GitHub: http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>
 CLOUD_PROXY = re.compile(r"^https?://(?:[^@/\s]+@)?(?:127\.0\.0\.1|localhost)(?::\d+)?/git/([^/\s]+)/([^/\s]+?)"
                          r"(?:\.git)?/?$")
@@ -347,22 +345,26 @@ def from_rest(owner, name, branch):
 def pulls(owner, name, branch):
     """Pull requests whose head is this branch of owner/name, newest first, from the repo and its parent.
 
-    Raises RuntimeError when a signed-in gh fails, Unreachable when there's no signed-in gh and REST fails too."""
-    if GH:
+    First gh's GraphQL API; when that fails for any reason (no gh, signed out, GraphQL blocked as in cloud sessions,
+    no network, a timeout), GitHub's REST API. Raises Unreachable, saying why each failed, when neither answers."""
+    why = []
+    if not GH:
+        why.append("no gh")
+    else:
         try:
             r = subprocess.run([GH, "api", "graphql", "-f", "owner=" + owner, "-f", "name=" + name, "-f",
                                 "head=" + branch, "-f", "query=" + QUERY], capture_output=True, text=True, timeout=10)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("gh api took over 10 s") from None
-        except OSError:
-            r = None  # gh is there but doesn't start: as if it weren't
-        if r is not None:
             if r.returncode == 0:
                 return from_graphql(json.loads(r.stdout))
-            err = (r.stderr or r.stdout).strip()
-            if r.returncode != SIGNED_OUT and "gh auth login" not in err:
-                raise RuntimeError(err[:200])
-    return from_rest(owner, name, branch)
+            why.append("gh: " + (r.stderr or r.stdout).strip()[:200])
+        except subprocess.TimeoutExpired:
+            why.append("gh api graphql took over 10 s")
+        except Exception as e:  # gh doesn't start, or its answer isn't the one asked for
+            why.append("gh: %s: %s" % (type(e).__name__, str(e)[:200]))
+    try:
+        return from_rest(owner, name, branch)
+    except Unreachable as e:
+        raise Unreachable("; ".join(why + ["REST API: %s" % e])) from None
 
 
 # ---------------------------------------------------------------- the verdict
@@ -399,10 +401,11 @@ def verdict(owner, name, branch, prs):
             % (branch, owner, name, ref, p["url"], what, after, base, ref))
 
 
-def first_time(session):
-    """Whether this session hasn't yet been told that its pushes go unchecked; marks it told."""
+def first_time(session, owner, name):
+    """Whether this session hasn't yet been told that its pushes to owner/name go unchecked; marks it told."""
     d = os.path.join(HOME, "merged-push-unchecked")
-    marker = os.path.join(d, re.sub(r"[^A-Za-z0-9_.-]", "_", session or "no-session")[:100])
+    key = "%s--%s--%s" % (session or "no-session", owner, name)
+    marker = os.path.join(d, re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:150])
     try:
         os.makedirs(d, exist_ok=True)
         with open(marker, "x"):
@@ -430,21 +433,16 @@ def check(cmd, cwd, session=None):
         for branch in dict.fromkeys(names):
             try:
                 prs = pulls(repo[0], repo[1], branch)
-            except Unreachable as e:
-                log("not checked: branch %s of %s/%s: no signed-in gh, and GitHub's REST API didn't answer (%s)"
-                    % (branch, repo[0], repo[1], e))
-                if first_time(session):
-                    notes.append("merged-push check can't ask GitHub here: there is no signed-in gh, and GitHub's REST "
-                                 "API didn't answer about branch `%s` of %s/%s (%s). So this session's pushes go "
-                                 "unchecked: before pushing to the branch of a pull request opened earlier, check with "
-                                 "your GitHub tools that it is still open; if it was merged or closed, put the work on "
-                                 "a new branch from the base and open a new draft pull request. This note comes once "
-                                 "per session." % (branch, repo[0], repo[1], e))
-                continue
-            except Exception as e:
-                notes.append("merged-push check couldn't ask GitHub about branch `%s` of %s/%s (%s), so it let the "
-                             "push run unchecked: check the pull request's state yourself (`gh pr list --repo %s/%s "
-                             "--head %s --state all`)." % (branch, repo[0], repo[1], e, repo[0], repo[1], branch))
+            except Exception as e:  # Unreachable, or a fault of this hook's own: the push goes ahead either way
+                log("not checked: branch %s of %s/%s: %s" % (branch, repo[0], repo[1], e))
+                if first_time(session, repo[0], repo[1]):
+                    notes.append("merged-push check couldn't ask GitHub about branch `%s` of %s/%s (%s), so it let "
+                                 "the push run unchecked, and won't say so again for %s/%s in this session. Before "
+                                 "pushing to the branch of a pull request opened earlier, check that it is still open "
+                                 "(`gh api 'repos/%s/%s/pulls?head=%s:%s&state=all' --jq '.[] | [.number, .state, "
+                                 ".merged_at]'`, or your GitHub tools); if it was merged or closed, put the work on a "
+                                 "new branch from the base and open a new draft pull request."
+                                 % (branch, repo[0], repo[1], e, repo[0], repo[1], repo[0], repo[1], repo[0], branch))
                 continue
             text = verdict(repo[0], repo[1], branch, prs)
             if text:

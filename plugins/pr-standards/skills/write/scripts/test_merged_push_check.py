@@ -235,15 +235,26 @@ class Asking(Fakes):
         self.gh_answer = (0, json.dumps({"data": {"repository": None}}), "")
         self.assertEqual(m.pulls("o", "r", "x"), [])
 
-    def test_a_signed_in_gh_that_fails_raises_and_rest_is_not_tried(self):
-        self.gh_answer = (1, "", "error connecting to api.github.com")
-        with self.assertRaises(RuntimeError) as e:
+    def test_any_gh_failure_falls_back_to_the_rest_api(self):
+        # a cloud session: gh has a token, but GitHub's GraphQL API is blocked for it (found in a cloud check of #68)
+        self.rest_repo()
+        for answer in ((1, "", "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...)."), (1, "", "error connecting to api.github.com"), (0, "not json", ""),
+                       subprocess.TimeoutExpired("gh", 10), OSError("exec format error")):
+            with self.subTest(answer=answer):
+                self.gh_answer, self.rest_calls = answer, []
+                self.assertEqual([p["state"] for p in m.pulls("o", "r", "x")], ["MERGED"])
+                self.assertEqual(len(self.rest_calls), 2)
+
+    def test_when_neither_answers_it_says_why_for_each(self):
+        self.gh_answer = (1, "", "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...).")
+        with self.assertRaises(m.Unreachable) as e:
             m.pulls("o", "r", "x")
-        self.assertIn("error connecting", str(e.exception))
-        self.assertEqual(self.rest_calls, [])
-        self.gh_answer = subprocess.TimeoutExpired("gh", 10)
-        with self.assertRaises(RuntimeError):
+        self.assertIn("GraphQL is not available", str(e.exception))
+        self.assertIn("REST API: HTTPError: HTTP Error 404", str(e.exception))
+        m.GH = None
+        with self.assertRaises(m.Unreachable) as e:
             m.pulls("o", "r", "x")
+        self.assertTrue(str(e.exception).startswith("no gh; REST API: "), str(e.exception))
 
     def rest_repo(self, parent=None):
         self.rest_answers["repos/o/r/pulls?"] = [rest_pr(3, "closed", "2026-12-17T12:29:00Z"),
@@ -357,12 +368,15 @@ class Hook(Fakes):
             self.gh_answer = (0, graphql(nodes), "")
             self.assertIsNone(m.answer(self.event("git push origin HEAD")))
 
-    def test_a_signed_in_gh_failing_lets_it_through_with_a_note(self):
-        self.gh_answer = (1, "", "HTTP 502")
-        out = m.answer(self.event("git push"))["hookSpecificOutput"]
-        self.assertNotIn("permissionDecision", out)
-        self.assertIn("couldn't ask GitHub about branch `w` of o/r (HTTP 502)", out["additionalContext"])
-        self.assertIn("gh pr list --repo o/r --head w --state all", out["additionalContext"])
+    def test_in_a_cloud_session_it_refuses_through_rest(self):
+        self.gh_answer = (1, "", "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...).")
+        REAL_RUN(["git", "-C", self.repo, "remote", "set-url", "origin",
+                  "http://local_proxy@127.0.0.1:43017/git/o/r"], check=True)
+        self.rest_answers = {"repos/o/r/pulls?": [rest_pr(67, "closed", "2026-12-17T12:29:00Z", base="main")],
+                             "repos/o/r": {"full_name": "o/r"}}
+        out = m.answer(self.event("git push origin no-such-ref:refs/heads/w"))["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("o/r#67", out["permissionDecisionReason"])
 
     def test_without_a_signed_in_gh_it_still_refuses_through_rest(self):
         m.GH = None
@@ -372,25 +386,32 @@ class Hook(Fakes):
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("origin/main", out["permissionDecisionReason"])
 
-    def test_without_a_signed_in_gh_and_no_rest_answer_it_says_so_once_per_session_and_logs_each(self):
-        m.GH = None
-        out = m.answer(self.event("git push"))["hookSpecificOutput"]
-        self.assertNotIn("permissionDecision", out)
-        note = out["additionalContext"]
-        for part in ("can't ask GitHub here", "branch `w` of o/r", "HTTPError", "this session's pushes go unchecked",
-                     "once per session"):
-            self.assertIn(part, note)
-        self.assertIsNone(m.answer(self.event("git push")))  # the same session: told already
-        self.assertIsNone(m.answer(self.event("git push origin HEAD:other")))
-        other = dict(self.event("git push"), session_id="s2")
-        self.assertIn("can't ask GitHub here", m.answer(other)["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.hook_log().count("not checked: branch"), 4)
+    def test_when_github_cant_be_asked_it_says_so_once_per_session_and_repository_and_logs_each(self):
+        for gh in (FAKE_GH, None):  # gh failing, or no gh: both then ask REST, which doesn't answer here
+            with self.subTest(gh=gh):
+                m.GH = gh
+                self.gh_answer = (1, "", "HTTP 502")
+                session = "s-%s" % bool(gh)
+                ev = dict(self.event("git push"), session_id=session)
+                note = m.answer(ev)["hookSpecificOutput"]
+                self.assertNotIn("permissionDecision", note)
+                for part in ("couldn't ask GitHub about branch `w` of o/r", "HTTPError", "won't say so again for o/r",
+                             "gh api 'repos/o/r/pulls?head=o:w&state=all'"):
+                    self.assertIn(part, note["additionalContext"])
+                self.assertNotIn("gh pr list", note["additionalContext"])  # GraphQL: blocked where this happens
+                self.assertIsNone(m.answer(ev))  # the same session and repository: told already
+                self.assertIsNone(m.answer(dict(ev, tool_input={"command": "git push origin HEAD:other"})))
+                url = dict(ev, tool_input={"command": "git push https://github.com/a/c.git x"})
+                self.assertIn("of a/c", m.answer(url)["hookSpecificOutput"]["additionalContext"])  # another one
+        other = dict(self.event("git push"), session_id="s3")
+        self.assertIn("couldn't ask GitHub", m.answer(other)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.hook_log().count("not checked: branch"), 9)
         self.assertIn("not checked: branch other of o/r", self.hook_log())
 
     def test_a_session_id_cant_reach_outside_its_folder(self):
         m.GH = None
         m.answer(dict(self.event("git push"), session_id="../../escape"))
-        self.assertEqual(os.listdir(os.path.join(self.home, "merged-push-unchecked")), [".._.._escape"])
+        self.assertEqual(os.listdir(os.path.join(self.home, "merged-push-unchecked")), [".._.._escape--o--r"])
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.home), "escape")))
 
     def test_github_is_not_asked_when_nothing_is_judged(self):
