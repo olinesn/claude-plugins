@@ -246,22 +246,33 @@ class AnswerCheck(unittest.TestCase):
     # --- a held record is saved, and recorded when the turn ends (17 December fresh-session check: a session with
     # one turn answered every finding only in its closing message, after its last command, and nothing was recorded)
 
-    def stop(self, entries, last="", active=False, agentops_exit=0):
+    def stop(self, entries, last="", active=False, agentops_exit=0, cloud=False):
         path = os.path.join(self.dir, "t.jsonl")
         with open(path, "w") as f:
             f.write("".join(json.dumps(e) + "\n" for e in entries))
         fake = os.path.join(self.dir, "fake_agentops.py")
         with open(fake, "w") as f:
-            f.write("import sys, shutil\n"
-                    f"shutil.copy(sys.argv[sys.argv.index('--data-file') + 1], {os.path.join(self.dir, 'recorded.json')!r})\n"
-                    f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-                    f"print('review.run not recorded: claim too long') if {agentops_exit} else None\n"
-                    f"sys.exit({agentops_exit})\n")
+            # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call is
+            # logged with the session id it was given
+            f.write("import os, sys, shutil\n"
+                    "if sys.argv[1] == 'event':\n"
+                    "    data = open(sys.argv[sys.argv.index('--data-file') + 1]).read()\n"
+                    f"    shutil.copy(sys.argv[sys.argv.index('--data-file') + 1], {os.path.join(self.dir, 'recorded.json')!r})\n"
+                    f"    open({os.path.join(self.dir, 'all.jsonl')!r}, 'a').write(data.strip() + '\\n')\n"
+                    f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + ' session='"
+                    " + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + '\\n')\n"
+                    f"print('review.run not recorded: claim too long') if {agentops_exit} and sys.argv[1] == 'event' "
+                    "else None\n"
+                    f"sys.exit({agentops_exit} if sys.argv[1] == 'event' else 0)\n")
         event = {"hook_event_name": "Stop", "session_id": "s1", "transcript_path": path, "cwd": self.dir,
                  "last_assistant_message": last, "stop_hook_active": active}
+        env = dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending, "ARCHITECT_AGENTOPS": fake})
+        env.pop("CLAUDE_CODE_REMOTE", None)
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        if cloud:
+            env["CLAUDE_CODE_REMOTE"] = "true"
         r = subprocess.run([sys.executable, CHECK, "stop"], input=json.dumps(event), capture_output=True, text=True,
-                           timeout=30, env=dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending,
-                                                               "ARCHITECT_AGENTOPS": fake}))
+                           timeout=30, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else None
 
@@ -315,6 +326,47 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
         self.assertIsNone(self.stop(started() + [hand_back(REPORT), says(ANSWER)], last=ANSWER))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+
+    def test_the_hold_asks_for_the_answers_now_not_at_the_turns_end(self):
+        # 17 December, fresh cloud session: told to answer "in your closing message", it went on with the task, and
+        # neither report was answered or pointed to until the turn ended
+        held = self.held_then_saved()
+        self.assertIn("now, in your next message", held)
+        self.assertIn("card", held)
+        self.assertNotIn("closing message", held)
+
+    def test_two_reviews_saved_in_one_turn_are_recorded_in_that_order(self):
+        # 17 December: review 2's file name sorted first, so it was recorded first and numbered as review 1
+        self.held_then_saved()
+        second = dict(RECORD, findings=[dict(RECORD["findings"][1], id="R2.S1")],
+                      followup=[{"finding": i, "status": "done"} for i in IDS])
+        heredoc = (f"cat > {self.dir}/r2.json <<'EOF'\n{json.dumps(second)}\nEOF\n"
+                   f"python3 agentops.py event review.run --data-file {self.dir}/r2.json")
+        entries = started() + [hand_back(REPORT), says(ANSWER), hand_back("## Speed-ups\n**R2.S1** one")]
+        self.hook(entries + [says("Recording it.")], command=heredoc, session="s1")
+        self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 2)
+        self.stop(entries, last=ANSWER + "\n- **R2.S1**: decline, because.")
+        with open(os.path.join(self.dir, "all.jsonl")) as f:
+            self.assertEqual([json.loads(line) for line in f], [RECORD, second])
+
+    def test_a_review_recorded_at_turn_end_is_pushed_with_the_sessions_id(self):
+        # 17 December: agentops' own Stop hook pushed the registry in the same second, before the record was
+        # written, so it stayed in the container until a later turn
+        self.held_then_saved()
+        self.stop(started() + [hand_back(REPORT)], last=ANSWER, cloud=True)
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            calls = f.read().splitlines()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].startswith("event review.run --data-file ") and calls[0].endswith("session=s1"))
+        self.assertTrue(calls[1].startswith("sync -m "), calls[1])
+        self.assertNotIn("--no-push", calls[1])
+
+    def test_on_a_computer_it_commits_and_leaves_the_push_to_agentops(self):
+        self.held_then_saved()
+        self.stop(started() + [hand_back(REPORT)], last=ANSWER)
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            calls = f.read().splitlines()
+        self.assertTrue(calls[-1].startswith("sync ") and "--no-push" in calls[-1], calls)
 
     def test_turn_end_with_nothing_saved_is_silent(self):
         self.assertIsNone(self.stop(started() + [hand_back(REPORT), says("Recording it.")], last="Bye."))
