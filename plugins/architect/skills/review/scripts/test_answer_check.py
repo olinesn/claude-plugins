@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "answer_check.py")
 IDS = ["R1.C1", "R1.S1", "R1.T1"]
 PAUSE = "ARCHITECT_ANSWER_CHECK_PAUSE"
+PENDING = "ARCHITECT_PENDING_DIR"
 RECORD = {"architect": "0.1.17", "mode": "quick", "focus": "general review",
           "reviewer": {"model": "sonnet", "effort": "medium"},
           "findings": [{"id": i, "kind": "correction", "severity": "minor", "confidence": "checked",
@@ -71,15 +72,19 @@ class AnswerCheck(unittest.TestCase):
         with open(self.file, "w") as f:
             json.dump(RECORD, f)
         self.command = f"python3 agentops.py event review.run --data-file {self.file}"
+        self.pending = os.path.join(self.dir, "pending")
 
-    def hook(self, entries, command=None, transcript=True, raw=None):
+    def hook(self, entries, command=None, transcript=True, raw=None, session=None):
         path = os.path.join(self.dir, "t.jsonl")
         with open(path, "w") as f:
             f.write("".join(json.dumps(e) + "\n" for e in entries))
         event = {"tool_name": "Bash", "tool_input": {"command": command or self.command},
                  "transcript_path": path if transcript else os.path.join(self.dir, "none.jsonl"), "cwd": self.dir}
+        if session:
+            event["session_id"] = session
         r = subprocess.run([sys.executable, CHECK, "hook"], input=raw if raw is not None else json.dumps(event),
-                           capture_output=True, text=True, timeout=30, env=dict(os.environ, **{PAUSE: "0.01"}))
+                           capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending}))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
 
@@ -238,11 +243,89 @@ class AnswerCheck(unittest.TestCase):
             json.dump(dict(RECORD, findings=[]), f)
         self.assertIsNone(self.hook(unanswered))  # a review with no findings has nothing to answer
 
+    # --- a held record is saved, and recorded when the turn ends (17 December fresh-session check: a session with
+    # one turn answered every finding only in its closing message, after its last command, and nothing was recorded)
+
+    def stop(self, entries, last="", active=False, agentops_exit=0):
+        path = os.path.join(self.dir, "t.jsonl")
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        fake = os.path.join(self.dir, "fake_agentops.py")
+        with open(fake, "w") as f:
+            f.write("import sys, shutil\n"
+                    f"shutil.copy(sys.argv[sys.argv.index('--data-file') + 1], {os.path.join(self.dir, 'recorded.json')!r})\n"
+                    f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                    f"print('review.run not recorded: claim too long') if {agentops_exit} else None\n"
+                    f"sys.exit({agentops_exit})\n")
+        event = {"hook_event_name": "Stop", "session_id": "s1", "transcript_path": path, "cwd": self.dir,
+                 "last_assistant_message": last, "stop_hook_active": active}
+        r = subprocess.run([sys.executable, CHECK, "stop"], input=json.dumps(event), capture_output=True, text=True,
+                           timeout=30, env=dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending,
+                                                               "ARCHITECT_AGENTOPS": fake}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+    def held_then_saved(self, command=None):
+        held = self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=command, session="s1")
+        self.assertIn("recorded when this turn ends", held)
+        self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 1)
+        return held
+
+    def test_a_held_record_is_recorded_when_the_closing_message_answers(self):
+        self.held_then_saved()
+        entries = started() + [hand_back(REPORT), says("Recording it.")]
+        out = self.stop(entries, last=ANSWER)
+        self.assertIn("recorded", out["systemMessage"])
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f), RECORD)
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            self.assertTrue(f.read().startswith("event review.run --data-file "))
+        self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
+
+    def test_a_record_written_in_the_command_is_saved_too(self):
+        heredoc = (f"cat > {self.dir}/new.json <<'EOF'\n{json.dumps(RECORD)}\nEOF\n"
+                   f"python3 agentops.py event review.run --data-file {self.dir}/new.json")
+        self.held_then_saved(command=heredoc)
+        self.stop(started() + [hand_back(REPORT)], last=ANSWER)
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f), RECORD)
+
+    def test_turn_end_asks_once_for_answers_still_missing(self):
+        self.held_then_saved()
+        entries = started() + [hand_back(REPORT), says("Recording it.")]
+        out = self.stop(entries, last="Done. - **R1.C1**: adopt.")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("R1.S1, R1.T1", out["reason"])
+        self.assertNotIn("R1.C1,", out["reason"])
+        self.assertIsNone(self.stop(entries, last="Still nothing.", active=True))  # asked once: let the turn end
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+        self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 1)  # kept for the next turn's end
+
+    def test_an_agentops_refusal_is_passed_on(self):
+        self.held_then_saved()
+        out = self.stop(started() + [hand_back(REPORT)], last=ANSWER, agentops_exit=1)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("claim too long", out["reason"])
+        self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 1)
+
+    def test_a_command_let_through_later_clears_the_saved_record(self):
+        # the session answered and ran the command itself: the record must not be written a second time
+        self.held_then_saved()
+        self.assertIsNone(self.hook(started() + [hand_back(REPORT), says(ANSWER)], session="s1"))
+        self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
+        self.assertIsNone(self.stop(started() + [hand_back(REPORT), says(ANSWER)], last=ANSWER))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+
+    def test_turn_end_with_nothing_saved_is_silent(self):
+        self.assertIsNone(self.stop(started() + [hand_back(REPORT), says("Recording it.")], last="Bye."))
+
     def test_it_is_wired_into_the_plugins_hooks(self):
         with open(os.path.join(HERE, "..", "..", "..", "hooks", "hooks.json")) as f:
             hooks = json.load(f)["hooks"]
         bash = [h["command"] for g in hooks.get("PreToolUse", []) if g.get("matcher") == "Bash" for h in g["hooks"]]
         self.assertEqual(bash, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
+        stop = [h["command"] for g in hooks.get("Stop", []) for h in g["hooks"]]
+        self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
 
 
 if __name__ == "__main__":

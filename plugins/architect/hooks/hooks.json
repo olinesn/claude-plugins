@@ -1,5 +1,5 @@
 {
-  "description": "architect: remind each session when to offer an architect review, and hold the recording of a review (agentops event review.run) until the session's own messages since the report name every finding id",
+  "description": "architect: remind each session when to offer an architect review; hold the recording of a review (agentops event review.run) until the session's own messages since the report name every finding id, saving a held record; and at the end of each turn, record a saved one once the closing message answers it",
   "hooks": {
     "SessionStart": [
       {
@@ -21,6 +21,18 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py\" hook",
             "timeout": 20,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py\" stop",
+            "timeout": 60,
             "onFailure": "continue"
           }
         ]
