@@ -16,8 +16,13 @@ When it refuses a command that does more than record, it names the other command
 
 Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
 starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
-report in it. Run: answer_check.py hook (the event on stdin)."""
-import base64, binascii, glob, json, os, re, shlex, sys, time
+report in it.
+
+When it refuses and can read the whole record, it saves it (per session, under ~/.claude/architect/pending). As a Stop
+hook, at the end of the turn, it records each saved review once the session's words, the closing message included,
+answer every id, and asks once (a Stop block) when one is still missing. A session's full Executor response often
+lands only in its closing message, after its last command. Run: answer_check.py hook|stop (the event on stdin)."""
+import base64, binascii, glob, hashlib, json, os, re, shlex, subprocess, sys, time
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
 AGENT_TOOLS = ("Agent", "Task")
@@ -186,24 +191,96 @@ def other_commands(command):
     return out
 
 
-def finding_ids(command, cwd):
-    """The finding ids of each record the command holds or names, one list per record."""
+def inline_record(command):
+    """The record a command holds in its own text: a here-document's body, or the value of --data."""
+    for m in re.finditer(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\1\s*(?:\n|$)", command, re.S):
+        if '"findings"' in m.group(2):
+            try:
+                return json.loads(m.group(2))
+            except ValueError:
+                pass
+    try:
+        words = shlex.split(command, comments=False)
+    except ValueError:
+        return None
+    for i, w in enumerate(words):
+        value = words[i + 1] if w == "--data" and i + 1 < len(words) else w[7:] if w.startswith("--data=") else None
+        if value and '"findings"' in value:
+            try:
+                return json.loads(value)
+            except ValueError:
+                pass
+    return None
+
+
+def ids_of(record):
+    return [f["id"] for f in record.get("findings") or [] if isinstance(f, dict) and isinstance(f.get("id"), str)]
+
+
+def records_in(command, cwd):
+    """Each record the command holds or names: (its finding ids, the record itself or None when the hook can't
+    read it whole)."""
     if '"findings' in command or '\\"findings' in command:  # the record is in the command (--data, a heredoc)
-        return [ids_in(command.split("findings", 1)[1])]
+        record = inline_record(command)
+        if isinstance(record, dict):
+            return [(ids_of(record), record)]
+        return [(ids_in(command.split("findings", 1)[1]), None)]
     out = []
     for path in data_files(command, cwd):
         try:
             with open(path) as f:
                 record = json.load(f)
-            out.append([f["id"] for f in record.get("findings") or []
-                        if isinstance(f, dict) and isinstance(f.get("id"), str)])
+            out.append((ids_of(record), record))
         except Exception:
             continue
     return out
 
 
-def unanswered(ids, transcript):
-    """The ids the session hasn't named in its own text since the review's report arrived; None if it can't tell."""
+# --- a held record is saved, and recorded when the turn ends. On 17 December a fresh cloud session answered each
+# finding by id only in its turn's closing message: its words beside its commands were short status updates. The
+# closing message comes after the last command, so the record was held every time and never written.
+
+def pending_dir(session):
+    root = os.environ.get("ARCHITECT_PENDING_DIR") or os.path.join(
+        os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "architect", "pending")
+    return os.path.join(root, re.sub(r"[^\w.-]", "_", session))
+
+
+def pending_path(session, ids):
+    return os.path.join(pending_dir(session), "review-" + hashlib.sha1(" ".join(ids).encode()).hexdigest()[:12]
+                        + ".json")
+
+
+def save_pending(session, ids, record):
+    os.makedirs(pending_dir(session), exist_ok=True)
+    with open(pending_path(session, ids), "w") as f:
+        json.dump(record, f)
+
+
+def clear_pending(session, ids):
+    try:
+        os.remove(pending_path(session, ids))
+    except OSError:
+        pass
+
+
+def agentops_script():
+    """agentops.py, from the newest agentops plugin installed; None when there is none."""
+    if os.environ.get("ARCHITECT_AGENTOPS"):
+        return os.environ["ARCHITECT_AGENTOPS"]
+    root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(root, "plugins", "cache", "*", "agentops", "*", "skills", "ops", "scripts",
+                                   "agentops.py"))
+
+    def version(path):
+        v = path.split(os.sep)[-5]
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
+    return max(found, key=version) if found else None
+
+
+def unanswered(ids, transcript, last=""):
+    """The ids the session hasn't named in its own words since the review's report arrived, `last` (the turn's
+    closing message) included; None if it can't tell."""
     entries = []
     for line in open(transcript, encoding="utf-8", errors="replace"):
         try:
@@ -230,7 +307,7 @@ def unanswered(ids, transcript):
             break
     if start is None:
         return None
-    text = "\n".join(said(e) for e in entries[start:] if e.get("type") == "assistant")
+    text = "\n".join([said(e) for e in entries[start:] if e.get("type") == "assistant"] + [last or ""])
     return [fid for fid in ids if not named(fid, text)]
 
 
@@ -238,23 +315,43 @@ def check(event, tries=4, pause=1.0):
     command = (event.get("tool_input") or {}).get("command") or ""
     if not re.search(r"\bevent\s+review\.run\b", command):
         return None
-    records = [list(dict.fromkeys(ids)) for ids in finding_ids(command, event.get("cwd")) if ids]
+    session = event.get("session_id")
+    records = [(list(dict.fromkeys(ids)), record) for ids, record in records_in(command, event.get("cwd")) if ids]
     transcript = event.get("transcript_path")
     if not records or not transcript or not os.path.exists(transcript):
         return None
     for attempt in range(tries):
         # The app can write the transcript a moment after the hook starts: text the session wrote just before
         # this command, in the same message, may not be there yet. Look again before refusing.
-        missing = [fid for ids in records for fid in (unanswered(ids, transcript) or [])]
+        missing = [fid for ids, _ in records for fid in (unanswered(ids, transcript) or [])]
         if not missing:
+            if session:  # it is recorded now: a copy saved when it was held earlier must not be recorded again
+                for ids, _ in records:
+                    clear_pending(session, ids)
             return None
         if attempt + 1 < tries:
             time.sleep(pause)
     missing = list(dict.fromkeys(missing))
-    reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your messages "
-              "since its report arrived. Step 5 of /architect:review comes first: an Executor response with one line "
-              "per finding, by its id (adopt, decline with the reason, or needs your call), as text in your message "
-              "to the user, not only in the record, a question card or your reasoning. Then run this command again.")
+    saved = bool(session) and all(record is not None for _, record in records)
+    if saved:
+        try:
+            for ids, record in records:
+                save_pending(session, ids, record)
+        except OSError:
+            saved = False
+    if saved:
+        reason = ("Not recorded yet, but saved: it will be recorded when this turn ends, once your closing message "
+                  "answers each of the review's findings by its id. " + ("Finding " if len(missing) == 1 else
+                  "Findings ") + ", ".join(missing) + (" has" if len(missing) == 1 else " have") + " no "
+                  "answer in your messages since its report arrived. Write the Executor response (one line per "
+                  "finding, by its id: adopt, decline with the reason, or needs your call) as text in your closing "
+                  "message, not in a status update, a question card or your reasoning. Don't run this command again.")
+    else:
+        reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your "
+                  "messages since its report arrived. Step 5 of /architect:review comes first: an Executor response "
+                  "with one line per finding, by its id (adopt, decline with the reason, or needs your call), as text "
+                  "in your message to the user, not only in the record, a question card or your reasoning. Then run "
+                  "this command again.")
     rest = other_commands(command)
     if rest:
         reason += (" None of this command ran, " + ", ".join("`" + c + "`" for c in rest) + " included: run "
@@ -265,15 +362,78 @@ def check(event, tries=4, pause=1.0):
                                    "permissionDecisionReason": reason}}
 
 
+def stop(event, tries=4, pause=1.0):
+    """At the end of a turn, record each review this session's hook held, once the closing message answers it."""
+    session, transcript = event.get("session_id"), event.get("transcript_path")
+    folder = pending_dir(session) if session else None
+    if not folder or not os.path.isdir(folder):
+        return None
+    files = sorted(glob.glob(os.path.join(folder, "review-*.json")))
+    if not files:
+        return None
+    last = event.get("last_assistant_message") or ""
+    recorded, missing, refused = [], [], []
+    for path in files:
+        try:
+            with open(path) as f:
+                record = json.load(f)
+            ids = list(dict.fromkeys(ids_of(record)))
+        except (OSError, ValueError):
+            continue
+        left = None
+        for attempt in range(tries):  # the closing message can reach the transcript a moment late
+            left = unanswered(ids, transcript, last) if transcript and os.path.exists(transcript) else None
+            if not left or attempt + 1 == tries:
+                break
+            time.sleep(pause)
+        if left:
+            missing += left
+            continue
+        script = agentops_script()
+        if not script:  # agentops isn't installed: the review isn't recorded anywhere (step 7 skips it)
+            os.remove(path)
+            continue
+        try:
+            r = subprocess.run([sys.executable, script, "event", "review.run", "--data-file", path],
+                               capture_output=True, text=True, timeout=45)
+            ok, said_back = r.returncode == 0, (r.stdout + r.stderr).strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            ok, said_back = False, str(e)
+        if ok:
+            os.remove(path)
+            recorded.append(ids[0].split(".")[0] if ids else "a review")
+        else:
+            refused.append((path, script, " ".join(said_back.splitlines()[-3:])[:400]))
+    note = ("architect: recorded " + ", ".join("review " + r for r in recorded) + " at the end of this turn."
+            if recorded else "")
+    if (missing or refused) and not event.get("stop_hook_active"):
+        reason = []
+        if missing:
+            missing = list(dict.fromkeys(missing))
+            reason.append("The architect review's record is saved, not recorded yet: "
+                          + ("finding " if len(missing) == 1 else "findings ") + ", ".join(missing)
+                          + (" has" if len(missing) == 1 else " have") + " no answer in your messages. Write the "
+                          "Executor response now, as text in your closing message: one line per finding, by its id "
+                          "(adopt, decline with the reason, or needs your call). It is recorded when your turn "
+                          "ends; don't run the recording command.")
+        for path, script, said_back in refused:
+            reason.append(f"agentops refused the saved review record {path}: {said_back} Fix the file, then run "
+                          f"`python3 {script} event review.run --data-file {path}`.")
+        if note:
+            reason.append(note)
+        return {"decision": "block", "reason": " ".join(reason)}
+    return {"systemMessage": note} if note else None
+
+
 def main():
-    if sys.argv[1:] != ["hook"]:
-        sys.exit("usage: answer_check.py hook  (a PreToolUse event on stdin)")
+    if sys.argv[1:] not in (["hook"], ["stop"]):
+        sys.exit("usage: answer_check.py hook|stop  (a PreToolUse or Stop event on stdin)")
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         pause = float(os.environ.get("ARCHITECT_ANSWER_CHECK_PAUSE") or 1.0)  # tests shorten it
-        out = check(json.loads(raw or "{}"), pause=pause)
+        out = (check if sys.argv[1] == "hook" else stop)(json.loads(raw or "{}"), pause=pause)
     except Exception:
-        out = None  # never block a command because this check broke
+        out = None  # never block a command, or a turn's end, because this check broke
     if out:
         print(json.dumps(out))
 
