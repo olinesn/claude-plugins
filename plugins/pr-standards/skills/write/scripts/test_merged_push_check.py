@@ -249,7 +249,7 @@ class Asking(Fakes):
         self.gh_answer = (1, "", "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...).")
         with self.assertRaises(m.Unreachable) as e:
             m.pulls("o", "r", "x")
-        self.assertIn("GraphQL is not available", str(e.exception))
+        self.assertTrue(str(e.exception).startswith("gh: GitHub GraphQL is not available"), str(e.exception))
         self.assertIn("REST API: HTTPError: HTTP Error 404", str(e.exception))
         m.GH = None
         with self.assertRaises(m.Unreachable) as e:

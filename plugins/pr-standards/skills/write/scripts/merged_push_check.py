@@ -356,7 +356,8 @@ def pulls(owner, name, branch):
                                 "head=" + branch, "-f", "query=" + QUERY], capture_output=True, text=True, timeout=10)
             if r.returncode == 0:
                 return from_graphql(json.loads(r.stdout))
-            why.append("gh: " + (r.stderr or r.stdout).strip()[:200])
+            err = (r.stderr or r.stdout).strip()
+            why.append("gh: " + (err[4:] if err.startswith("gh: ") else err)[:200])  # gh's own start with "gh: "
         except subprocess.TimeoutExpired:
             why.append("gh api graphql took over 10 s")
         except Exception as e:  # gh doesn't start, or its answer isn't the one asked for
