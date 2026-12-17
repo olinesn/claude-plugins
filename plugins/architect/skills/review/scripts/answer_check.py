@@ -341,7 +341,8 @@ def check(event, tries=4, pause=1.0):
             saved = False
     if saved:
         reason = ("Not recorded yet, but saved: it will be recorded when this turn ends, once your closing message "
-                  "answers each of the review's findings by its id. Findings " + ", ".join(missing) + " have no "
+                  "answers each of the review's findings by its id. " + ("Finding " if len(missing) == 1 else
+                  "Findings ") + ", ".join(missing) + (" has" if len(missing) == 1 else " have") + " no "
                   "answer in your messages since its report arrived. Write the Executor response (one line per "
                   "finding, by its id: adopt, decline with the reason, or needs your call) as text in your closing "
                   "message, not in a status update, a question card or your reasoning. Don't run this command again.")
@@ -408,8 +409,10 @@ def stop(event, tries=4, pause=1.0):
     if (missing or refused) and not event.get("stop_hook_active"):
         reason = []
         if missing:
-            reason.append("The architect review's record is saved, not recorded yet: findings "
-                          + ", ".join(dict.fromkeys(missing)) + " have no answer in your messages. Write the "
+            missing = list(dict.fromkeys(missing))
+            reason.append("The architect review's record is saved, not recorded yet: "
+                          + ("finding " if len(missing) == 1 else "findings ") + ", ".join(missing)
+                          + (" has" if len(missing) == 1 else " have") + " no answer in your messages. Write the "
                           "Executor response now, as text in your closing message: one line per finding, by its id "
                           "(adopt, decline with the reason, or needs your call). It is recorded when your turn "
                           "ends; don't run the recording command.")
