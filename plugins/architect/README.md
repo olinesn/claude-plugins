@@ -60,7 +60,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | Path | What it is |
 |---|---|
 | `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
-| `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record; at the end of the turn, a Stop hook records it once the closing message answers every id |
+| `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record; at the end of the turn, a Stop hook records held reviews in the order they were saved, once the session's messages answer every id, and commits the registry (and pushes it, in a cloud session) |
 | `agents/architect.md` | The reviewer's rubric: how it works, its modes, finding ids, what it must do, and the report format |
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |

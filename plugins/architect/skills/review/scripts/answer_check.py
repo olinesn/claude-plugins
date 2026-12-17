@@ -247,8 +247,12 @@ def pending_dir(session):
 
 
 def pending_path(session, ids):
-    return os.path.join(pending_dir(session), "review-" + hashlib.sha1(" ".join(ids).encode()).hexdigest()[:12]
-                        + ".json")
+    """The saved file for this review: the one already saved, or a new name that sorts by when it was saved, so
+    two reviews held in one turn are recorded in their order (a name of the ids' hash alone recorded review 2 first
+    in a fresh cloud session on 17 December)."""
+    key = hashlib.sha1(" ".join(ids).encode()).hexdigest()[:12]
+    found = sorted(glob.glob(os.path.join(pending_dir(session), "review-*" + key + ".json")))
+    return found[0] if found else os.path.join(pending_dir(session), f"review-{time.time_ns():020d}-{key}.json")
 
 
 def save_pending(session, ids, record):
@@ -340,12 +344,14 @@ def check(event, tries=4, pause=1.0):
         except OSError:
             saved = False
     if saved:
-        reason = ("Not recorded yet, but saved: it will be recorded when this turn ends, once your closing message "
-                  "answers each of the review's findings by its id. " + ("Finding " if len(missing) == 1 else
+        reason = ("Not recorded yet, but saved: it will be recorded when this turn ends, once your messages answer "
+                  "each of the review's findings by its id. " + ("Finding " if len(missing) == 1 else
                   "Findings ") + ", ".join(missing) + (" has" if len(missing) == 1 else " have") + " no "
-                  "answer in your messages since its report arrived. Write the Executor response (one line per "
-                  "finding, by its id: adopt, decline with the reason, or needs your call) as text in your closing "
-                  "message, not in a status update, a question card or your reasoning. Don't run this command again.")
+                  "answer in your messages since its report arrived. Answer now, in your next message, before "
+                  "any other step (step 5 of /architect:review): if the report came back as a message, one line "
+                  "saying the full report is in its card; then the Executor response, one line per finding, by its "
+                  "id (adopt, decline with the reason, or needs your call). Then go on with the task. Don't run "
+                  "this command again.")
     else:
         reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your "
                   "messages since its report arrived. Step 5 of /architect:review comes first: an Executor response "
@@ -395,7 +401,8 @@ def stop(event, tries=4, pause=1.0):
             continue
         try:
             r = subprocess.run([sys.executable, script, "event", "review.run", "--data-file", path],
-                               capture_output=True, text=True, timeout=45)
+                               capture_output=True, text=True, timeout=15,
+                               env=dict(os.environ, CLAUDE_CODE_SESSION_ID=session))
             ok, said_back = r.returncode == 0, (r.stdout + r.stderr).strip()
         except (OSError, subprocess.SubprocessError) as e:
             ok, said_back = False, str(e)
@@ -406,6 +413,19 @@ def stop(event, tries=4, pause=1.0):
             refused.append((path, script, " ".join(said_back.splitlines()[-3:])[:400]))
     note = ("architect: recorded " + ", ".join("review " + r for r in recorded) + " at the end of this turn."
             if recorded else "")
+    if recorded:
+        # agentops' own Stop hook runs beside this one and may have pushed the registry already: on 17 December it
+        # pushed in the same second, without the records, and they reached the registry only a turn later. Commit
+        # them now; in a cloud session, whose container can go at any time, push too, as agentops does each turn
+        cmd = [sys.executable, agentops_script(), "sync", "-m", f"architect: reviews recorded at turn end {session}"]
+        if not os.environ.get("CLAUDE_CODE_REMOTE"):
+            cmd.append("--no-push")
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+            if r.returncode != 0 or "failed" in r.stdout:
+                note += " The registry wasn't pushed: " + " ".join((r.stdout + r.stderr).split())[-200:]
+        except (OSError, subprocess.SubprocessError) as e:
+            note += f" The registry wasn't pushed: {e}"
     if (missing or refused) and not event.get("stop_hook_active"):
         reason = []
         if missing:
