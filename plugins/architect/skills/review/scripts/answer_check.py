@@ -257,8 +257,8 @@ def check(event, tries=4, pause=1.0):
               "to the user, not only in the record, a question card or your reasoning. Then run this command again.")
     rest = other_commands(command)
     if rest:
-        reason += (" None of this command ran, " + ", ".join("`" + c + "`" for c in rest) + " included: run them "
-                   "on their own.")
+        reason += (" None of this command ran, " + ", ".join("`" + c + "`" for c in rest) + " included: run "
+                   + ("it" if len(rest) == 1 else "them") + " on " + ("its" if len(rest) == 1 else "their") + " own.")
     elif rest is None:
         reason += " None of this command ran: if it did more than record the review, run the rest on its own."
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
