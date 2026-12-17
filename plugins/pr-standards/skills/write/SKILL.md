@@ -11,6 +11,8 @@ Open a pull request only for the repository this session started in: the desktop
 
 **Open every pull request as a draft**, in every repository: `gh pr create --draft` (with `gh api` or the GitHub MCP tools, `draft: true`). Mark it ready with `gh pr ready <n>` only once every check its "Checks run" lists has a result, CI included. A pull request opened ready while its CI still runs tells the owner it's finished when it isn't. If one went out ready by mistake, `gh pr ready <n> --undo` makes it a draft again; the hook that reads the description back after the call says so when GitHub has a new pull request as ready.
 
+**After a pull request is merged or closed, its branch takes no more pushes.** The owner merges pull requests on GitHub at any time. A push to a merged one's branch reaches no one: GitHub doesn't reopen it, nothing reaches its base branch, and the push only recreates the branch the merge deleted. Before pushing to a pull request opened earlier, check its state (`gh pr view <n> --json state`). If it is merged or closed, branch from the base (`git fetch origin && git switch -c <new-branch> origin/<base>`), cherry-pick the commits, and open a new draft pull request that links the old one. A hook (`scripts/merged_push_check.py`) asks GitHub before each `git push` and refuses one that writes a branch whose pull requests are all merged or closed.
+
 ## Which headings are required
 
 - **The repo's own template**, if it has one (`.github/pull_request_template.md`, or `pull_request_template.md` at the root or in `docs/`): every heading in it, except those whose line says "optional". Fill in its sections; delete its `<!-- -->` hints.

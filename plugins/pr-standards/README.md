@@ -14,6 +14,7 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 - **A hook** on every pull request a session opens: `gh pr create` (`--body`, `--body-file`, `-F`), `gh api .../pulls` POSTs (`-f body=`, `-F body=@file`, `--input`) and the GitHub MCP tools' `create_pull_request`. If the description lacks a required heading, its first line isn't the standard's AI disclosure, or it still holds a placeholder left from a template (`- CI: CI_RESULT`), it denies that call once, listing what's missing. The next call for the same pull request goes through, so it can't trap a session.
 - **A pull request to another repository** than the session's own is held first, the same way: once, then the next call goes through. The desktop app binds a pull request, and runs CI Auto-fix on it, only for the repository the session started in, so the message names both repositories and says to start a session in the target's checkout (`start_session` with that folder as its `cwd`) and do the pull request work there. See below.
 - **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks, and reminds it when a pull request it opened isn't a draft. See below.
+- **A third hook, before each `git push`,** asks GitHub about the branch the push writes and refuses the push when that branch's pull requests are all merged or closed. See below.
 
 ## After the call
 
@@ -32,6 +33,19 @@ The owner's standard opens every pull request as a draft (`gh pr create --draft`
 - **After the call,** the same `gh pr view` that reads back the description asks GitHub whether the pull request is a draft (`isDraft`). When a call opened one that GitHub has as ready for review, the session is told, with `gh pr ready <url> --undo` to make it a draft again. GitHub's answer covers every way of opening one (`--draft`, `-d`, `draft: true` in `gh api` or an MCP tool), so no command line is parsed for it.
 - **It reminds, it doesn't hold:** a reminder can only reach the session after the call has run, and holding every pull request opened without `--draft` would also stop the rare one that should be open for review at once, or a repository that has no drafts. Edits to a pull request's description get no reminder: it may have been marked ready on purpose.
 - **Not seen:** the calls the read-back doesn't see ("After the call", above), and a pull request whose `gh pr view` answer has no `isDraft`.
+
+## Pushes to a merged pull request's branch
+
+The owner merges pull requests on GitHub at any time. A push to a merged pull request's branch reaches no one: GitHub doesn't reopen it, nothing reaches its base branch, and the push only recreates the branch the merge deleted. Sessions did this three times (campy #616, #710 and #736) despite a written rule to check the state first; in #736 the check ran in the same command (`gh pr view 736 --json state && git fetch && git push`), printed MERGED, and the push went ahead. So since 0.1.15 `merged_push_check.py` asks GitHub itself, before the push runs.
+
+- **Which pushes:** each `git push` in the command, also after `cd`, `git -C <dir>`, `bash -c '...'`, env assignments, `timeout`, in `&&`, `||`, `;` and `|` chains and with redirections. Text in a heredoc (a description that mentions `git push`) isn't read as a command.
+- **Which branch:** each one the refspecs write (`HEAD`, `src:dst`, `+src:refs/heads/dst`), or with none the current branch, by its local name and its upstream's name. The repository is the remote's (the branch's `pushRemote`, `remote.pushDefault`, the branch's remote, `origin`, or a URL given instead of a remote). A cloud session's remote, `http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>`, goes to GitHub through a local proxy and counts as GitHub.
+- **Which pull requests:** those whose head is that branch of that repository, in it and, when it is a fork, in its parent. With `gh`, one `gh api graphql` call (about 0.3 s).
+- **Refused** when none of them is open and the newest is merged or closed. The message names the pull request, when it was merged or closed, and how to carry the work over: a new branch from the base, the commits cherry-picked onto it, and a new draft pull request that links the old one. A closed one may be reopened only if the owner asks.
+- **Let through:** a push that deletes a branch (`--delete`, `-d`, `:branch`), `--dry-run`, tags only, `--all` and `--mirror` (not judged), a branch with no pull request or with an open one, and a remote that isn't on GitHub.
+- **When `gh` can't answer** (none installed, signed out, or a cloud session, whose `gh` has a token but whose GitHub GraphQL API is blocked), it asks GitHub's REST API instead: two requests, three for a fork, signed in with `$GH_TOKEN` or `$GITHUB_TOKEN` when one is set. Without a token, GitHub answers for public repositories only, 60 requests an hour from one address.
+- **When neither answers** (a private repository with no token, a repository other than a cloud session's own, past the rate limit, no network), the push runs. The session is told once per repository that its pushes there go unchecked, with the REST command to check a pull request's state itself, and every such push goes to `~/.pr-standards/hook.log`.
+- **Not seen:** a push from a script or an alias the command runs (`./ship.sh`, `git p`), and one inside `ssh`, `xargs` or `eval`.
 
 ## The first line
 
@@ -96,6 +110,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 
 ```
 python3 plugins/pr-standards/skills/write/scripts/test_pr_check.py
+python3 plugins/pr-standards/skills/write/scripts/test_merged_push_check.py   # offline: gh and GitHub's API are stood in for
 ```
 
 Before changing the private-names check or how descriptions are read, compare what the hook holds before and after. `compare.py` runs command lines through `pr_check.py` at a git ref (default `origin/main`) and through the working copy. It prints how many each holds, then each command whose verdict changed (first for private names, then for the description check, with the default headings), with every private name masked as `<NAME>`, so its output is safe to paste into a pull request:

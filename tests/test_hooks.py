@@ -119,7 +119,8 @@ class Hooks(unittest.TestCase):
         path = os.path.join(ROOT, "plugins", "pr-standards", "hooks", "hooks.json")
         root = os.path.dirname(os.path.dirname(path))
         groups = json.load(open(path))["hooks"]["PreToolUse"]
-        bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]]
+        bash = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                if "/pr_check.py" in h["command"]]
         self.assertEqual(len(bash), 1)
         for tool in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
                      "mcp__github__add_issue_comment"):  # where a title, description or comment is written
@@ -150,7 +151,8 @@ class Hooks(unittest.TestCase):
     def pr_standards_bash_hook(self):
         root = os.path.join(ROOT, "plugins", "pr-standards")
         groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
-        return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]][0]
+        return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                      if "/pr_check.py" in h["command"]][0]
 
     def test_every_python_hook_goes_through_the_launcher(self):
         hooks = python_hooks()
@@ -238,6 +240,48 @@ class Hooks(unittest.TestCase):
             r = run(bash, root, self.home, self.event("ls"), path=path, OS=os_name, PLUGINS_PYTHON=sys.executable)
             self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
         self.assertEqual(calls(log), [])
+
+    @unittest.skipIf(os.name == "nt", "the stand-in gh is a shell script, which Windows doesn't find on PATH, and "
+                     "without a gh the hook would ask GitHub's REST API for real")
+    def test_pr_standards_refuses_a_push_to_a_merged_pull_requests_branch(self):
+        root = os.path.join(ROOT, "plugins", "pr-standards")
+        groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
+        push = [h for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                if "/merged_push_check.py" in h["command"]]
+        self.assertEqual(len(push), 1)
+        self.assertEqual(push[0]["timeout"], 20)
+        repo = os.path.join(self.home, "repo")
+        for args in (["init", "-q", "-b", "claude/x", repo],
+                     ["-C", repo, "remote", "add", "origin", "https://github.com/o/r.git"]):
+            subprocess.run(["git", *args], check=True, capture_output=True)
+        bin_dir, answer, gh_log = (os.path.join(self.home, n) for n in ("gh-bin", "answer.json", "gh.log"))
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "gh"), "w", newline="\n") as f:  # GitHub's answer, offline
+            f.write(f"#!/bin/sh\necho \"$*\" >> '{gh_log}'\ncat '{answer}'\n")
+        os.chmod(os.path.join(bin_dir, "gh"), 0o755)
+
+        def push_with(state, command="git push"):
+            node = {"number": 3, "state": state, "url": "https://github.com/o/r/pull/3",
+                    "createdAt": "2026-12-16T09:00:00Z", "mergedAt": "2026-12-17T12:29:00Z",
+                    "closedAt": "2026-12-17T12:29:00Z", "baseRefName": "main",
+                    "headRepository": {"nameWithOwner": "o/r"}}
+            with open(answer, "w") as f:
+                json.dump({"data": {"repository": {"nameWithOwner": "o/r", "parent": None,
+                                                   "pullRequests": {"nodes": [node]}}}}, f)
+            event = json.dumps({"session_id": "s", "cwd": repo, "tool_name": "Bash",
+                                "tool_input": {"command": command}})
+            return run(push[0]["command"], root, self.home, event, path=bin_dir)
+
+        r = push_with("MERGED")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("branch `claude/x` of o/r", out["permissionDecisionReason"])
+        self.assertIn("head=claude/x", calls(gh_log)[0])
+        self.assertEqual((push_with("OPEN").returncode, push_with("OPEN").stdout), (0, ""))
+        asked = len(calls(gh_log))
+        self.assertEqual(push_with("MERGED", "git status && ls").stdout, "")
+        self.assertEqual(len(calls(gh_log)), asked)  # no push, no question to GitHub
 
 
 if __name__ == "__main__":
