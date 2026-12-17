@@ -370,6 +370,9 @@ def check(event, tries=4, pause=1.0):
 
 def stop(event, tries=4, pause=1.0):
     """At the end of a turn, record each review this session's hook held, once the closing message answers it."""
+    # dev/live-registry.sh --late sets this, to run agentops' own Stop hook (commit and push) before this one, as on
+    # 17 December
+    time.sleep(float(os.environ.get("ARCHITECT_STOP_DELAY") or 0))
     session, transcript = event.get("session_id"), event.get("transcript_path")
     folder = pending_dir(session) if session else None
     if not folder or not os.path.isdir(folder):
