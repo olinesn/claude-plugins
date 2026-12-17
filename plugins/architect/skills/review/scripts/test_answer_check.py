@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for answer_check.py, the hook that holds a review's record until each finding is answered by id.
 Run: python3 test_answer_check.py"""
-import json, os, subprocess, sys, tempfile, time, unittest
+import base64, json, os, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "answer_check.py")
@@ -22,6 +22,26 @@ def user(text, **kw):
 
 def says(text):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def signed(kind):
+    # how the app tags a thinking block: a status update the person sees ("narration") or reasoning ("thinking").
+    # The tag sits near the start of the block's signature, as in real transcripts.
+    return base64.b64encode(b"\x08\x04\x12\x9f\t\n\x11\x08$\x18\x028\x01B" + bytes([len(kind)]) + kind.encode()
+                            + b"\x12\x0c" + bytes(range(40))).decode()
+
+
+def reply(msg_id, *blocks):
+    # the app writes each block of one reply as its own line, all with the reply's message id
+    return [{"type": "assistant", "message": {"id": msg_id, "role": "assistant", "content": [b]}} for b in blocks]
+
+
+def update(text):
+    return {"type": "thinking", "thinking": text, "signature": signed("narration")}
+
+
+def reasoning(text):
+    return {"type": "thinking", "thinking": text, "signature": signed("thinking")}
 
 
 def calls(name, tid, inp):
@@ -83,6 +103,41 @@ class AnswerCheck(unittest.TestCase):
                                                      "content": [{"type": "thinking", "thinking": ANSWER}]}}
         held = self.hook(started() + [hand_back(REPORT), thinking, ask, calls("Bash", "t4", {"command": ANSWER})])
         self.assertIn("R1.C1, R1.S1, R1.T1", held)
+
+    def test_answers_in_a_status_update_beside_a_tool_call_count(self):
+        # 17 December: the session answered each id in a status update (a "narration" thinking block, which the
+        # person sees) in the same reply as a Bash call; the hook read only text blocks and held the record 4 times
+        answered = reply("msg_1", reasoning(""), update(ANSWER), {"type": "tool_use", "id": "t5", "name": "Bash",
+                                                                   "input": {"command": self.command}})
+        self.assertIsNone(self.hook(started() + [hand_back(REPORT)] + answered))
+
+    def test_answers_only_in_reasoning_are_still_held(self):
+        # reasoning (shown summarized, or not at all) is not a message to the person, whatever its text says
+        held = self.hook(started() + [hand_back(REPORT)] + reply("msg_1", reasoning(ANSWER), update("Recording it."),
+                                                                  {"type": "tool_use", "id": "t5", "name": "Bash",
+                                                                   "input": {}}))
+        self.assertIn("R1.C1, R1.S1, R1.T1", held)
+        self.assertIn("reasoning", held)
+
+    def test_a_chained_command_says_the_rest_did_not_run(self):
+        # 17 December: `gh pr ready 68` sat in the same command as the record and was held with it, unsaid
+        command = (f"gh pr ready 68 2>&1 | grep -v hint ; A=$(ls -d x/ | tail -1); python3 \"${{A}}agentops.py\" "
+                   f"event review.run --data-file {self.file} 2>&1 | tail -2 && gh pr view 68 --json isDraft")
+        held = self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=command)
+        self.assertIn("None of this command ran", held)
+        self.assertIn("`gh pr ready 68 2>&1 | grep -v hint`", held)
+        self.assertIn("`gh pr view 68 --json isDraft`", held)
+        self.assertNotIn("A=$(", held)
+        # writing the record in the same command only serves the recording; appending to a notes file doesn't
+        notes = (f"N=notes.md; cat >> \"$N\" <<'EOF'\n## Done\n- merged; ok\nEOF\n"
+                 f"cat > {self.dir}/new.json <<'EOF'\n{json.dumps(RECORD)}\nEOF\n"
+                 f"[ -n \"$N\" ] && python3 agentops.py event review.run --data-file {self.dir}/new.json")
+        held = self.hook(started() + [hand_back(REPORT), says("Recording it.")], command=notes)
+        self.assertIn("None of this command ran, `cat >> \"$N\" <<'EOF'` included", held)
+        self.assertNotIn("new.json", held)
+        for command in (self.command, notes[notes.index("cat > "):]):
+            self.assertNotIn("None of this command ran", self.hook(started() + [hand_back(REPORT), says("Recording.")],
+                                                                    command=command))
 
     def test_a_longer_id_does_not_answer_a_shorter_one(self):
         held = self.hook(started() + [hand_back(REPORT), says("R1.C10 adopt. R1.S1 adopt. R1.T1 adopt. XR1.C1")])
