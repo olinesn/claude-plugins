@@ -8,6 +8,7 @@
 ## Before opening a PR
 
 - Run `claude plugin validate .` from the repository root. It must pass.
+- A script or hook that maps a git remote to a GitHub repository must also accept a cloud session's remote, `http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>` (a local proxy to GitHub), with a test for it: matching only `github.com` makes it skip every cloud session without a word. `agentops`' `prs_status.parse_repo` and pr-standards' `merged_push_check.github_repo` accept it.
 - Run `ruff check .` from the repository root. It must pass (bugs only, no style; `ruff.toml` lists the checks). CI runs it and each plugin's tests (`.github/workflows/checks.yml`).
 - Run CI's tests here with `dev/ci-local.sh python3 "$(uv python find 3.9)"`: every `python ...` step of `checks.yml`, on each Python named, in a throwaway environment with the workflow's test packages, then ruff and `claude plugin validate .`.
 - If you change anything in a plugin, bump its `version` in both `plugins/<name>/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. Installed copies only update when the version changes.
