@@ -22,8 +22,9 @@ It lets through: a push that deletes a branch (--delete, -d, `:branch`), --dry-r
 judged), a branch with no pull request or with an open one, a non-GitHub remote. It never stops a command because it
 broke or GitHub couldn't be reached. When gh is signed in but its call fails (network, an unknown repository), the
 push runs and the session is told to check the state itself. When there is no signed-in gh and the REST API doesn't
-answer either (a private repository with no token, its rate limit), the push runs with no note, since there is nothing
-the session could check with; that goes to ~/.pr-standards/hook.log.
+answer either (a private repository with no token, its rate limit), the push runs, the session is told once (its
+pushes go unchecked, so it should check with its GitHub tools), and each such push goes to ~/.pr-standards/hook.log.
+A cloud session's remote (http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>) counts as GitHub.
 
     python3 merged_push_check.py < event.json         tests: test_merged_push_check.py
 """
@@ -54,6 +55,9 @@ _PULLS = ("pullRequests(headRefName:$head,first:20,orderBy:{field:CREATED_AT,dir
 QUERY = ("query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){nameWithOwner "
          + _PULLS + " parent{nameWithOwner " + _PULLS + "}}}")
 SIGNED_OUT = 4  # gh's exit code when it has no sign-in
+# A cloud session's remotes go through a local proxy to GitHub: http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>
+CLOUD_PROXY = re.compile(r"^https?://(?:[^@/\s]+@)?(?:127\.0\.0\.1|localhost)(?::\d+)?/git/([^/\s]+)/([^/\s]+?)"
+                         r"(?:\.git)?/?$")
 
 
 class Unreachable(Exception):
@@ -279,7 +283,7 @@ def github_repo(cwd, remote):
     url = remote if ("/" in remote or ":" in remote) else git(cwd, "remote", "get-url", "--push", remote)
     if not url:
         return None
-    m = re.search(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+    m = re.search(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url) or CLOUD_PROXY.match(url)
     return (m.group(1), m.group(2)) if m else None
 
 
@@ -395,7 +399,22 @@ def verdict(owner, name, branch, prs):
             % (branch, owner, name, ref, p["url"], what, after, base, ref))
 
 
-def check(cmd, cwd):
+def first_time(session):
+    """Whether this session hasn't yet been told that its pushes go unchecked; marks it told."""
+    d = os.path.join(HOME, "merged-push-unchecked")
+    marker = os.path.join(d, re.sub(r"[^A-Za-z0-9_.-]", "_", session or "no-session")[:100])
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(marker, "x"):
+            pass
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # can't keep the mark: tell it anyway
+    return True
+
+
+def check(cmd, cwd, session=None):
     """Return (deny_text or None, note or None)."""
     if "push" not in cmd or "git" not in cmd:
         return None, None
@@ -414,6 +433,13 @@ def check(cmd, cwd):
             except Unreachable as e:
                 log("not checked: branch %s of %s/%s: no signed-in gh, and GitHub's REST API didn't answer (%s)"
                     % (branch, repo[0], repo[1], e))
+                if first_time(session):
+                    notes.append("merged-push check can't ask GitHub here: there is no signed-in gh, and GitHub's REST "
+                                 "API didn't answer about branch `%s` of %s/%s (%s). So this session's pushes go "
+                                 "unchecked: before pushing to the branch of a pull request opened earlier, check with "
+                                 "your GitHub tools that it is still open; if it was merged or closed, put the work on "
+                                 "a new branch from the base and open a new draft pull request. This note comes once "
+                                 "per session." % (branch, repo[0], repo[1], e))
                 continue
             except Exception as e:
                 notes.append("merged-push check couldn't ask GitHub about branch `%s` of %s/%s (%s), so it let the "
@@ -433,7 +459,7 @@ def answer(data):
     cmd = (data.get("tool_input") or {}).get("command") or ""
     if not isinstance(cmd, str):
         return None
-    deny, note = check(cmd, data.get("cwd") or os.getcwd())
+    deny, note = check(cmd, data.get("cwd") or os.getcwd(), data.get("session_id"))
     if deny:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": deny}}

@@ -172,6 +172,15 @@ class Targets(unittest.TestCase):
         self.assertEqual(m.github_repo(self.repo, "git@github.com:a/b.git"), ("a", "b"))
         self.assertEqual(m.github_repo(self.repo, "https://github.com/a/b/"), ("a", "b"))
         self.assertIsNone(m.github_repo(self.repo, "https://gitlab.com/a/b.git"))
+        # a cloud session's remotes go through a local proxy to GitHub
+        for url in ("http://local_proxy@127.0.0.1:43017/git/a/b", "http://local_proxy@127.0.0.1:43017/git/a/b.git",
+                    "http://localhost:8080/git/a/b/"):
+            self.assertEqual(m.github_repo(self.repo, url), ("a", "b"), url)
+        for url in ("http://10.0.0.5:8080/git/a/b", "http://127.0.0.1:43017/a/b", "https://git.example.org/git/a/b"):
+            self.assertIsNone(m.github_repo(self.repo, url), url)
+        REAL_RUN(["git", "-C", self.repo, "remote", "add", "proxy", "http://local_proxy@127.0.0.1:43017/git/o/p"],
+                 check=True)
+        self.assertEqual(m.github_repo(self.repo, "proxy"), ("o", "p"))
         self.assertIsNone(m.github_repo(self.repo, "no-such-remote"))
 
 
@@ -363,11 +372,26 @@ class Hook(Fakes):
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("origin/main", out["permissionDecisionReason"])
 
-    def test_without_a_signed_in_gh_and_no_rest_answer_it_says_nothing_and_logs(self):
+    def test_without_a_signed_in_gh_and_no_rest_answer_it_says_so_once_per_session_and_logs_each(self):
         m.GH = None
-        self.assertIsNone(m.answer(self.event("git push")))
-        self.assertIn("not checked: branch w of o/r", self.hook_log())
-        self.assertIn("HTTPError", self.hook_log())
+        out = m.answer(self.event("git push"))["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", out)
+        note = out["additionalContext"]
+        for part in ("can't ask GitHub here", "branch `w` of o/r", "HTTPError", "this session's pushes go unchecked",
+                     "once per session"):
+            self.assertIn(part, note)
+        self.assertIsNone(m.answer(self.event("git push")))  # the same session: told already
+        self.assertIsNone(m.answer(self.event("git push origin HEAD:other")))
+        other = dict(self.event("git push"), session_id="s2")
+        self.assertIn("can't ask GitHub here", m.answer(other)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.hook_log().count("not checked: branch"), 4)
+        self.assertIn("not checked: branch other of o/r", self.hook_log())
+
+    def test_a_session_id_cant_reach_outside_its_folder(self):
+        m.GH = None
+        m.answer(dict(self.event("git push"), session_id="../../escape"))
+        self.assertEqual(os.listdir(os.path.join(self.home, "merged-push-unchecked")), [".._.._escape"])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.home), "escape")))
 
     def test_github_is_not_asked_when_nothing_is_judged(self):
         for command in ("ls -la", "git status", "echo git push", "git push --delete origin x", "git push origin :x",
@@ -384,6 +408,19 @@ class Hook(Fakes):
         self.gh_answer = (0, graphql([]), "")
         self.assertIsNone(m.answer(self.event("git push origin w w up")))
         self.assertEqual([[a for a in c if a.startswith("head=")] for c in self.gh_calls], [["head=w"], ["head=up"]])
+
+    def test_a_cloud_sessions_proxy_remote(self):
+        REAL_RUN(["git", "-C", self.repo, "remote", "set-url", "origin",
+                  "http://local_proxy@127.0.0.1:43017/git/o/r"], check=True)
+        self.gh_answer = (0, graphql([MERGED]), "")
+        for command in ("git push", "git push origin HEAD",
+                        "git push http://local_proxy@127.0.0.1:43017/git/o/r x:refs/heads/w"):
+            with self.subTest(command=command):
+                out = m.answer(self.event(command))["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], "deny")
+                self.assertIn("branch `w` of o/r", out["permissionDecisionReason"])
+        self.assertIn("owner=o", self.gh_calls[0])
+        self.assertIn("name=r", self.gh_calls[0])
 
     def test_a_url_remote_and_a_cd(self):
         sub = os.path.join(self.home, "other")
