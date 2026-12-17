@@ -133,18 +133,18 @@ RECORD_HEREDOC = "<<RECORD"
 def without_heredocs(command):
     """The command with each here-document's body taken out. One whose body holds the record (`cat > f <<'EOF'`
     then the JSON) has its `<<` written as <<RECORD, so the command that writes it counts as part of recording."""
-    lines, out, end, opener = command.split("\n"), [], None, None
-    for line in lines:
+    out, end, opener = [], None, None  # opener: (the line that starts the here-document, its `<<` text)
+    for line in command.split("\n"):
         if end is not None:
             if line.strip() == end:
                 end = None
             elif '"findings"' in line and opener is not None:
-                out[opener] = out[opener].replace(heredoc.group(0), RECORD_HEREDOC, 1)
+                out[opener[0]] = out[opener[0]].replace(opener[1], RECORD_HEREDOC, 1)
                 opener = None
             continue
         out.append(line)
-        heredoc = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
-        end, opener = (heredoc.group(1), len(out) - 1) if heredoc else (None, None)
+        m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        end, opener = (m.group(1), (len(out) - 1, m.group(0))) if m else (None, None)
     return "\n".join(out)
 
 
