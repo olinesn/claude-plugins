@@ -9,10 +9,11 @@
 #   dev/live-registry.sh --late      # cloud, with architect's Stop hook 8 s late, so agentops has already pushed
 #
 # The session (Haiku) is handed an architect report with two findings and its verdicts, and told to run the recording
-# command once and do what a hook says. This prints the hold, the session's first message after it (its block types
-# and the finding ids it names), every Stop hook's answer, and what reached the registry: the remote's last commits
-# (the clone's with --computer) and each review.run record in them. Exit 0 when exactly one review.run for the
-# session is there, 1 otherwise, 2 on a usage error.
+# command once and do what a hook says. This prints the hold, the session's first words after it (the finding ids they
+# name, and whether they point to the report's card), every Stop hook's answer, and what reached the registry: the
+# remote's last commits (the clone's with --computer), each review.run record in them, and the commit it arrived in.
+# Exit 0 when exactly one review.run for the session arrived by the end of the turn, 1 otherwise (none, more than one,
+# or only in agentops' commit at SessionEnd, which a cloud session that stays open never reaches), 2 on a usage error.
 #
 # The installed architect and agentops plugins are turned off for the session, and AGENTOPS_HOME and
 # ARCHITECT_PENDING_DIR point into a temporary folder, so nothing reaches the real registry. Needs a signed-in
@@ -103,7 +104,11 @@ gitdir = os.path.join(tmp, "remote.git") if os.environ["CLOUD"] else os.path.joi
 git = lambda *a: subprocess.run(["git", "--git-dir", gitdir] + list(a), capture_output=True, text=True).stdout
 print(("remote" if os.environ["CLOUD"] else "clone") + "'s last commits:")
 print("  " + git("log", "--format=%h %s", "-5").strip().replace("\n", "\n  "))
-found = []
+# the session's commits, oldest first: agentops commits at each Stop and once more at SessionEnd, when `claude -p`
+# exits. A cloud session that stays open never reaches SessionEnd (17 December), so a record that only that last
+# commit carries hasn't reached the registry by the turn's end
+mine = git("log", "--reverse", "--format=%h", "--grep", session or "-").split()
+found, late = [], False
 for path in git("ls-tree", "-r", "--name-only", "HEAD", "events").split():
     try:
         e = json.loads(git("show", "HEAD:" + path))
@@ -115,8 +120,10 @@ for path in git("ls-tree", "-r", "--name-only", "HEAD", "events").split():
         if e.get("session") == session:
             found.append(e)
             added = git("log", "--format=%h %s", "--diff-filter=A", "-1", "--", path).strip()
-            print(f"  it arrived in commit {added}")
+            late = len(mine) > 1 and added.split()[0] == mine[-1]
+            print(f"  it arrived in commit {added}"
+                  + (": the commit at SessionEnd, so not by the turn's end" if late else ", by the turn's end"))
 print(f"{len(found)} review.run for this session in the {'remote' if os.environ['CLOUD'] else 'clone'} (1 expected)")
 print("folder:", tmp)
-sys.exit(0 if len(found) == 1 else 1)
+sys.exit(0 if len(found) == 1 and not late else 1)
 EOF
