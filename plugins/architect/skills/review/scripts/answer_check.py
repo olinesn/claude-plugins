@@ -7,13 +7,17 @@ and the record's verdicts are then the session's private notes, not answers the 
 
 As a PreToolUse hook on Bash, this looks at a command that records a `review.run` event, reads the finding ids from
 the record (the command's own text when it holds the record, else its --data-file), finds in the transcript where the
-review's report arrived, and denies the command, every time, while any id is missing from the session's own text
-written since then. Text only: ids in a tool call (the record itself, a question card) don't count.
+review's report arrived, and denies the command, every time, while any id is missing from the session's own words
+written since then: its text blocks and its status updates. A status update is a thinking block the app shows the
+person as it is ("narration" in the block's signature, where the app's thinking display is "updates"); on 17 December
+a session wrote its answers in one, in the same reply as a Bash call, and the hook held its record four times. Ids in
+a tool call (the record itself, a question card) or in reasoning (a thinking block of any other kind) don't count.
+When it refuses a command that does more than record, it names the other commands, since none of them ran either.
 
 Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
 starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
 report in it. Run: answer_check.py hook (the event on stdin)."""
-import glob, json, os, re, shlex, sys, time
+import base64, binascii, glob, json, os, re, shlex, sys, time
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
 AGENT_TOOLS = ("Agent", "Task")
@@ -31,13 +35,29 @@ def strings(x):
             yield from strings(v)
 
 
+def is_update(block):
+    """A status update: a thinking block the app shows the person as it is, which its signature tags "narration"
+    (reasoning is tagged "thinking"). The tag is near the start of the decoded signature."""
+    sig = block.get("signature")
+    if block.get("type") != "thinking" or not isinstance(sig, str):
+        return False
+    head = sig[:96]
+    try:
+        head = base64.b64decode(head + "=" * (-len(head) % 4))
+    except (binascii.Error, ValueError):
+        return False
+    return b"narration" in head
+
+
 def said(entry):
-    """The session's own words in an assistant entry: its text blocks, not its thinking or tool calls."""
+    """The session's own words in an assistant entry: its text blocks and status updates, not its reasoning or
+    tool calls."""
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text")
+        return "\n".join((b.get("text") if b.get("type") == "text" else b.get("thinking")) or ""
+                         for b in content if isinstance(b, dict) and (b.get("type") == "text" or is_update(b)))
     return ""
 
 
@@ -103,6 +123,66 @@ def data_files(command, cwd):
                 p = max(hits, key=os.path.getmtime) if hits else None
             if p and "$" not in p:
                 out.append(p)
+    return out
+
+
+SETUP = re.compile(r"^(?:\w+=\S*|export|cd|mkdir|\[|\[\[|test|true|:)$")
+RECORD_HEREDOC = "<<RECORD"
+
+
+def without_heredocs(command):
+    """The command with each here-document's body taken out. One whose body holds the record (`cat > f <<'EOF'`
+    then the JSON) has its `<<` written as <<RECORD, so the command that writes it counts as part of recording."""
+    out, end, opener = [], None, None  # opener: (the line that starts the here-document, its `<<` text)
+    for line in command.split("\n"):
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            elif '"findings"' in line and opener is not None:
+                out[opener[0]] = out[opener[0]].replace(opener[1], RECORD_HEREDOC, 1)
+                opener = None
+            continue
+        out.append(line)
+        m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        end, opener = (m.group(1), (len(out) - 1, m.group(0))) if m else (None, None)
+    return "\n".join(out)
+
+
+def other_commands(command):
+    """The commands that run beside the recording in the same Bash call (`gh pr ready 68; ... event review.run`),
+    which the hook's refusal stops too. Setting a variable, writing the record or testing a path only serve the
+    recording, so they are left out. None when the command can't be split."""
+    text = without_heredocs(command)
+    parts, start, i, quote, depth = [], 0, 0, None, 0
+    while i < len(text):  # split at `;`, `&&`, `||` and line ends outside quotes, `$( )` and `( )`
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"`":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth == 0 and (c in ";\n" or text[i:i + 2] in ("&&", "||")):
+            parts.append(text[start:i])
+            i += 1 if c in ";\n" else 2
+            start = i
+            continue
+        i += 1
+    if quote or depth:
+        return None
+    parts.append(text[start:])
+    out = []
+    for part in (" ".join(p.split()) for p in parts):
+        if part and not re.search(r"\bevent\s+review\.run\b", part) and not SETUP.match(part.split()[0]) \
+                and RECORD_HEREDOC not in part:
+            out.append(part)
     return out
 
 
@@ -173,8 +253,14 @@ def check(event, tries=4, pause=1.0):
     missing = list(dict.fromkeys(missing))
     reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your messages "
               "since its report arrived. Step 5 of /architect:review comes first: an Executor response with one line "
-              "per finding, by its id (adopt, decline with the reason, or needs your call), in your message to the "
-              "user, not only in the record. Then run this command again.")
+              "per finding, by its id (adopt, decline with the reason, or needs your call), as text in your message "
+              "to the user, not only in the record, a question card or your reasoning. Then run this command again.")
+    rest = other_commands(command)
+    if rest:
+        reason += (" None of this command ran, " + ", ".join("`" + c + "`" for c in rest) + " included: run "
+                   + ("it" if len(rest) == 1 else "them") + " on " + ("its" if len(rest) == 1 else "their") + " own.")
+    elif rest is None:
+        reason += " None of this command ran: if it did more than record the review, run the rest on its own."
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression tests for digest.py. Run: python3 test_digest.py"""
-import json, os, shlex, subprocess, sys, tempfile, time, unittest
+import base64, json, os, shlex, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIGEST = os.path.join(HERE, "digest.py")
@@ -457,6 +457,23 @@ class EarlierRunFindingsTest(unittest.TestCase):
                                    "msg_two")])
         # the step before is "working" at 00:01:00, so the gap is 101 s, not the 1 s after the thinking line
         self.assertIn("(+101s) AGENT: THOUGHT IT OVER", self.run_digest().stdout)
+
+    def test_a_status_update_is_shown_and_reasoning_is_not(self):
+        # 17 December: a session answered a review's findings in a status update (a thinking block the person sees,
+        # tagged "narration" in its signature); the next review's digest left it out, and that review said the
+        # findings had never been answered
+        def thinking(kind, text):
+            sig = b"\x08\x04\x12\x9f\t\n\x11\x08$\x18\x028\x01B" + bytes([len(kind)]) + kind.encode() + bytes(40)
+            return {"type": "thinking", "thinking": text, "signature": base64.b64encode(sig).decode()}
+        self.add_lines([self.entry("assistant", "2026-01-01T00:02:00Z", [thinking("narration", "R1.C1 is adopted")],
+                                   "msg_three"),
+                        self.entry("assistant", "2026-01-01T00:02:01Z", [thinking("thinking", "PRIVATE R1.C1")],
+                                   "msg_three"),
+                        self.entry("assistant", "2026-01-01T00:02:02Z", [{"type": "tool_use", "id": "t1",
+                                   "name": "Bash", "input": {"command": "ls"}}], "msg_three")])
+        out = self.run_digest().stdout
+        self.assertIn("AGENT (status update): R1.C1 is adopted", out)
+        self.assertNotIn("PRIVATE", out)
 
     def test_messages_the_app_writes_itself_are_not_the_users(self):
         summary = "This session is being continued from a previous conversation that ran out of context. SUMMARY"

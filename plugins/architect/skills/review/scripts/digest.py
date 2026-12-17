@@ -16,7 +16,7 @@ numbers are stable, so the architect can cite them as evidence ("step 42").
 USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
 runaway message.
 """
-import json, os, re, sys, glob, argparse
+import base64, binascii, json, os, re, sys, glob, argparse
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -127,6 +127,20 @@ def is_architect_call(inp):
 # also stored on the result's toolUseResult as handbackReport). An architect that ran in the background reports in
 # a task notification instead, which names the agent as its task id.
 HANDBACK = re.compile(r'<agent-message from="([^"]+)"|<task-id>([^<]+)</task-id>')
+
+
+def is_update(block):
+    """A status update: a thinking block the app shows the person as it is, which its signature tags "narration"
+    (reasoning is tagged "thinking"). answer_check.py counts these as the session's words too."""
+    sig = block.get("signature")
+    if block.get("type") != "thinking" or not isinstance(sig, str):
+        return False
+    head = sig[:96]
+    try:
+        head = base64.b64decode(head + "=" * (-len(head) % 4))
+    except (binascii.Error, ValueError):
+        return False
+    return b"narration" in head
 
 
 def is_review_relay(text):
@@ -263,7 +277,12 @@ def parse(path, result_chars, stats, sidechain_ok):
                         n = max(result_chars, 4000) if tool.startswith("Agent") else result_chars
                         tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
                         steps.append((dt, "RESULT", f"{tag}: {clip(text, n)}"))
-                # private reasoning (thinking) is not persisted with content; nothing to show
+                elif e["type"] == "assistant" and is_update(b):
+                    # a status update the person saw (an Executor response can be written in one); reasoning is
+                    # left out, whether the app kept its text or not
+                    txt = as_text(b.get("thinking")).strip()
+                    if txt:
+                        steps.append((dt, "AGENT", f"AGENT (status update): {clip(txt, 2500)}"))
                 dt = 0
             if len(steps) == before:
                 prev = last_step_time
