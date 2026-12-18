@@ -332,6 +332,16 @@ class AnswerCheck(unittest.TestCase):
         self.assertIn("card", held)
         self.assertIn("Don't run this command again", held)
 
+    def test_the_hold_asks_for_the_answers_in_the_closing_message_not_beside_a_command(self):
+        # 18 December, fresh cloud session on 0.1.22: told to answer "now, in your next message", it wrote the answers
+        # just before a command, and the transcript kept a 196-character status update without the ids. Only its
+        # closing message answered every id, and that is where both records were written from
+        held = self.held_then_saved()
+        self.assertIn("in your closing message", held)
+        self.assertIn("status update", held)  # why: words beside a command can reach the transcript only as one
+        self.assertNotIn("next message", held)
+        self.assertNotIn("Answer now", held)
+
     def test_two_reviews_saved_in_one_turn_are_recorded_in_that_order(self):
         # 17 December: review 2's file name sorted first, so it was recorded first and numbered as review 1
         self.held_then_saved()
