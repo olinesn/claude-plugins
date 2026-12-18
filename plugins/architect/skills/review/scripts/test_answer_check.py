@@ -327,13 +327,10 @@ class AnswerCheck(unittest.TestCase):
         self.assertIsNone(self.stop(started() + [hand_back(REPORT), says(ANSWER)], last=ANSWER))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
 
-    def test_the_hold_asks_for_the_answers_now_not_at_the_turns_end(self):
-        # 17 December, fresh cloud session: told to answer "in your closing message", it went on with the task, and
-        # neither report was answered or pointed to until the turn ended
+    def test_the_hold_points_to_the_card_and_says_not_to_run_the_command_again(self):
         held = self.held_then_saved()
-        self.assertIn("now, in your next message", held)
         self.assertIn("card", held)
-        self.assertNotIn("closing message", held)
+        self.assertIn("Don't run this command again", held)
 
     def test_two_reviews_saved_in_one_turn_are_recorded_in_that_order(self):
         # 17 December: review 2's file name sorted first, so it was recorded first and numbered as review 1
