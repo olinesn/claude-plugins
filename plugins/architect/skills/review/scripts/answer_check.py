@@ -347,11 +347,12 @@ def check(event, tries=4, pause=1.0):
         reason = ("Not recorded yet, but saved: it will be recorded when this turn ends, once your messages answer "
                   "each of the review's findings by its id. " + ("Finding " if len(missing) == 1 else
                   "Findings ") + ", ".join(missing) + (" has" if len(missing) == 1 else " have") + " no "
-                  "answer in your messages since its report arrived. Answer now, in your next message, before "
-                  "any other step (step 5 of /architect:review): if the report came back as a message, one line "
-                  "saying the full report is in its card; then the Executor response, one line per finding, by its "
-                  "id (adopt, decline with the reason, or needs your call). Then go on with the task. Don't run "
-                  "this command again.")
+                  "answer in your messages since its report arrived. Don't run this command again. Write the answers "
+                  "in your closing message, the one that ends this turn (step 5 of /architect:review): if the report "
+                  "came back as a message, one line saying the full report is in its card; then the Executor "
+                  "response, one line per finding, by its id (adopt, decline with the reason, or needs your call). "
+                  "Not beside a command: words written with a tool call can reach the transcript only as a short "
+                  "status update, without the ids.")
     else:
         reason = ("Not recorded yet: the review's findings " + ", ".join(missing) + " have no answer in your "
                   "messages since its report arrived. Step 5 of /architect:review comes first: an Executor response "
