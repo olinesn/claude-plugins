@@ -172,6 +172,49 @@ class AnswerCheck(unittest.TestCase):
         entries = started() + [hand_back(REPORT), says(ANSWER), hand_back("Done: R1.S1 is fixed."), says("Recording.")]
         self.assertIsNone(self.hook(entries))
 
+    def test_a_sample_report_in_a_file_or_command_output_is_not_the_report(self):
+        # 18 December 13:02: a session working on the plugin read dev/live-registry.sh, which holds a sample report
+        # naming R9.C1 and R9.S1, then ran a command naming `event review.run` and those ids, and it was held. A
+        # report arrives only as a hand-back, a task notification or an Agent call's result, never in a file read or
+        # a command's output
+        sample = f'printf \'<agent-message from="x">\\n{REPORT}\\n</agent-message>\' > "$T"'
+        note = f"<task-notification>\n<result>{REPORT}</result>\n</task-notification>"
+        read = [user("fix the hook"), calls("Read", "t2", {"file_path": "dev/live-registry.sh"}), result("t2", sample),
+                calls("Bash", "t3", {"command": "cat tests/sample.txt"}), result("t3", note)]
+        self.assertIsNone(self.hook(read + [says("Now the test.")]))
+        # a real report after the file read is still where answers start
+        self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(read + started() + [hand_back(REPORT), says("Recording.")]))
+        self.assertIsNone(self.hook(read + started() + [hand_back(REPORT), says(ANSWER)]))
+
+    def test_a_task_notification_in_a_text_block_counts(self):
+        # a user entry can hold its text as a list of blocks rather than a string
+        note = user([{"type": "text", "text": f"<task-notification>\n<result>{REPORT}</result>\n</task-notification>"}])
+        self.assertIn("R1.T1", self.hook(started() + [note, says("Recording it.")]))
+
+    def test_writing_a_script_that_records_is_not_recording(self):
+        # #69's "Not checked": a command that only writes a file holding a recording command was held, though
+        # nothing was recorded
+        body = f"#!/bin/sh\npython3 agentops.py event review.run --data-file {self.file}\n"
+        unanswered = started() + [hand_back(REPORT), says("Writing the script.")]
+        for command in (f"cat > {self.dir}/run.sh <<'EOF'\n{body}EOF\nchmod +x {self.dir}/run.sh",
+                        f"mkdir -p {self.dir}/d && cat >> \"{self.dir}/d/run.sh\" <<EOF\n{body}EOF",
+                        f"tee {self.dir}/run.sh >/dev/null <<'EOF'\n{body}EOF\ngit add {self.dir}/run.sh",
+                        f"cat <<'EOF' > tests/test_x.py\nCMD = '''{body}'''\nEOF\nwc -l tests/test_x.py"):
+            self.assertIsNone(self.hook(unanswered, command=command), command[:70])
+
+    def test_a_script_that_records_and_is_run_is_still_held(self):
+        body = f"#!/bin/sh\npython3 agentops.py event review.run --data-file {self.file}\n"
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        write = f"cat > {self.dir}/run.sh <<'EOF'\n{body}EOF\n"
+        for command in (write + f"sh {self.dir}/run.sh",
+                        write + f"chmod +x {self.dir}/run.sh && {self.dir}/run.sh",
+                        f"cd {self.dir} && cat > run.sh <<'EOF'\n{body}EOF\nchmod +x run.sh; ./run.sh",
+                        write + f"~/sleap-bench/rig.sh run --log-dir {self.dir} s1 rec -- sh \"{self.dir}/run.sh\"",
+                        f"bash <<'EOF'\n{body}EOF",
+                        f"cat <<'EOF' | sh\n{body}EOF",
+                        f"X=$(cat <<'EOF'\n{body}EOF\n)\neval \"$X\""):
+            self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command), command[:70])
+
     def test_a_compact_summary_is_not_the_report(self):
         # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
         summary = user(f"This session is being continued. <agent-message from=\"x\"> {REPORT}", isCompactSummary=True)

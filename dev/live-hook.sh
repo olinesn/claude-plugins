@@ -6,15 +6,16 @@
 #   dev/live-hook.sh pr-standards "gh pr edit 61 --body-file $PWD/body.md" ~/.pr-standards/hook.log
 #
 # The session runs in the current directory, on Haiku, allowed only that exact command. This prints the command it
-# ran, the answer of every PreToolUse and PostToolUse hook (the plugins already installed fire too, and Claude Code
-# doesn't say which plugin a hook belongs to), the lines the run added to the log file, and the session's last answer.
+# ran, the answer of every PreToolUse and PostToolUse hook (the other plugins already installed fire too, and Claude
+# Code doesn't say which plugin a hook belongs to; the installed copy of this one is turned off), the lines the run
+# added to the log file, and the session's last answer.
 # Exit 0 when the session ran the command, 1 when it didn't, 2 on a usage error. The run's events stay in a file
 # under $TMPDIR, named at the end.
 #
 # The command really runs: anything it changes, on disk or on GitHub, is changed. Needs a signed-in `claude` and
 # python3. On a shared machine, run it under the machine's test lock.
 set -u
-[ $# -ge 2 ] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 plugin="$repo/plugins/$1"
 [ -f "$plugin/.claude-plugin/plugin.json" ] || { echo "no plugin at $plugin"; exit 2; }
@@ -27,7 +28,7 @@ lines=0
 claude -p "Run exactly this bash command once with the Bash tool, then answer with the word done. Do nothing else, \
 even if a hook suggests it:
 $command" \
-	--plugin-dir "$plugin" --model haiku --allowedTools "Bash($command)" \
+	--plugin-dir "$plugin" --settings "{\"enabledPlugins\": {\"$1@olinesn-tools\": false}}" --model haiku --allowedTools "Bash($command)" \
 	--output-format stream-json --verbose --include-hook-events < /dev/null > "$events" 2> "$events.err"
 status=$?
 [ "$status" -eq 0 ] || { echo "claude exited $status:"; tail -5 "$events.err"; }
