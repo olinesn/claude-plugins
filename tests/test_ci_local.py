@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for dev/ci-local.sh's last checks (ruff, claude plugin validate). Run: python3 tests/test_ci_local.py
+"""Tests for dev/ci-local.sh's last checks (ruff, claude plugin validate), and dev/trial-merge.sh, which runs them on
+a trial merge. Run: python3 tests/test_ci_local.py
 
 On 18 December, under rig.sh (whose PATH has no ruff), ci-local.sh printed `skip  ruff (not installed)` and ended
 ALL PASSED, so a run that never ran ruff looked complete. Each test runs the script in a throwaway repository whose
@@ -8,6 +9,7 @@ import os, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "dev", "ci-local.sh")
+TRIAL_MERGE = os.path.join(ROOT, "dev", "trial-merge.sh")
 WORKFLOW = """name: Checks
 jobs:
   ruff:
@@ -97,6 +99,75 @@ class CiLocal(unittest.TestCase):
         code, lines, _ = self.run_it()
         self.assertIn("FAIL  ruff check . (uvx ruff@0.17.6)", lines)
         self.assertEqual((code, lines[-1]), (1, "FAILURES above; also NOT RUN: claude plugin validate ."), lines)
+
+
+@unittest.skipIf(os.name == "nt", "a bash script")
+@unittest.skipIf(any(shutil.which(t, path=SYSTEM) for t in ("ruff", "uvx", "claude")),
+                 "ruff, uvx or claude is in /usr/bin or /bin here")
+class TrialMerge(unittest.TestCase):
+    """trial-merge.sh on a clone of a throwaway origin holding one pull request (refs/pull/1/head)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        work, origin = os.path.join(self.dir, "work"), os.path.join(self.dir, "origin.git")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "init.defaultBranch=main"]
+        subprocess.run(git + ["init", "-q", work], check=True)
+        os.makedirs(os.path.join(work, ".github", "workflows"))
+        os.makedirs(os.path.join(work, "dev"))
+        with open(os.path.join(work, ".github", "workflows", "checks.yml"), "w") as f:
+            f.write(WORKFLOW)
+        for script in (SCRIPT, TRIAL_MERGE):
+            shutil.copy(script, os.path.join(work, "dev"))
+        subprocess.run(git + ["-C", work, "add", "-A"], check=True)
+        subprocess.run(git + ["-C", work, "commit", "-q", "-m", "main"], check=True)
+        subprocess.run(git + ["-C", work, "checkout", "-q", "-b", "pr1"], check=True)
+        with open(os.path.join(work, "notes.txt"), "w") as f:
+            f.write("a change\n")
+        subprocess.run(git + ["-C", work, "add", "-A"], check=True)
+        subprocess.run(git + ["-C", work, "commit", "-q", "-m", "pr 1"], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        subprocess.run(["git", "-C", work, "push", "-q", origin, "main:refs/heads/main", "pr1:refs/pull/1/head"],
+                       check=True)
+        self.clone = os.path.join(self.dir, "clone")
+        subprocess.run(["git", "clone", "-q", origin, self.clone], check=True)
+        self.home = os.path.join(self.dir, "home")
+        self.bin = os.path.join(self.dir, "bin")
+        os.makedirs(self.home)
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "python3"), "w") as f:  # this Python, whichever /usr/bin has
+            f.write(f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n")
+        os.chmod(os.path.join(self.bin, "python3"), 0o755)
+        self.log = os.path.join(self.dir, "calls.log")
+
+    def fake(self, name):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\necho {name} \"$*\" >> '{self.log}'\nexit 0\n")
+        os.chmod(path, 0o755)
+
+    def run_it(self):
+        r = subprocess.run(["bash", os.path.join(self.clone, "dev", "trial-merge.sh"), "1"], cwd=self.clone,
+                           capture_output=True, text=True, timeout=300,
+                           env={"PATH": self.bin + os.pathsep + SYSTEM, "HOME": self.home, "TMPDIR": self.dir})
+        calls = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                calls = f.read().splitlines()
+        return r.returncode, r.stdout.strip().splitlines(), calls
+
+    def test_it_runs_ruff_through_uvx_on_the_merged_tree(self):
+        self.fake("uvx")
+        self.fake("claude")
+        code, lines, calls = self.run_it()
+        self.assertIn("#1: merged", lines)
+        self.assertIn("uvx ruff@0.17.6 check -q .", calls)
+        self.assertEqual((code, lines[-1]), (0, "CLEAN"), lines)
+
+    def test_a_check_with_no_tool_is_named_on_the_last_line(self):
+        # 18 December: under rig.sh it printed `skip  ruff (not installed)` and ended CLEAN
+        self.fake("claude")
+        code, lines, _ = self.run_it()
+        self.assertEqual((code, lines[-1]), (1, "checks: INCOMPLETE: NOT RUN: ruff check ."), lines)
 
 
 if __name__ == "__main__":
