@@ -54,6 +54,8 @@ jobs:
         run: python plugins/pr-standards/skills/write/scripts/test_merged_push_check.py
       - name: pr-standards properties
         run: python -m pytest -q -p no:cacheprovider tests/test_pr_check_properties.py
+      - name: dev/ci-local.sh
+        run: python tests/test_ci_local.py
       - name: hooks
         run: python tests/test_hooks.py
 
@@ -79,6 +81,8 @@ jobs:
         run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
       - name: pr-standards merged-push check
         run: python plugins/pr-standards/skills/write/scripts/test_merged_push_check.py
+      - name: dev/ci-local.sh
+        run: python tests/test_ci_local.py
 
   tests-windows:
     # On Windows, hooks run in Git Bash, where python3 is often the Microsoft Store's shortcut, which runs no

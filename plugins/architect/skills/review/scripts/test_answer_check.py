@@ -4,6 +4,8 @@ Run: python3 test_answer_check.py"""
 import base64, json, os, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import answer_check  # noqa: E402
 CHECK = os.path.join(HERE, "answer_check.py")
 IDS = ["R1.C1", "R1.S1", "R1.T1"]
 PAUSE = "ARCHITECT_ANSWER_CHECK_PAUSE"
@@ -214,6 +216,44 @@ class AnswerCheck(unittest.TestCase):
                         f"cat <<'EOF' | sh\n{body}EOF",
                         f"X=$(cat <<'EOF'\n{body}EOF\n)\neval \"$X\""):
             self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command), command[:70])
+
+    def test_a_commit_message_or_echo_naming_the_recording_is_not_recording(self):
+        # 18 December, #73's "Not checked": a commit whose message named the recording command, in
+        # `git commit -m "$(cat <<'EOF' … EOF)"`, was held, and so was `echo "… event review.run …"`
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Committing.")]
+        for command in (f"git add -A && git commit -q -m \"$(cat <<'EOF'\narchitect 0.1.25: `{rec}` isn't held\n"
+                        f"\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\" && git push -q",
+                        f"echo \"the hook doesn't hold {rec} any more\"",
+                        f"git commit -m \"hold {rec}\" 2>&1 | tail -1",
+                        f"echo '{rec}' >> {self.dir}/notes.md; wc -l {self.dir}/notes.md",
+                        f"gh pr create --draft --title t --body \"$(cat <<'EOF'\n## Change\n{rec}\nEOF\n)\"",
+                        f"grep -n \"{rec}\" answer_check.py | head -3  # {rec}",
+                        f"printf '%s\\n' \"{rec}\" | grep -c review",
+                        f"git commit -F - <<'EOF'\n{rec}\nEOF"):
+            with self.subTest(command[:50]):
+                self.assertFalse(answer_check.would_record(command))
+                self.assertIsNone(self.hook(unanswered, command=command))
+
+    def test_a_quoted_recording_that_runs_is_still_held(self):
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        for command in (f"bash -c \"{rec}\"",
+                        f"ssh lab '{rec}'",
+                        f"echo \"{rec}\" | sh",
+                        f"echo \"{rec}\" > {self.dir}/run.sh; sh {self.dir}/run.sh",
+                        f"echo \"{rec}\" | tee {self.dir}/run.sh >/dev/null && bash {self.dir}/run.sh",
+                        f"eval \"$(cat <<'EOF'\n{rec}\nEOF\n)\"",
+                        f"sh -c \"$(cat <<'EOF'\n{rec}\nEOF\n)\"",
+                        f"bash <<< \"{rec}\"",
+                        f"git commit -m \"$(cat <<EOF\nnote `{rec}`\nEOF\n)\"",  # unquoted: Bash runs the backticks
+                        f"(cd {self.dir} && {rec})",
+                        f"if true; then {rec}; fi",
+                        f"x=$({rec})",
+                        f"echo \"unclosed {rec}"):  # can't be read: held
+            with self.subTest(command[:50]):
+                self.assertTrue(answer_check.would_record(command))
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
 
     def test_a_compact_summary_is_not_the_report(self):
         # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
