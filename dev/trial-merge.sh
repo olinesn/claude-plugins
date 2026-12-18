@@ -8,9 +8,12 @@
 #   - each pull request that doesn't merge cleanly onto the ones before it (left out of the rest);
 #   - plugins bumped by more than one pull request (CLAUDE.md: at most one open bump per plugin), and
 #     two that set the same version, whose identical lines merge silently;
-#   - ruff, `claude plugin validate .` and every `python ...` step of .github/workflows/checks.yml,
-#     run on the merged tree.
-# Exit code: 0 if all of that is clean, 1 otherwise. Needs git, gh and python3 (bash 3.2 is enough).
+#   - CI's checks on the merged tree, by this checkout's dev/ci-local.sh: every `python ...` step of the merged
+#     .github/workflows/checks.yml in a throwaway virtual environment with its test packages, ruff (through uvx
+#     when it isn't on PATH) and `claude plugin validate .`. A check with no tool to run it is a GAP.
+# The last line is CLEAN, or names what wasn't: merge and version problems, and ci-local.sh's own last line
+# (FAILURES, or INCOMPLETE: NOT RUN: …). Exit code: 0 if all of that is clean, 1 otherwise. Needs git, gh and
+# python3 (bash 3.2 is enough), and network for pip.
 set -u
 repo=$(git rev-parse --show-toplevel) || exit 2
 cd "$repo" || exit 2
@@ -26,7 +29,8 @@ fi
 
 git fetch -q origin main || exit 2
 tree=$(mktemp -d "${TMPDIR:-/tmp}/trial-merge-XXXXXX")
-trap 'cd "$repo"; git worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$tree"' EXIT
+log=$(mktemp "${TMPDIR:-/tmp}/trial-merge-ci-XXXXXX")
+trap 'cd "$repo"; git worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$tree" "$log"' EXIT
 git worktree add -q --detach "$tree" origin/main || exit 2
 cd "$tree" || exit 2
 git config user.name "trial merge" && git config user.email "trial-merge@localhost"
@@ -82,33 +86,15 @@ if not bumps:
 sys.exit(1 if problem else 0)
 EOF
 
-echo "== checks on the merged tree (PRs:${merged:- none})"
-check() {  # check <label> <command...>
-	local label=$1; shift
-	local out
-	if out=$("$@" 2>&1); then
-		echo "ok    $label"
-	else
-		echo "FAIL  $label"; echo "$out" | tail -15 | sed 's/^/      /'; bad=1
-	fi
-}
-if command -v ruff >/dev/null; then check "ruff check ." ruff check -q .; else echo "skip  ruff (not installed)"; fi
-if command -v claude >/dev/null; then check "claude plugin validate ." claude plugin validate .; else echo "skip  claude plugin validate (not installed)"; fi
-# every `run: python ...` step of the workflow, once each, with python3 for python
-steps=$(sed -n -E 's/^[[:space:]]*run:[[:space:]]*python[0-9.]*[[:space:]]+(.*)$/\1/p' .github/workflows/checks.yml |
-	grep -v -- '-m pip' | awk '!seen[$0]++')
-while IFS= read -r step; do
-	[ -n "$step" ] || continue
-	case "$step" in
-	"-m pytest"*) python3 -c "import pytest, hypothesis" 2>/dev/null ||
-		{ echo "skip  python3 $step (needs pytest and hypothesis)"; continue; } ;;
-	esac
-	# shellcheck disable=SC2086
-	check "python3 $step" python3 $step
-done <<EOF
-$steps
-EOF
+echo "== checks on the merged tree (PRs:${merged:- none}), by dev/ci-local.sh"
+# 18 December: its own copy of the checks printed `skip  ruff (not installed)` under rig.sh and ended CLEAN, and
+# ran test_mutate and test_fuzz with a python3 that had no pytest, so they failed
+(cd "$tree" && bash "$repo/dev/ci-local.sh") 2>&1 | tee "$log"
+ci=${PIPESTATUS[0]}
 
 echo
-if [ $bad -eq 0 ]; then echo "CLEAN"; else echo "PROBLEMS above"; fi
-exit $bad
+summary=""
+[ $bad -eq 0 ] || summary="merge or version PROBLEMS above"
+[ "$ci" -eq 0 ] || summary="${summary:+$summary; }checks: $(tail -1 "$log")"
+echo "${summary:-CLEAN}"
+[ -z "$summary" ]

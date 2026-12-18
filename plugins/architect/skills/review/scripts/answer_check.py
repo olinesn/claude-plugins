@@ -14,8 +14,8 @@ a session wrote its answers in one, in the same reply as a Bash call, and the ho
 a tool call (the record itself, a question card) or in reasoning (a thinking block of any other kind) don't count.
 When it refuses a command that does more than record, it names the other commands, since none of them ran either.
 A report arrives as a hand-back, a task notification or an Agent call's result, never in a file read or another
-tool's output. A command that only writes a recording command into a file (a here-document to a script nothing in
-the command runs) records nothing and isn't held.
+tool's output. A command that only mentions a recording command records nothing and isn't held: a commit message, an
+`echo`, a grep pattern, or a here-document written to a script nothing in the command runs.
 
 Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
 starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
@@ -107,6 +107,11 @@ def data_files(command, cwd):
         words = list(lexer)
     except ValueError:
         words = command.split()
+    for w in [w for w in words if "--data-file" in w and any(c.isspace() for c in w)]:
+        try:  # a recording handed to another command as one word (`bash -c "… --data-file f"`, `ssh host '…'`)
+            words += shlex.split(w)
+        except ValueError:
+            words += w.split()
     loops = loop_values(command)
     out = []
     for i, w in enumerate(words):
@@ -117,7 +122,7 @@ def data_files(command, cwd):
             path = w.split("=", 1)[1]
         if path is None:
             continue
-        paths = [path]
+        paths = [path.rstrip("`)")]  # `… --data-file f` in backticks, `$(… --data-file f)`
         for var, values in loops.items():
             pattern = re.compile(r"\$(?:" + var + r"\b|\{" + var + r"\})")
             paths = [pattern.sub(v, p) for p in paths for v in values] if any(pattern.search(p) for p in paths) \
@@ -157,86 +162,270 @@ def without_heredocs(command):
 
 
 RECORDING = re.compile(r"\bevent\s+review\.run\b")
-HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")  # not `<<<`, a here-string
 # commands that read, move or list a file without running it
 NOT_RUN = {"cat", "chmod", "chown", "cp", "diff", "du", "echo", "file", "git", "grep", "head", "less", "ln", "ls",
            "mv", "printf", "rg", "rm", "sed", "shellcheck", "stat", "tail", "tee", "test", "touch", "wc", "["}
+# commands that can be handed a recording command's text (an argument, a here-document) without running it
+MENTION = NOT_RUN | {"gh"}
+KEYWORDS = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "esac"}
+ASSIGN = re.compile(r"^\w+(\[[^]]*\])?\+?=")
+OPERATOR = re.compile(r"&&|\|\||;;&|;;|;&|\|&|[;&|\n]")
+REDIRECT = re.compile(r"\d*(&>>|&>|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<)")
+QUIET = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")
 
 
-def heredocs(command):
-    """The command's lines outside here-document bodies, and each here-document as (the line that starts it, its
-    body)."""
-    outside, docs, end, opener, body = [], [], None, None, []
-    for line in command.split("\n"):
-        if end is not None:
-            if line.strip() == end:
-                docs.append((opener, "\n".join(body)))
-                end = None
+class Cmd:
+    """One simple command: its words (a substitution's place written as \0), the scripts substituted into them
+    (`$( )`, backticks, `<( )`, a subshell), the text fed to its stdin (here-documents, here-strings), the files its
+    output is written to, and whether its output stays on stdout."""
+
+    def __init__(self):
+        self.words, self.subs, self.stdin, self.targets, self.stdout = [], [], [], [], True
+
+
+class Shell:
+    """A rough reading of a Bash command, enough to tell which command each piece of text goes to: quotes, `$( )`,
+    backticks, here-documents (also inside `$( )`, as in `git commit -m "$(cat <<'EOF' … EOF)"`), here-strings,
+    redirections, pipes, command lists and `case` patterns. Raises ValueError (or IndexError) on text it can't
+    read."""
+
+    def __init__(self, text):
+        self.s, self.i, self.pending, self.commands = text, 0, [], []
+        self.cases, self.pattern = 0, False  # open `case … esac`s, and whether a pattern (`a|b)`) comes next
+
+    def script(self, end=None):
+        """The pipelines (lists of Cmd) up to `end` (`)` or a backtick), or to the end of the text."""
+        s, out, pipe, cmd = self.s, [], [], Cmd()
+        while True:
+            if self.i >= len(s):
+                if end:
+                    raise ValueError("unclosed " + end)
+                break
+            c = s[self.i]
+            if c == end:
+                self.i += 1
+                break
+            if c in " \t":
+                self.i += 1
+            elif s.startswith("\\\n", self.i):
+                self.i += 2
+            elif c == "#":  # a comment, to the line's end
+                nl = s.find("\n", self.i)
+                self.i = len(s) if nl < 0 else nl
+            elif self.pattern and c in "()":  # a `case` pattern's brackets: the pattern is no command
+                self.i += 1
+                if c == ")":
+                    self.pattern, cmd = False, Cmd()
+            elif c == "(" or s.startswith(("<(", ">("), self.i):  # a subshell or a process substitution
+                self.i += 1 if c == "(" else 2
+                cmd.words.append("\0")
+                cmd.subs.append(self.script(")"))
+            elif c == ")":
+                raise ValueError("unopened )")
+            elif REDIRECT.match(s, self.i):
+                self.redirect(REDIRECT.match(s, self.i), cmd, end)
+            elif OPERATOR.match(s, self.i):
+                op = OPERATOR.match(s, self.i).group(0)
+                self.i += len(op)
+                self.close(cmd, pipe)
+                cmd = Cmd()
+                if op not in ("|", "|&"):
+                    if pipe:
+                        out.append(pipe)
+                    pipe = []
+                if op in (";;", ";&", ";;&") and self.cases:
+                    self.pattern = True
+                if op == "\n":
+                    self.bodies()
             else:
-                body.append(line)
-            continue
-        outside.append(line)
-        m = HEREDOC.search(line)
-        if m:
-            end, opener, body = m.group(2), line, []
-    if end is not None:
-        docs.append((opener, "\n".join(body)))
-    return outside, docs
+                word, subs, _ = self.word(end)
+                head = [w for w in cmd.words if w not in KEYWORDS]  # `do case $x in`
+                if word == "esac" and self.cases and not head:
+                    self.cases, self.pattern = self.cases - 1, False
+                elif word == "in" and len(head) == 2 and head[0] == "case":
+                    self.cases, self.pattern, cmd = self.cases + 1, True, Cmd()
+                    continue
+                cmd.words.append(word)
+                cmd.subs.extend(subs)
+        self.close(cmd, pipe)
+        if pipe:
+            out.append(pipe)
+        return out
+
+    def close(self, cmd, pipe):
+        if cmd.words or cmd.subs or cmd.stdin or cmd.targets or any(p[3] is cmd for p in self.pending):
+            pipe.append(cmd)
+            self.commands.append(cmd)
+
+    def redirect(self, m, cmd, end):
+        op, fd = m.group(1), m.group(0)[:-len(m.group(1))]
+        self.i = m.end()
+        while self.i < len(self.s) and self.s[self.i] in " \t":
+            self.i += 1
+        word, subs, quoted = self.word(end)
+        if op in ("<<", "<<-"):  # its body starts on the next line
+            self.pending.append((word, op == "<<-", not quoted, cmd))
+            return
+        cmd.subs.extend(subs)
+        if op == "<<<":
+            cmd.stdin.append(word)
+        elif op in (">", ">>", ">|", "&>", "&>>") or (op == ">&" and not (word.isdigit() or word == "-")):
+            if word not in QUIET:
+                cmd.targets.append(word)
+            if fd in ("", "1"):
+                cmd.stdout = False
+
+    def bodies(self):
+        """Read the here-documents started on the line just ended."""
+        pending, self.pending, s = self.pending, [], self.s
+        for delim, _, expand, cmd in pending:
+            lines = []
+            while self.i < len(s):
+                nl = s.find("\n", self.i)
+                nl = len(s) if nl < 0 else nl
+                line, self.i = s[self.i:nl], min(nl + 1, len(s))
+                if line.strip() == delim:
+                    break
+                lines.append(line)
+            body = "\n".join(lines)
+            cmd.stdin.append(body)
+            if expand and ("$(" in body or "`" in body):  # an unquoted delimiter: Bash runs these
+                inner = Shell(body)
+                inner.quoted(None, cmd.subs)
+                self.commands.extend(inner.commands)
+
+    def word(self, end=None):
+        """One word: its text without quotes, the scripts substituted into it, and whether any of it was quoted."""
+        s, text, subs, quoted = self.s, [], [], False
+        while self.i < len(s):
+            c = s[self.i]
+            if c in " \t\n;&|<>()" or c == end:
+                break
+            if c == "\\":
+                if not s.startswith("\\\n", self.i):
+                    text.append(s[self.i + 1:self.i + 2])
+                self.i += 2
+            elif c == "'":
+                j = s.index("'", self.i + 1)
+                text.append(s[self.i + 1:j])
+                self.i, quoted = j + 1, True
+            elif c == '"':
+                self.i += 1
+                text.append(self.quoted('"', subs))
+                quoted = True
+            elif s.startswith("$'", self.i):
+                j = self.i + 2
+                while s[j] != "'":
+                    j += 2 if s[j] == "\\" else 1
+                text.append(s[self.i + 2:j])
+                self.i, quoted = j + 1, True
+            elif c in "$`":
+                self.expansion(text, subs)
+            else:
+                text.append(c)
+                self.i += 1
+        return "".join(text), subs, quoted
+
+    def quoted(self, close, subs):
+        """Text in double quotes up to `close`, or a here-document's body (close None)."""
+        s, text = self.s, []
+        while True:
+            if self.i >= len(s):
+                if close:
+                    raise ValueError("unclosed quote")
+                break
+            c = s[self.i]
+            if c == close:
+                self.i += 1
+                break
+            if c == "\\" and s[self.i + 1:self.i + 2] in ('$', '`', '"', '\\', '\n'):
+                text.append(s[self.i + 1] if s[self.i + 1] != "\n" else "")
+                self.i += 2
+            elif c in "$`":
+                self.expansion(text, subs)
+            else:
+                text.append(c)
+                self.i += 1
+        return "".join(text)
+
+    def expansion(self, text, subs):
+        s = self.s
+        if s.startswith("$(", self.i) or s[self.i] == "`":
+            self.i += 2 if s[self.i] == "$" else 1
+            subs.append(self.script(")" if s[self.i - 1] == "(" else "`"))
+            text.append("\0")
+        elif s.startswith("${", self.i):
+            j = s.index("}", self.i)
+            text.append(s[self.i:j + 1])
+            self.i = j + 1
+        else:
+            text.append("$")
+            self.i += 1
 
 
-def simple_commands(text):
-    """Each simple command in shell text, as its words; a rough split at `;`, `&&`, `||`, `|`, `(`, `)` and line ends."""
-    for part in re.split(r"&&|\|\||[;|()\n]|\$\(", text):
-        try:
-            words = shlex.split(part, comments=False)
-        except ValueError:
-            words = part.split()
-        while words and re.match(r"^\w+=", words[0]):  # `VAR=x cmd`
-            words = words[1:]
-        if words:
-            yield words
+def command_at(cmd):
+    """Where the command's name is among its words (after `if`, `do`, `X=1` …), or None when it only sets a variable."""
+    return next((i for i, w in enumerate(cmd.words) if w not in KEYWORDS and not ASSIGN.match(w)), None)
 
 
-def written_to(opener):
-    """The files a here-document is written to, when the command that starts it only writes it (`cat > f <<'EOF'`,
-    `tee f <<EOF`); None when its body goes to a command, which may run it (`bash <<EOF`, `cat <<EOF | sh`)."""
-    m = HEREDOC.search(opener)
-    line = opener[:m.start()] + "\0" + opener[m.end():]
-    pipeline = next(p for p in re.split(r"&&|\|\||;", line) if "\0" in p).replace("\0", " ")
-    targets = []
-    for stage in pipeline.split("|"):
-        words = re.sub(r"\d*>+&?", " > ", stage).split()
-        while words and re.match(r"^\w+=", words[0]):
-            words = words[1:]
-        if not words or words[0] not in ("cat", "tee"):
-            return None
-        for i, w in enumerate(words[1:], 1):
-            if words[i - 1] == ">" or (words[0] == "tee" and w != ">" and not w.startswith("-")):
-                targets.append(w.strip("'\""))
-    targets = [t for t in targets if t not in ("/dev/null", "/dev/stdout", "/dev/stderr") and not t.isdigit()]
-    return targets or None
+def command_name(cmd):
+    at = command_at(cmd)
+    return None if at is None else os.path.basename(cmd.words[at])
+
+
+def runs(script, targets):
+    """Whether the script runs a recording, and whether a recording's text reaches its output. A command that only
+    mentions one (`echo`, `git commit -m`, `cat` of a here-document) passes the text on, to its output or the files it
+    writes, which are added to targets; any other command handed the text (`bash`, `sh -c`, `eval`, `python3`, a
+    variable) may run it."""
+    printed = False
+    for pipe in script:
+        flowing = False
+        for cmd in pipe:
+            text = flowing or bool(RECORDING.search(" ".join(cmd.words))) or any(RECORDING.search(b)
+                                                                                for b in cmd.stdin)
+            for sub in cmd.subs:
+                ran, out = runs(sub, targets)
+                if ran:
+                    return True, False
+                text = text or out
+            if not text:
+                flowing = False
+                continue
+            name = command_name(cmd)
+            if name not in MENTION:
+                return True, False
+            targets.extend(cmd.targets)
+            if name == "tee":
+                targets.extend(w for w in cmd.words[command_at(cmd) + 1:] if not w.startswith("-"))
+            flowing = cmd.stdout
+        printed = printed or flowing
+    return False, printed
 
 
 def would_record(command):
-    """Whether the command would run a recording: `event review.run` outside a here-document's body, or inside one
-    that a command reads (`bash <<EOF`) or that is written to a file the command then runs. A here-document written to
-    a file nothing runs (a script being written, a test's text) records nothing."""
+    """Whether the command would run a recording: `event review.run` as a command's own words (`python3 agentops.py
+    event review.run`, `rig.sh run … -- …`), or as text handed to a command that may run it (`bash <<EOF`,
+    `cat <<EOF | sh`, `sh -c "…"`, `X=$(cat <<EOF)`), or written to a file the command then runs. Text that only
+    mentions it records nothing: a commit message (`git commit -m "$(cat <<'EOF' …)"`), `echo "…"`, a grep pattern,
+    a comment, or a here-document written to a file nothing runs (a script being written, a test's text). Held when
+    the command can't be read."""
     if not RECORDING.search(command):
         return False
-    outside, docs = heredocs(command)
-    rest = "\n".join(outside)
-    if RECORDING.search(rest):
+    shell = Shell(command)
+    try:
+        script = shell.script()
+    except (ValueError, IndexError, RecursionError):
         return True
-    for opener, body in docs:
-        if not RECORDING.search(body):
-            continue
-        targets = written_to(opener)
-        if targets is None:
-            return True
-        names = {os.path.basename(t) for t in targets}
-        for words in simple_commands(rest):
-            if words[0] not in NOT_RUN and any(os.path.basename(w) in names for w in words):
-                return True  # run as a command, or handed to one (`sh f`, `rig.sh run … -- sh f`)
+    targets = []
+    ran, _ = runs(script, targets)
+    if ran:
+        return True
+    names = {os.path.basename(t) for t in targets if t not in QUIET}
+    for cmd in shell.commands:
+        name = command_name(cmd)
+        if names and name and name not in NOT_RUN and any(os.path.basename(w) in names for w in cmd.words):
+            return True  # run as a command, or handed to one (`sh f`, `./f`, `rig.sh run … -- sh f`)
     return False
 
 

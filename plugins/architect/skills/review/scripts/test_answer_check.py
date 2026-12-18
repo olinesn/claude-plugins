@@ -4,6 +4,8 @@ Run: python3 test_answer_check.py"""
 import base64, json, os, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import answer_check  # noqa: E402
 CHECK = os.path.join(HERE, "answer_check.py")
 IDS = ["R1.C1", "R1.S1", "R1.T1"]
 PAUSE = "ARCHITECT_ANSWER_CHECK_PAUSE"
@@ -214,6 +216,48 @@ class AnswerCheck(unittest.TestCase):
                         f"cat <<'EOF' | sh\n{body}EOF",
                         f"X=$(cat <<'EOF'\n{body}EOF\n)\neval \"$X\""):
             self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command), command[:70])
+
+    def test_a_commit_message_or_echo_naming_the_recording_is_not_recording(self):
+        # 18 December, #73's "Not checked": a commit whose message named the recording command, in
+        # `git commit -m "$(cat <<'EOF' … EOF)"`, was held, and so was `echo "… event review.run …"`
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Committing.")]
+        for command in (f"git add -A && git commit -q -m \"$(cat <<'EOF'\narchitect 0.1.25: `{rec}` isn't held\n"
+                        f"\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\" && git push -q",
+                        f"echo \"the hook doesn't hold {rec} any more\"",
+                        f"git commit -m \"hold {rec}\" 2>&1 | tail -1",
+                        f"echo '{rec}' >> {self.dir}/notes.md; wc -l {self.dir}/notes.md",
+                        f"gh pr create --draft --title t --body \"$(cat <<'EOF'\n## Change\n{rec}\nEOF\n)\"",
+                        f"grep -n \"{rec}\" answer_check.py | head -3  # {rec}",
+                        f"printf '%s\\n' \"{rec}\" | grep -c review",
+                        f"git commit -F - <<'EOF'\n{rec}\nEOF",
+                        # the architect's review of #74: a `case` pattern's `)` made the command unreadable, so held
+                        f"for x in a b; do case $x in a|b) echo $x;; (c) :;; esac; done; git commit -m \"note {rec}\"",
+                        f"case \"$1\" in\n  -h) echo \"{rec}\" ;;\n  *) true ;;\nesac"):
+            with self.subTest(command[:50]):
+                self.assertFalse(answer_check.would_record(command))
+                self.assertIsNone(self.hook(unanswered, command=command))
+
+    def test_a_quoted_recording_that_runs_is_still_held(self):
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        for command in (f"bash -c \"{rec}\"",
+                        f"ssh lab '{rec}'",
+                        f"echo \"{rec}\" | sh",
+                        f"echo \"{rec}\" > {self.dir}/run.sh; sh {self.dir}/run.sh",
+                        f"echo \"{rec}\" | tee {self.dir}/run.sh >/dev/null && bash {self.dir}/run.sh",
+                        f"eval \"$(cat <<'EOF'\n{rec}\nEOF\n)\"",
+                        f"sh -c \"$(cat <<'EOF'\n{rec}\nEOF\n)\"",
+                        f"bash <<< \"{rec}\"",
+                        f"git commit -m \"$(cat <<EOF\nnote `{rec}`\nEOF\n)\"",  # unquoted: Bash runs the backticks
+                        f"(cd {self.dir} && {rec})",
+                        f"if true; then {rec}; fi",
+                        f"x=$({rec})",
+                        f"case $1 in run) {rec};; esac",
+                        f"echo \"unclosed {rec}"):  # can't be read: held
+            with self.subTest(command[:50]):
+                self.assertTrue(answer_check.would_record(command))
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
 
     def test_a_compact_summary_is_not_the_report(self):
         # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
@@ -428,6 +472,37 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(bash, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
         stop = [h["command"] for g in hooks.get("Stop", []) for h in g["hooks"]]
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
+
+
+class CompareHolds(unittest.TestCase):
+    """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""
+
+    def test_it_lists_each_command_whose_hold_changes(self):
+        d = tempfile.mkdtemp()
+        record = os.path.join(d, "architect-review-1.json")
+        with open(record, "w") as f:
+            json.dump(RECORD, f)
+        rec = f"python3 agentops.py event review.run --data-file {record}"
+        mention = f"git commit -m \"note {rec}\""
+        os.makedirs(os.path.join(d, "projects", "p"))
+        with open(os.path.join(d, "projects", "p", "s.jsonl"), "w") as f:
+            for e in (calls("Bash", "t1", {"command": rec}), calls("Bash", "t2", {"command": mention}),
+                      calls("Bash", "t3", {"command": mention}),  # the same command twice counts once
+                      calls("Read", "t4", {"file_path": "event review.run"}), calls("Bash", "t5", {"command": "ls"})):
+                f.write(json.dumps(dict(e, cwd=d)) + "\n")
+        base = os.path.join(d, "base.py")  # a version that holds every command naming the recording
+        with open(base, "w") as f:
+            f.write("def would_record(c):\n    return True\n\n"
+                    "def records_in(c, cwd):\n    return [(['R1.C1'], None)]\n")
+        r = subprocess.run([sys.executable, os.path.join(HERE, "compare_holds.py"), "--base", base,
+                            "--projects", os.path.join(d, "projects")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 distinct Bash commands name the recording", r.stdout)
+        self.assertIn("  would_record: base True, new False: 1\n  would_record: base True, new True: 1", r.stdout)
+        self.assertIn("1 change would_record or the hold; 1 change the hold (1 no longer held, 0 newly held)",
+                      r.stdout)
+        self.assertIn("--- base would_record=True held=True; new would_record=False held=False\n    " + mention,
+                      r.stdout)
 
 
 if __name__ == "__main__":

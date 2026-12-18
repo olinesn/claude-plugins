@@ -7,14 +7,24 @@
 # For each Python it makes a throwaway virtual environment with the workflow's test packages (its `pip install`
 # line; Hypothesis unpinned where the pinned one doesn't install, as on 3.9), puts it first on PATH so hooks'
 # python3 is that Python too, and runs every `run: python ...` step of the workflow once, from the repository root.
-# Then ruff and `claude plugin validate .`, once, where installed. Prints one line per check: ok or FAIL with the
-# check's last lines. Exit 0 when all passed, 1 otherwise, 2 on a usage error. Needs network for pip.
+# Then ruff (the workflow's pinned version through `uvx` when ruff isn't on PATH, as under rig.sh) and
+# `claude plugin validate .`, once. Prints one line per check: ok or FAIL with the check's last lines, or GAP for
+# a check with no tool to run it, which the last line repeats. Exit 0 when all ran and passed, 1 otherwise, 2 on a
+# usage error. Needs network for pip.
 set -u
 repo=$(git rev-parse --show-toplevel) || exit 2
 cd "$repo" || exit 2
 [ $# -gt 0 ] || set -- python3
 workflow=.github/workflows/checks.yml
 bad=0
+gaps=""
+tool() {  # tool <name>: its path, from PATH or ~/.local/bin (where uv and claude install, off rig.sh's PATH)
+	command -v "$1" 2>/dev/null || { [ -x "$HOME/.local/bin/$1" ] && echo "$HOME/.local/bin/$1"; }
+}
+gap() {  # gap <check> <why>
+	gaps="$gaps, $1"
+	echo "GAP   $1 not run: $2"
+}
 check() {  # check <label> <command...>
 	local label=$1 out
 	shift
@@ -56,8 +66,25 @@ STEPS
 done
 
 echo "== once"
-if command -v ruff >/dev/null; then check "ruff check ." ruff check -q .; else echo "skip  ruff (not installed)"; fi
-if command -v claude >/dev/null; then check "claude plugin validate ." claude plugin validate .; else echo "skip  claude plugin validate (not installed)"; fi
+ruff_version=$(sed -n -E 's/.*pip install ruff==([0-9.]+).*/\1/p' "$workflow" | head -1)
+if ruff=$(tool ruff); then
+	check "ruff check ." "$ruff" check -q .
+elif uvx=$(tool uvx); then
+	check "ruff check . (uvx ruff${ruff_version:+@$ruff_version})" "$uvx" "ruff${ruff_version:+@$ruff_version}" check -q .
+else
+	gap "ruff check ." "neither ruff nor uvx is installed"
+fi
+if claude=$(tool claude); then
+	check "claude plugin validate ." "$claude" plugin validate .
+else
+	gap "claude plugin validate ." "claude is not installed"
+fi
 echo
-if [ $bad -eq 0 ]; then echo "ALL PASSED"; else echo "FAILURES above"; fi
-exit $bad
+if [ $bad -ne 0 ]; then
+	echo "FAILURES above${gaps:+; also NOT RUN: ${gaps#, }}"
+elif [ -n "$gaps" ]; then
+	echo "INCOMPLETE: NOT RUN: ${gaps#, }"
+else
+	echo "ALL PASSED"
+fi
+[ $bad -eq 0 ] && [ -z "$gaps" ]
