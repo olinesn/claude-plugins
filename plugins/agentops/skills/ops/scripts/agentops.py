@@ -1369,6 +1369,7 @@ def cmd_metrics(a):
 REVIEW_MODES = {"quick": {("sonnet", "medium")}, "standard": {("opus", "high")},
                 "deep": {("fable", "high"), ("opus", "high")}}
 FINDING_ID = re.compile(r"^R(\d+)\.[A-Z]+\d+$")
+ANY_FINDING = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
 STEP_LINE = re.compile(r"^\[(\d+)\] (.*)$")
 
 
@@ -1386,7 +1387,8 @@ def digest_steps(text):
 
 
 HARNESS_TURNS = ("USER: Base directory for this skill", "USER: Stop hook feedback",
-                 "USER: [Your previous response had no visible output")
+                 "USER: [Your previous response had no visible output",
+                 "USER: Skill /")  # a skill run again in one session: "Skill /x is already loaded above; …"
 
 
 def starts_turn(kind, text):
@@ -1467,28 +1469,58 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
     # back as a message is shown by the app's "Report from subagent" card; the reply says so)
     steps = digest_steps(text)
+    starts = ("CALL Agent", "CALL Skill")  # a review's start: one turn can ask for two
+    names = {str(s.get("description")) for s in subs}
+    calls = [i for i, s in enumerate(steps) if s[1] == "CALL" and s[2].startswith("CALL Agent")
+             and (not names or s[2].partition(": ")[2].split("\n")[0] in names)]
+
+    def report(c):
+        """What came back from the architect call at step c: its result, and a hand-back message after it."""
+        stop = next((i for i in range(c + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])
+                     or steps[i][2].startswith(starts)), len(steps))
+        return "\n".join(s[2] for s in steps[c + 1:stop] if s[1].startswith(("RESULT", "EVENT")))
+
     for k, e in enumerate(evs, 1):
         ids = [str(f.get("id")) for f in (e.get("data") or {}).get("findings") or [] if f.get("id")]
+        # a record the session wrote itself: the command's output holds its event id. One the architect's Stop hook
+        # wrote at the turn's end (architect 0.1.21 on) has no such output: find its review by the architect call,
+        # the k-th one when there is one per record, or else the one whose report holds the record's finding ids.
         rec = next((i for i, s in enumerate(steps) if s[1] == "RESULT" and e.get("id", "-") in s[2]), None)
-        call = None if rec is None else next((i for i in range(rec - 1, -1, -1) if steps[i][1] == "CALL"
-                                              and steps[i][2].startswith("CALL Agent")), None)
+        if rec is not None:
+            call = next((i for i in range(rec - 1, -1, -1) if steps[i][1] == "CALL"
+                         and steps[i][2].startswith("CALL Agent")), None)
+        elif len(calls) == len(evs):
+            call = calls[k - 1]
+        else:
+            hits = [c for c in calls if any(i in report(c) for i in ids)]
+            call = hits[0] if len(hits) == 1 else None
         if call is None:
-            out.append(("??", f"review {k}: its " + ("record" if rec is None else "architect call")
-                        + " isn't in the trace digest"))
+            out.append(("??", f"review {k}: " + ("its architect call isn't in the trace digest" if rec is not None
+                        else f"its record isn't in the trace digest, and its architect call can't be told apart "
+                             f"({len(calls)} architect call(s) for {len(evs)} record(s))")))
             continue
         # the reply to this review runs until the next turn, or the next review's start when one turn asks for two
-        end = next((i for i in range(rec + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])
-                    or steps[i][2].startswith(("CALL Agent", "CALL Skill"))), len(steps))
+        mark = call if rec is None else rec
+        end = next((i for i in range(mark + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])
+                    or steps[i][2].startswith(starts)), len(steps))
         said = [(i, s[2]) for i, s in enumerate(steps[call + 1:end], call + 1) if s[1] == "AGENT"]
+        # and the turn's closing message, the text it ends with, answers every review of that turn: the app keeps
+        # words written beside a command only as a short status update, so a full answer reaches the user there
+        turn_end = next((i for i in range(call + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])),
+                        len(steps))
+        if turn_end - 1 >= end and steps[turn_end - 1][1] == "AGENT":
+            said.append((turn_end - 1, steps[turn_end - 1][2]))
         words = "\n".join(t for _, t in said)
-        handback = any(s[1] == "RESULT" and "delivered to you as a message" in s[2] for s in steps[call + 1:rec])
+        handback = "delivered to you as a message" in next(
+            (s[2] for s in steps[call + 1:] if s[1].startswith("RESULT")), "")
         shown = ("Verdict" in words or "card" in words.lower() or "Report from subagent" in words) if handback \
             else "Verdict" in words
         responded = "executor response" in words.lower()
+        by_id = responded or bool(ANY_FINDING.search(words))  # began answering findings by id
         answered = [i for i in ids if i in words]
         clipped = " …[+" in words  # the digest keeps 1500 characters of a reply: later ids can be cut off
         if ids:
-            all_answered = len(answered) == len(ids) or (responded and clipped)
+            all_answered = len(answered) == len(ids) or (by_id and clipped)
         else:
             all_answered = responded or "no findings" in words.lower()
         how = "handed back; " + ("the reply points to its card" if shown else "the reply never points to it") \
@@ -1502,10 +1534,11 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
             reply = f"answered {', '.join(answered)}"
         else:
             reply = (f"answered {', '.join(answered)}; " if answered else "") + (
-                f"{miss} cut off in the digest after an Executor response" if all_answered else f"never answered {miss}")
+                f"{miss} cut off in the digest after " + ("an Executor response" if responded else "answers by id")
+                if all_answered else f"never answered {miss}")
         out.append(("ok" if said and shown and all_answered else "FAIL", f"review {k} shown: report {how}; {reply}"))
         relay = next((i for i, t in said if "executor response" in t.lower() or any(x in t for x in ids)), None)
-        if relay is not None and relay > rec:
+        if rec is not None and relay is not None and relay > rec:
             out.append(("warn", f"review {k} was recorded (step {rec + 1}) before its relay (step {relay + 1}); "
                                 "the review skill says to record only after showing and answering it"))
 
