@@ -13,6 +13,9 @@ person as it is ("narration" in the block's signature, where the app's thinking 
 a session wrote its answers in one, in the same reply as a Bash call, and the hook held its record four times. Ids in
 a tool call (the record itself, a question card) or in reasoning (a thinking block of any other kind) don't count.
 When it refuses a command that does more than record, it names the other commands, since none of them ran either.
+A report arrives as a hand-back, a task notification or an Agent call's result, never in a file read or another
+tool's output. A command that only writes a recording command into a file (a here-document to a script nothing in
+the command runs) records nothing and isn't held.
 
 Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
 starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
@@ -153,6 +156,90 @@ def without_heredocs(command):
     return "\n".join(out)
 
 
+RECORDING = re.compile(r"\bevent\s+review\.run\b")
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")  # not `<<<`, a here-string
+# commands that read, move or list a file without running it
+NOT_RUN = {"cat", "chmod", "chown", "cp", "diff", "du", "echo", "file", "git", "grep", "head", "less", "ln", "ls",
+           "mv", "printf", "rg", "rm", "sed", "shellcheck", "stat", "tail", "tee", "test", "touch", "wc", "["}
+
+
+def heredocs(command):
+    """The command's lines outside here-document bodies, and each here-document as (the line that starts it, its
+    body)."""
+    outside, docs, end, opener, body = [], [], None, None, []
+    for line in command.split("\n"):
+        if end is not None:
+            if line.strip() == end:
+                docs.append((opener, "\n".join(body)))
+                end = None
+            else:
+                body.append(line)
+            continue
+        outside.append(line)
+        m = HEREDOC.search(line)
+        if m:
+            end, opener, body = m.group(2), line, []
+    if end is not None:
+        docs.append((opener, "\n".join(body)))
+    return outside, docs
+
+
+def simple_commands(text):
+    """Each simple command in shell text, as its words; a rough split at `;`, `&&`, `||`, `|`, `(`, `)` and line ends."""
+    for part in re.split(r"&&|\|\||[;|()\n]|\$\(", text):
+        try:
+            words = shlex.split(part, comments=False)
+        except ValueError:
+            words = part.split()
+        while words and re.match(r"^\w+=", words[0]):  # `VAR=x cmd`
+            words = words[1:]
+        if words:
+            yield words
+
+
+def written_to(opener):
+    """The files a here-document is written to, when the command that starts it only writes it (`cat > f <<'EOF'`,
+    `tee f <<EOF`); None when its body goes to a command, which may run it (`bash <<EOF`, `cat <<EOF | sh`)."""
+    m = HEREDOC.search(opener)
+    line = opener[:m.start()] + "\0" + opener[m.end():]
+    pipeline = next(p for p in re.split(r"&&|\|\||;", line) if "\0" in p).replace("\0", " ")
+    targets = []
+    for stage in pipeline.split("|"):
+        words = re.sub(r"\d*>+&?", " > ", stage).split()
+        while words and re.match(r"^\w+=", words[0]):
+            words = words[1:]
+        if not words or words[0] not in ("cat", "tee"):
+            return None
+        for i, w in enumerate(words[1:], 1):
+            if words[i - 1] == ">" or (words[0] == "tee" and w != ">" and not w.startswith("-")):
+                targets.append(w.strip("'\""))
+    targets = [t for t in targets if t not in ("/dev/null", "/dev/stdout", "/dev/stderr") and not t.isdigit()]
+    return targets or None
+
+
+def would_record(command):
+    """Whether the command would run a recording: `event review.run` outside a here-document's body, or inside one
+    that a command reads (`bash <<EOF`) or that is written to a file the command then runs. A here-document written to
+    a file nothing runs (a script being written, a test's text) records nothing."""
+    if not RECORDING.search(command):
+        return False
+    outside, docs = heredocs(command)
+    rest = "\n".join(outside)
+    if RECORDING.search(rest):
+        return True
+    for opener, body in docs:
+        if not RECORDING.search(body):
+            continue
+        targets = written_to(opener)
+        if targets is None:
+            return True
+        names = {os.path.basename(t) for t in targets}
+        for words in simple_commands(rest):
+            if words[0] not in NOT_RUN and any(os.path.basename(w) in names for w in words):
+                return True  # run as a command, or handed to one (`sh f`, `rig.sh run … -- sh f`)
+    return False
+
+
 def other_commands(command):
     """The commands that run beside the recording in the same Bash call (`gh pr ready 68; ... event review.run`),
     which the hook's refusal stops too. Setting a variable, writing the record or testing a path only serve the
@@ -282,6 +369,22 @@ def agentops_script():
     return max(found, key=version) if found else None
 
 
+def delivered(entry):
+    """The text of a hand-back or a notice the app delivers to the session: a queued command, or the user turn's own
+    text. Not a tool's result: on 18 December a file the session read (dev/live-registry.sh) held a sample report, and
+    the hook took it for the review's."""
+    if entry.get("type") == "attachment":
+        att = entry.get("attachment") or {}
+        return list(strings(att.get("prompt"))) if att.get("type") == "queued_command" else []
+    if entry.get("type") != "user":
+        return []
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return [content]
+    return [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"
+            and isinstance(b.get("text"), str)] if isinstance(content, list) else []
+
+
 def unanswered(ids, transcript, last=""):
     """The ids the session hasn't named in its own words since the review's report arrived, `last` (the turn's
     closing message) included; None if it can't tell."""
@@ -305,7 +408,7 @@ def unanswered(ids, transcript, last=""):
         # where a report can arrive: an Agent call's result, or a hand-back or task notification
         texts = [s for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"
                  and b.get("tool_use_id") in agent_calls for s in strings(b.get("content"))]
-        texts += [s for s in strings(e) if REPORT.search(s)]
+        texts += [s for s in delivered(e) if REPORT.search(s)]
         if any(named(fid, s) for s in texts for fid in ids):
             start = i  # the first place this review's ids show up: its report
             break
@@ -317,7 +420,7 @@ def unanswered(ids, transcript, last=""):
 
 def check(event, tries=4, pause=1.0):
     command = (event.get("tool_input") or {}).get("command") or ""
-    if not re.search(r"\bevent\s+review\.run\b", command):
+    if not would_record(command):
         return None
     session = event.get("session_id")
     records = [(list(dict.fromkeys(ids)), record) for ids, record in records_in(command, event.get("cwd")) if ids]
