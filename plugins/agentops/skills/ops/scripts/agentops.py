@@ -1508,8 +1508,14 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
         # words written beside a command only as a short status update, so a full answer reaches the user there
         turn_end = next((i for i in range(call + 1, len(steps)) if starts_turn(steps[i][1], steps[i][2])),
                         len(steps))
-        if turn_end - 1 >= end and steps[turn_end - 1][1] == "AGENT":
-            said.append((turn_end - 1, steps[turn_end - 1][2]))
+        # the closing message is every AGENT step the turn ends with: a Stop hook's re-prompt or the app's ask for
+        # visible output can add a one-line summary after it (18 December 4:34 PM), so read back past those
+        i = turn_end - 1
+        while i >= end and (steps[i][1] == "AGENT" or (steps[i][1] == "USER" and steps[i][2].startswith(HARNESS_TURNS))):
+            if steps[i][1] == "AGENT":
+                said.append((i, steps[i][2]))
+            i -= 1
+        said.sort()
         words = "\n".join(t for _, t in said)
         handback = "delivered to you as a message" in next(
             (s[2] for s in steps[call + 1:] if s[1].startswith("RESULT")), "")
@@ -1601,18 +1607,22 @@ def cmd_fresh_check(a):
             trace = read_json(p)
     else:
         since = iso(now() - dt.timedelta(days=a.days))
+        best = None
         for t in load_all(reg, "traces", None):
-            if (t.get("updated") or "") < since or not t.get("digest") or \
-                    (trace and t.get("updated", "") <= trace.get("updated", "")):
+            if (t.get("updated") or "") < since or not t.get("digest"):
                 continue
             try:
                 body = get_bytes(reg, t["digest"]).decode(errors="replace")
             except (OSError, ValueError):
                 continue
-            # in the first message only: a session that started or checked the fresh one quotes the marker later on
+            # in the first message only: a session that started or checked the fresh one quotes the marker later on.
+            # The check's own prompt ends "Ref: <marker>"; a session briefed to rerun the check can quote the marker
+            # in its first message too (18 December), so a first message with "Ref: <marker>" comes first
             first = digest_steps(body)[:1]
             if first and a.marker in first[0][2]:
-                trace, text = t, body
+                rank = (f"Ref: {a.marker}" in first[0][2], t.get("updated") or "")
+                if best is None or rank > best:
+                    best, trace, text = rank, t, body
     if not trace:
         sys.exit(f"no trace for {a.session or repr(a.marker)} in the registry yet: the session's hook pushes it at "
                  "the end of each turn, so wait for its turn to end, then run this again")
