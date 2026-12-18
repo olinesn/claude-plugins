@@ -61,6 +61,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 |---|---|
 | `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
 | `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record (a report counts only where one arrives, not in a file read; a command that only mentions a recording command, in a commit message, an `echo`, a grep pattern or a script it writes and doesn't run, isn't held); at the end of the turn, a Stop hook records held reviews in the order they were saved, once the session's messages answer every id, and commits the registry (and pushes it, in a cloud session) |
+| `skills/review/scripts/compare_holds.py` | For changing `answer_check.py`: which past Bash commands that name the recording two versions of it would hold (`origin/main`'s against the checkout's, over `~/.claude/projects`), with each command whose hold changes |
 | `agents/architect.md` | The reviewer's rubric: how it works, its modes, finding ids, what it must do, and the report format |
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |

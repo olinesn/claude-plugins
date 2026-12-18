@@ -474,5 +474,36 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
 
 
+class CompareHolds(unittest.TestCase):
+    """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""
+
+    def test_it_lists_each_command_whose_hold_changes(self):
+        d = tempfile.mkdtemp()
+        record = os.path.join(d, "architect-review-1.json")
+        with open(record, "w") as f:
+            json.dump(RECORD, f)
+        rec = f"python3 agentops.py event review.run --data-file {record}"
+        mention = f"git commit -m \"note {rec}\""
+        os.makedirs(os.path.join(d, "projects", "p"))
+        with open(os.path.join(d, "projects", "p", "s.jsonl"), "w") as f:
+            for e in (calls("Bash", "t1", {"command": rec}), calls("Bash", "t2", {"command": mention}),
+                      calls("Bash", "t3", {"command": mention}),  # the same command twice counts once
+                      calls("Read", "t4", {"file_path": "event review.run"}), calls("Bash", "t5", {"command": "ls"})):
+                f.write(json.dumps(dict(e, cwd=d)) + "\n")
+        base = os.path.join(d, "base.py")  # a version that holds every command naming the recording
+        with open(base, "w") as f:
+            f.write("def would_record(c):\n    return True\n\n"
+                    "def records_in(c, cwd):\n    return [(['R1.C1'], None)]\n")
+        r = subprocess.run([sys.executable, os.path.join(HERE, "compare_holds.py"), "--base", base,
+                            "--projects", os.path.join(d, "projects")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 distinct Bash commands name the recording", r.stdout)
+        self.assertIn("  would_record: base True, new False: 1\n  would_record: base True, new True: 1", r.stdout)
+        self.assertIn("1 change would_record or the hold; 1 change the hold (1 no longer held, 0 newly held)",
+                      r.stdout)
+        self.assertIn("--- base would_record=True held=True; new would_record=False held=False\n    " + mention,
+                      r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
