@@ -891,13 +891,66 @@ class AgentOps(unittest.TestCase):
             record = ["CALL Bash: A=x\npython3 agentops.py event review.run --data-file /tmp/r.json", f"RESULT: {eid}"]
             steps += relay + record if relay_first else record + relay
             steps += ["CALL Bash: edit the script for the next part", "RESULT: ok"]
+        return self.run_fresh_check(sid, steps, reviews, plugins)
+
+    def stop_hook_session(self, reviews, answers=None, clip_at=None, extra_call=False, sid="fresh-2"):
+        """A fresh session whose reviews the architect's Stop hook recorded at the turn's end (architect 0.1.21 on),
+        shaped like trace d48607db's digest (fresh-session check of 18 December): the session's recording command
+        is held, nothing it writes mid-turn reaches the digest beyond the opening line, and the turn ends with a
+        WrapUp call and a closing message that points to the cards and answers each finding by id. answers: the
+        ids the closing message answers (all, by default); clip_at: cut it there, as the digest does at 1,500
+        characters; extra_call: an architect call that failed before review 1, so calls and records don't pair."""
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=sid)
+        steps = ["USER: Write a small script and a test, then run /architect:review quick. Then add an option, "
+                 "and run /architect:review quick again. Ref: fsc-test-1"]
+        for k, r in enumerate(reviews, 1):
+            data = {"architect": "0.2.0", "mode": "quick", "focus": "general review",
+                    "reviewer": {"model": "sonnet", "effort": "medium"},
+                    "findings": [{"id": i, "kind": "tradeoff", "severity": "minor", "confidence": "checked",
+                                  "claim": "c", "verdict": "adopt"} for i in r.get("ids", [])],
+                    "followup": [{"finding": i, "status": "done"} for i in r.get("followup", [])]}
+            self.ops("event", "review.run", "--data", json.dumps(data), env=env)  # the hook's record: no step shows it
+            name = "Architect quick review" + (f" {k}" if k > 1 else "")
+            steps += ["CALL Bash: write the script and its test", "RESULT: OK",
+                      "CALL Skill: architect:review", "RESULT: Launching skill: architect:review",
+                      "USER: Base directory for this skill: /x/architect/0.2.0/skills/review" if k == 1 else
+                      "USER: Skill /architect:review is already loaded above; instructions unchanged. Arguments: quick",
+                      "AGENT: The architect is reviewing the session (quick mode); its report follows when it finishes."]
+            if extra_call and k == 1:
+                steps += [f"CALL Agent: {name}", "RESULT[ERROR]: The agent stopped before it reported."]
+            steps += [f"CALL Agent: {name}",
+                      f'RESULT: This agent\'s report was delivered to you as a message from "a{k}" (its '
+                      "SubagentHandback call). Read it there; it is not repeated here.",
+                      f'EVENT: <agent-message from="a{k}">\n[Subagent hand-back] The text below is the final '
+                      "report of a subagent this session delegated to. …[+2593]",
+                      "CALL Bash: python3 agentops.py event review.run --data-file /tmp/architect-review.json",
+                      "RESULT[ERROR]: PreToolUse:Bash hook error: Not recorded yet, but saved: it will be recorded "
+                      "when this turn ends, once your messages answer each of the review's findings by its id. "
+                      f"Findings {', '.join(r.get('ids', []))} have no answer in your messages since its report "
+                      "arrived. …[+268]"]
+        said = [i for r in reviews for i in r.get("ids", [])] if answers is None else answers
+        closing = ("The script and its test are done, and all tests pass. Both quick architect reviews ran.\n\n"
+                   "**Answers to the review findings**\n\n"
+                   'Both reports are in the "Report from subagent" cards above.\n'
+                   + "\n".join(f"- **{i}**: adopt. Done." for i in said))
+        if clip_at:
+            closing = closing[:clip_at] + f" …[+{len(closing) - clip_at}]"
+        steps += ['CALL WrapUp: {"recap": "Done; both reviews ran."}',
+                  "RESULT: Recorded. Write your closing message now, as the last thing you say this turn.",
+                  f"AGENT: {closing}"]
+        subs = [{"agent_type": "architect:architect", "model": "sonnet", "effort": "medium",
+                 "description": "Architect quick review" + (f" {k}" if k > 1 else ""),
+                 "ran_on": [["claude-sonnet-5-5", "medium", 4]]} for k in range(1, len(reviews) + 1)]
+        return self.run_fresh_check(sid, steps, reviews, None, subs)
+
+    def run_fresh_check(self, sid, steps, reviews, plugins, subagents=None):
         path = os.path.join(self.tmp, "digest.txt")
         open(path, "w").write("".join(f"[{n}] {s}\n" for n, s in enumerate(steps, 1)))
         digest = self.ops("put", path).stdout.strip()
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         trace = {"id": sid, "kind": "session", "host": "cloud", "started": stamp, "updated": stamp, "digest": digest,
                  "plugins": plugins or {"architect@mk": "0.2.0", "agentops@mk": "0.3.0"},
-                 "subagents": [{"agent_type": "architect:architect", "description": "Architect quick review",
+                 "subagents": subagents or [{"agent_type": "architect:architect", "description": "Architect quick review",
                                 "model": r.get("model", "sonnet"), "effort": r.get("effort", "medium"),
                                 "ran_on": [[f"claude-{r.get('model', 'sonnet')}-5-5", r.get("effort", "medium"), 3]]}
                                for r in reviews]}
@@ -972,6 +1025,68 @@ class AgentOps(unittest.TestCase):
         self.assertIn("review 1 shown: report handed back; the reply points to its card; says it had no findings", out)
         self.assertIn("has no findings, so its record carries no number", out)
         self.assertTrue(out.rstrip().endswith("INCOMPLETE"), out)
+
+    def test_fresh_check_judges_reviews_the_stop_hook_recorded_by_the_closing_message(self):
+        # 18 December: both records were written by the architect's Stop hook, so no step held their event ids, and
+        # the check said "its record isn't in the trace digest" for both and ended INCOMPLETE
+        code, out = self.stop_hook_session([{"ids": ["R1.S1", "R1.T1"]},
+                                            {"ids": ["R2.C1"], "followup": ["R1.S1", "R1.T1"]}])
+        self.assertNotIn("isn't in the trace digest", out)
+        self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.S1, R1.T1",
+                      out)
+        self.assertIn("ok   review 2 shown: report handed back; the reply points to its card; answered R2.C1", out)
+        self.assertNotIn("before its relay", out)  # no recording step to order against
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.rstrip().endswith("PASS"), out)
+
+    def test_fresh_check_fails_a_stop_hook_review_the_closing_message_leaves_unanswered(self):
+        code, out = self.stop_hook_session([{"ids": ["R1.S1", "R1.T1"]}, {"ids": ["R2.C1"], "followup": ["R1.S1"]}],
+                                           answers=["R1.S1", "R2.C1"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL review 1 shown: report handed back; the reply points to its card; answered R1.S1; "
+                      "never answered R1.T1", out)
+
+    def test_fresh_check_takes_ids_past_the_digests_cut_as_cut_off(self):
+        # as on 18 December: the digest kept 1,500 characters of the closing message, which answered review 1's
+        # findings by id before the cut, and review 2's after it
+        code, out = self.stop_hook_session([{"ids": ["R1.S1", "R1.T1"]}, {"ids": ["R2.C1"], "followup": ["R1.S1"]}],
+                                           clip_at=230)
+        self.assertIn("ok   review 2 shown: report handed back; the reply points to its card; R2.C1 cut off in the "
+                      "digest after answers by id", out)
+        self.assertEqual(code, 0, out)
+
+    def test_fresh_check_pairs_a_stop_hook_record_with_its_report_when_an_architect_call_failed(self):
+        # three architect calls for two records: each record goes with the call whose report holds its finding ids
+        code, out = self.stop_hook_session([{"ids": ["R1.S1"]}, {"ids": ["R2.C1"], "followup": ["R1.S1"]}],
+                                           extra_call=True)
+        self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.S1", out)
+        self.assertEqual(code, 0, out)
+
+    def test_fresh_check_takes_the_session_whose_first_message_holds_the_marker(self):
+        # 18 December: the session that had run the check quoted the marker in its own trace, updated later, so a
+        # rerun checked that session's real reviews instead, and marked them as tests
+        checker = {"id": "checker-1", "kind": "session", "host": "local"}
+        path = os.path.join(self.tmp, "checker.txt")
+        open(path, "w").write("[1] USER: run the fresh-session check\n"
+                              "[2] CALL Bash: agentops fresh-check --marker fsc-test-1\n[3] RESULT: PASS\n")
+        checker["digest"] = self.ops("put", path).stdout.strip()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        checker["updated"] = checker["started"] = stamp
+        tdir = os.path.join(self.reg, "traces", stamp[:4], stamp[5:7])
+        os.makedirs(tdir, exist_ok=True)
+        json.dump(checker, open(os.path.join(tdir, "checker-1.json"), "w"))
+        self.ops("event", "review.run", "--data", json.dumps(
+            {"architect": "0.2.0", "mode": "standard", "reviewer": {"model": "opus", "effort": "high"},
+             "findings": [{"id": "R1.C1", "kind": "correction", "severity": "minor", "confidence": "checked",
+                           "claim": "c", "verdict": "adopt"}]}), env=dict(self.env, CLAUDE_CODE_SESSION_ID="checker-1"))
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
+        self.assertIn("fresh-session check: session fresh-1", out)
+        self.assertEqual(code, 0, out)
+        marked = [e["data"]["review"] for e in (json.load(open(f)) for f in
+                  glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))) if e["type"] == "review.exclude"]
+        runs = {e["id"]: e["session"] for e in (json.load(open(f)) for f in
+                glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))) if e["type"] == "review.run"}
+        self.assertEqual(sorted(runs[m] for m in marked), ["fresh-1", "fresh-1"])
 
     def test_fresh_check_waits_for_the_trace(self):
         r = self.ops("fresh-check", "--marker", "never-pushed", "--no-pull", check=False)

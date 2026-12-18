@@ -58,7 +58,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
    - It records each review it checked as a test (`review.exclude`, once per review), so they're left out of `agentops reviews`, metrics and retros. They're pushed with this session's next registry sync.
 
 5. **Before calling a FAIL a plugin bug,** read the evidence:
-   - The trace keeps only 1,500 characters of each reply. For a "shown" failure, read the session's full final messages with `list_events` (`kinds: ["assistant"]`), and check that no finding id or Executor response is in the part the digest cut.
+   - The trace keeps only 1,500 characters of each reply. For a "shown" failure, or an `ok` line that says ids were "cut off in the digest", read the session's full final messages with `list_events` (`kinds: ["assistant"]`), and check which finding ids and Executor response are in the part the digest cut.
    - For a "plugins behind" failure, check whether a merge landed after the session started.
 
 6. **Archive the session** with `archive_session` once you have the result. Don't run anything else in it.
@@ -78,12 +78,18 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 | Two `review.run` records for the session | Fewer or more | A review that wasn't recorded |
 | Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1 | The next review numbered 1 again |
 | Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.18, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
-| Shown and answered | After the report arrived, the reply before the turn's next step neither points to the report card (or pastes the report) nor answers each finding id | A report recorded without being shown; findings not answered by id |
+| Shown and answered | After the report arrived, neither the reply before the next review's start nor the turn's closing message points to the report card (or pastes the report) and answers each finding id | A report recorded without being shown; findings not answered by id |
 | Recorded after the relay | **warn**: recorded before the reply that answers it (the review skill says to record last) | The order the review skill asks for |
 | Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch | A cached container's stale plugins |
 | Cloud | **warn**: the session wasn't a cloud session | The cloud checkout and setup script went untested |
 
 A review with no findings carries no number in its record, so with no findings at all the result is INCOMPLETE. Run it again: the task gives the reviews something to find.
+
+How "shown" finds each review:
+- **A record the session wrote** (its recording command printed the event id): the architect call before that output.
+- **A record the architect's Stop hook wrote at the turn's end** (architect 0.1.21 on): nothing in the trace prints its id. It goes with the k-th architect call when there is one call per record. Otherwise it goes with the one call whose report, or the held-record note after it, names the record's finding ids. With neither, the line is `??`.
+- **The turn's closing message** counts as part of the reply to every review of that turn. The app keeps words written beside a command only as a short status update, so the closing message is where a full answer reaches the user.
+- **Ids past the digest's cut:** the trace keeps 1,500 characters of each message. A reply cut there after it began answering by id (or after an Executor response) counts the ids past the cut as answered, and says so ("cut off in the digest"). Step 5 says how to confirm them.
 
 ## Why it works this way
 
