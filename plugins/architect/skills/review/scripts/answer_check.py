@@ -167,9 +167,9 @@ NOT_RUN = {"cat", "chmod", "chown", "cp", "diff", "du", "echo", "file", "git", "
            "mv", "printf", "rg", "rm", "sed", "shellcheck", "stat", "tail", "tee", "test", "touch", "wc", "["}
 # commands that can be handed a recording command's text (an argument, a here-document) without running it
 MENTION = NOT_RUN | {"gh"}
-KEYWORDS = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time"}
+KEYWORDS = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "esac"}
 ASSIGN = re.compile(r"^\w+(\[[^]]*\])?\+?=")
-OPERATOR = re.compile(r"&&|\|\||;;|\|&|[;&|\n]")
+OPERATOR = re.compile(r"&&|\|\||;;&|;;|;&|\|&|[;&|\n]")
 REDIRECT = re.compile(r"\d*(&>>|&>|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<)")
 QUIET = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")
 
@@ -186,10 +186,12 @@ class Cmd:
 class Shell:
     """A rough reading of a Bash command, enough to tell which command each piece of text goes to: quotes, `$( )`,
     backticks, here-documents (also inside `$( )`, as in `git commit -m "$(cat <<'EOF' … EOF)"`), here-strings,
-    redirections, pipes and command lists. Raises ValueError (or IndexError) on text it can't read."""
+    redirections, pipes, command lists and `case` patterns. Raises ValueError (or IndexError) on text it can't
+    read."""
 
     def __init__(self, text):
         self.s, self.i, self.pending, self.commands = text, 0, [], []
+        self.cases, self.pattern = 0, False  # open `case … esac`s, and whether a pattern (`a|b)`) comes next
 
     def script(self, end=None):
         """The pipelines (lists of Cmd) up to `end` (`)` or a backtick), or to the end of the text."""
@@ -210,6 +212,10 @@ class Shell:
             elif c == "#":  # a comment, to the line's end
                 nl = s.find("\n", self.i)
                 self.i = len(s) if nl < 0 else nl
+            elif self.pattern and c in "()":  # a `case` pattern's brackets: the pattern is no command
+                self.i += 1
+                if c == ")":
+                    self.pattern, cmd = False, Cmd()
             elif c == "(" or s.startswith(("<(", ">("), self.i):  # a subshell or a process substitution
                 self.i += 1 if c == "(" else 2
                 cmd.words.append("\0")
@@ -227,10 +233,18 @@ class Shell:
                     if pipe:
                         out.append(pipe)
                     pipe = []
+                if op in (";;", ";&", ";;&") and self.cases:
+                    self.pattern = True
                 if op == "\n":
                     self.bodies()
             else:
                 word, subs, _ = self.word(end)
+                head = [w for w in cmd.words if w not in KEYWORDS]  # `do case $x in`
+                if word == "esac" and self.cases and not head:
+                    self.cases, self.pattern = self.cases - 1, False
+                elif word == "in" and len(head) == 2 and head[0] == "case":
+                    self.cases, self.pattern, cmd = self.cases + 1, True, Cmd()
+                    continue
                 cmd.words.append(word)
                 cmd.subs.extend(subs)
         self.close(cmd, pipe)

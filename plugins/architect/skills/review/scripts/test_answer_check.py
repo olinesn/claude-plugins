@@ -230,7 +230,10 @@ class AnswerCheck(unittest.TestCase):
                         f"gh pr create --draft --title t --body \"$(cat <<'EOF'\n## Change\n{rec}\nEOF\n)\"",
                         f"grep -n \"{rec}\" answer_check.py | head -3  # {rec}",
                         f"printf '%s\\n' \"{rec}\" | grep -c review",
-                        f"git commit -F - <<'EOF'\n{rec}\nEOF"):
+                        f"git commit -F - <<'EOF'\n{rec}\nEOF",
+                        # the architect's review of #74: a `case` pattern's `)` made the command unreadable, so held
+                        f"for x in a b; do case $x in a|b) echo $x;; (c) :;; esac; done; git commit -m \"note {rec}\"",
+                        f"case \"$1\" in\n  -h) echo \"{rec}\" ;;\n  *) true ;;\nesac"):
             with self.subTest(command[:50]):
                 self.assertFalse(answer_check.would_record(command))
                 self.assertIsNone(self.hook(unanswered, command=command))
@@ -250,6 +253,7 @@ class AnswerCheck(unittest.TestCase):
                         f"(cd {self.dir} && {rec})",
                         f"if true; then {rec}; fi",
                         f"x=$({rec})",
+                        f"case $1 in run) {rec};; esac",
                         f"echo \"unclosed {rec}"):  # can't be read: held
             with self.subTest(command[:50]):
                 self.assertTrue(answer_check.would_record(command))
