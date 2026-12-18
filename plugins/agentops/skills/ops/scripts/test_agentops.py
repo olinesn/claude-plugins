@@ -1062,6 +1062,32 @@ class AgentOps(unittest.TestCase):
         self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.S1", out)
         self.assertEqual(code, 0, out)
 
+    def test_fresh_check_takes_the_session_whose_first_message_holds_the_marker(self):
+        # 18 December: the session that had run the check quoted the marker in its own trace, updated later, so a
+        # rerun checked that session's real reviews instead, and marked them as tests
+        checker = {"id": "checker-1", "kind": "session", "host": "local"}
+        path = os.path.join(self.tmp, "checker.txt")
+        open(path, "w").write("[1] USER: run the fresh-session check\n"
+                              "[2] CALL Bash: agentops fresh-check --marker fsc-test-1\n[3] RESULT: PASS\n")
+        checker["digest"] = self.ops("put", path).stdout.strip()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        checker["updated"] = checker["started"] = stamp
+        tdir = os.path.join(self.reg, "traces", stamp[:4], stamp[5:7])
+        os.makedirs(tdir, exist_ok=True)
+        json.dump(checker, open(os.path.join(tdir, "checker-1.json"), "w"))
+        self.ops("event", "review.run", "--data", json.dumps(
+            {"architect": "0.2.0", "mode": "standard", "reviewer": {"model": "opus", "effort": "high"},
+             "findings": [{"id": "R1.C1", "kind": "correction", "severity": "minor", "confidence": "checked",
+                           "claim": "c", "verdict": "adopt"}]}), env=dict(self.env, CLAUDE_CODE_SESSION_ID="checker-1"))
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
+        self.assertIn("fresh-session check: session fresh-1", out)
+        self.assertEqual(code, 0, out)
+        marked = [e["data"]["review"] for e in (json.load(open(f)) for f in
+                  glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))) if e["type"] == "review.exclude"]
+        runs = {e["id"]: e["session"] for e in (json.load(open(f)) for f in
+                glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))) if e["type"] == "review.run"}
+        self.assertEqual(sorted(runs[m] for m in marked), ["fresh-1", "fresh-1"])
+
     def test_fresh_check_waits_for_the_trace(self):
         r = self.ops("fresh-check", "--marker", "never-pushed", "--no-pull", check=False)
         self.assertNotEqual(r.returncode, 0)

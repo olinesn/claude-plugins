@@ -1609,7 +1609,9 @@ def cmd_fresh_check(a):
                 body = get_bytes(reg, t["digest"]).decode(errors="replace")
             except (OSError, ValueError):
                 continue
-            if a.marker in body:
+            # in the first message only: a session that started or checked the fresh one quotes the marker later on
+            first = digest_steps(body)[:1]
+            if first and a.marker in first[0][2]:
                 trace, text = t, body
     if not trace:
         sys.exit(f"no trace for {a.session or repr(a.marker)} in the registry yet: the session's hook pushes it at "
