@@ -125,11 +125,12 @@ class TrialMerge(unittest.TestCase):
             f.write("a change\n")
         subprocess.run(git + ["-C", work, "add", "-A"], check=True)
         subprocess.run(git + ["-C", work, "commit", "-q", "-m", "pr 1"], check=True)
-        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        subprocess.run(git + ["init", "-q", "--bare", origin], check=True)  # HEAD -> main, as the push below
         subprocess.run(["git", "-C", work, "push", "-q", origin, "main:refs/heads/main", "pr1:refs/pull/1/head"],
                        check=True)
         self.clone = os.path.join(self.dir, "clone")
-        subprocess.run(["git", "clone", "-q", origin, self.clone], check=True)
+        # by name: a git whose default branch is master (CI's runners) would leave the clone with no files
+        subprocess.run(["git", "clone", "-q", "-b", "main", origin, self.clone], check=True)
         self.home = os.path.join(self.dir, "home")
         self.bin = os.path.join(self.dir, "bin")
         os.makedirs(self.home)
