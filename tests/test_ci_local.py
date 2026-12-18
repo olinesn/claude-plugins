@@ -153,13 +153,14 @@ class TrialMerge(unittest.TestCase):
         if os.path.exists(self.log):
             with open(self.log) as f:
                 calls = f.read().splitlines()
-        return r.returncode, r.stdout.strip().splitlines(), calls
+        self.stderr = r.stderr
+        return r.returncode, r.stdout.strip().splitlines() or ["(no output) stderr: " + r.stderr[-1500:]], calls
 
     def test_it_runs_ruff_through_uvx_on_the_merged_tree(self):
         self.fake("uvx")
         self.fake("claude")
         code, lines, calls = self.run_it()
-        self.assertIn("#1: merged", lines)
+        self.assertIn("#1: merged", lines, self.stderr[-1500:])
         self.assertIn("uvx ruff@0.17.6 check -q .", calls)
         self.assertEqual((code, lines[-1]), (0, "CLEAN"), lines)
 
