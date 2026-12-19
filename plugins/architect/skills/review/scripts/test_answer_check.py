@@ -16,6 +16,10 @@ RECORD = {"architect": "0.1.17", "mode": "quick", "focus": "general review",
                         "claim": "a claim", "verdict": "adopt"} for i in IDS],
           "followup": [{"finding": "R0.C9", "status": "done"}]}
 REPORT = "## Findings\n**R1.C1** one\n**R1.S1** two\n**R1.T1** three"
+# agentops' refusal when this machine has no registry (registry_path() in agentops.py), and agentops itself
+NO_REGISTRY = "no registry: run `agentops init --remote <git url>` first"
+AGENTOPS = os.path.normpath(os.path.join(HERE, "..", "..", "..", "..", "agentops", "skills", "ops", "scripts",
+                                         "agentops.py"))
 ANSWER = "## Executor response\n- **R1.C1**: adopt.\n- **R1.S1**: decline, because.\n- **R1.T1**: needs your call."
 
 
@@ -333,7 +337,9 @@ class AnswerCheck(unittest.TestCase):
     # --- a held record is saved, and recorded when the turn ends (17 December fresh-session check: a session with
     # one turn answered every finding only in its closing message, after its last command, and nothing was recorded)
 
-    def stop(self, entries, last="", active=False, agentops_exit=0, cloud=False):
+    def stop(self, entries, last="", active=False, refusal=None, cloud=False, agentops=None, **env_vars):
+        """Run the Stop hook. agentops is a stand-in unless one is given; the stand-in refuses each record with
+        `refusal`, as agentops does (its text on stderr, exit 1), when that is set."""
         path = os.path.join(self.dir, "t.jsonl")
         with open(path, "w") as f:
             f.write("".join(json.dumps(e) + "\n" for e in entries))
@@ -342,20 +348,21 @@ class AnswerCheck(unittest.TestCase):
             # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call is
             # logged with the session id it was given
             f.write("import os, sys, shutil\n"
+                    f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + ' session='"
+                    " + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + '\\n')\n"
+                    f"if {refusal!r} and sys.argv[1] == 'event':\n"
+                    f"    sys.exit({refusal!r})\n"
                     "if sys.argv[1] == 'event':\n"
                     "    data = open(sys.argv[sys.argv.index('--data-file') + 1]).read()\n"
                     f"    shutil.copy(sys.argv[sys.argv.index('--data-file') + 1], {os.path.join(self.dir, 'recorded.json')!r})\n"
-                    f"    open({os.path.join(self.dir, 'all.jsonl')!r}, 'a').write(data.strip() + '\\n')\n"
-                    f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + ' session='"
-                    " + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + '\\n')\n"
-                    f"print('review.run not recorded: claim too long') if {agentops_exit} and sys.argv[1] == 'event' "
-                    "else None\n"
-                    f"sys.exit({agentops_exit} if sys.argv[1] == 'event' else 0)\n")
+                    f"    open({os.path.join(self.dir, 'all.jsonl')!r}, 'a').write(data.strip() + '\\n')\n")
         event = {"hook_event_name": "Stop", "session_id": "s1", "transcript_path": path, "cwd": self.dir,
                  "last_assistant_message": last, "stop_hook_active": active}
-        env = dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending, "ARCHITECT_AGENTOPS": fake})
+        env = dict(os.environ, **{PAUSE: "0.01", PENDING: self.pending, "ARCHITECT_AGENTOPS": agentops or fake})
         env.pop("CLAUDE_CODE_REMOTE", None)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
+        env.pop("AGENTOPS_REGISTRY", None)
+        env.update(env_vars)
         if cloud:
             env["CLAUDE_CODE_REMOTE"] = "true"
         r = subprocess.run([sys.executable, CHECK, "stop"], input=json.dumps(event), capture_output=True, text=True,
@@ -401,10 +408,61 @@ class AnswerCheck(unittest.TestCase):
 
     def test_an_agentops_refusal_is_passed_on(self):
         self.held_then_saved()
-        out = self.stop(started() + [hand_back(REPORT)], last=ANSWER, agentops_exit=1)
+        out = self.stop(started() + [hand_back(REPORT)], last=ANSWER, refusal="review.run not recorded: claim too long")
         self.assertEqual(out["decision"], "block")
         self.assertIn("claim too long", out["reason"])
         self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 1)
+
+    def test_a_record_refused_for_no_registry_waits_without_blocking(self):
+        # 19 December, a cloud session with no agent registry: agentops refused the saved record for that at six turn
+        # ends in a row, and each one blocked the turn's end asking for a fix the session couldn't make
+        self.held_then_saved()
+        turn1 = started() + [hand_back(REPORT), says("Recording it.")]
+        turn2 = turn1 + [says(ANSWER), user("thanks, now the docs"), says("Docs updated.")]
+        self.assertIsNone(self.stop(turn1, last=ANSWER, refusal=NO_REGISTRY))
+        self.assertIsNone(self.stop(turn2, last="Docs updated.", refusal=NO_REGISTRY))  # and the next turn's end
+        self.assertEqual(len(os.listdir(os.path.join(self.pending, "s1"))), 1)  # kept, for when there is one
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+        # once a registry is set up, the next turn's end records it
+        self.assertIn("recorded review R1", self.stop(turn2, last="Docs updated.")["systemMessage"])
+        self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f), RECORD)
+
+    @unittest.skipUnless(os.path.exists(AGENTOPS), "agentops isn't in this checkout")
+    def test_with_agentops_itself_a_record_missing_a_field_still_blocks(self):
+        # agentops' own messages, not a stand-in's. It looks for the registry before it reads the record, so a record
+        # missing a field waits quietly too while there is none, and blocks as before once there is one. A refusal
+        # that quotes agentops' no-registry line in a field (findings[1]'s verdict) isn't taken for that refusal
+        bad = json.loads(json.dumps(RECORD))
+        del bad["findings"][0]["claim"]
+        bad["findings"][1]["verdict"] = NO_REGISTRY
+        with open(self.file, "w") as f:
+            json.dump(bad, f)
+        self.held_then_saved()
+        saved = os.path.join(self.pending, "s1", os.listdir(os.path.join(self.pending, "s1"))[0])
+        entries = started() + [hand_back(REPORT), says("Recording it.")]
+        home, registry = os.path.join(self.dir, "agentops-home"), os.path.join(self.dir, "registry")
+        git = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.assertIsNone(self.stop(entries, last=ANSWER, agentops=AGENTOPS, AGENTOPS_HOME=home))  # no registry
+        self.assertTrue(os.path.exists(saved))
+        subprocess.run(["git", "init", "-q", registry], check=True)
+        out = self.stop(entries, last=ANSWER, agentops=AGENTOPS, AGENTOPS_HOME=home, AGENTOPS_REGISTRY=registry, **git)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("agentops: review.run not recorded. Missing: findings[0].claim. Wrong: findings[1].verdict",
+                      out["reason"])
+        self.assertIn(f"Fix the file, then run `python3 {AGENTOPS} event review.run --data-file {saved}`", out["reason"])
+        self.assertTrue(os.path.exists(saved))
+        with open(saved, "w") as f:  # the session fixes the file
+            json.dump(RECORD, f)
+        out = self.stop(entries, last=ANSWER, agentops=AGENTOPS, AGENTOPS_HOME=home, AGENTOPS_REGISTRY=registry, **git)
+        self.assertIn("recorded review R1", out["systemMessage"])
+        self.assertFalse(os.path.exists(saved))
+        events = [os.path.join(d, n) for d, _, names in os.walk(os.path.join(registry, "events")) for n in names]
+        self.assertEqual(len(events), 1)
+        with open(events[0]) as f:
+            recorded = json.load(f)
+        self.assertEqual((recorded["type"], recorded["session"], recorded["data"]), ("review.run", "s1", RECORD))
 
     def test_a_command_let_through_later_clears_the_saved_record(self):
         # the session answered and ran the command itself: the record must not be written a second time
