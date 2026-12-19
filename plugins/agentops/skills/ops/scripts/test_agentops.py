@@ -535,6 +535,20 @@ class AgentOps(unittest.TestCase):
                       "1.5 unique and upheld per audit; opus at high:", text)
         self.assertIn("- Reviewer ?, opus at high: 3 of 4 upheld, 1 overturned, 2 unique and upheld", text)
 
+    def test_an_outside_opinion_is_graded_by_its_name(self):
+        # where the machine runs an outside opinion, an audit grades it as a third reviewer: its name as the model,
+        # "outside" as the effort, so a retro can say whether a local open-weight model is worth its time
+        f, g = self.finding, {"findings": 4, "upheld": 2, "overturned": 1, "unique_upheld": 1}
+        self.record_review(self.env, [f("R1.C1", "adopt", "pin the parser")], mode="audit",
+                           reviewer={"model": "fable", "effort": "xhigh"},
+                           grades=[dict(g, reviewer="A", model="fable", effort="high"),
+                                   dict(g, reviewer="B", model="opus", effort="high"),
+                                   dict(g, reviewer="C", model="gpt-oss:120b", effort="outside")])
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        self.assertEqual(sorted(out["summary"]["reviewer_grades"]),
+                         ["fable at high", "gpt-oss:120b (outside opinion)", "opus at high"])
+        self.assertIn("- Reviewer C, gpt-oss:120b, the outside opinion: 2 of 4 upheld", self.ops("reviews").stdout)
+
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         self.ops("hook", "end", stdin="{}", env=env)
@@ -1101,6 +1115,18 @@ class AgentOps(unittest.TestCase):
                       "high and opus at high", out)
         self.assertIn("FAIL arbiter 'Audit 1 arbiter' asked for fable at xhigh, ran on claude-fable-5-2 at high", out)
 
+    def test_fresh_check_takes_one_outside_opinions_grade_on_top(self):
+        outside = {"reviewer": "C", "model": "gpt-oss:120b", "effort": "outside", "findings": 2, "upheld": 1,
+                   "overturned": 0, "unique_upheld": 1}
+        code, out = self.audit_session([{"ids": ["R1.C1"]}, {"ids": ["R2.C1"], "followup": ["R1.C1"]}],
+                                       grades=self.GRADES + [outside])
+        self.assertIn("ok   review 1 grades its reviewers:", out)
+        self.assertIn("C gpt-oss:120b at outside: 1 of 2 upheld", out)
+        code, out = self.audit_session([{"ids": ["R1.C1"]}, {"ids": ["R2.C1"], "followup": ["R1.C1"]}],
+                                       grades=self.GRADES + [outside, dict(outside, reviewer="D")])
+        # two outside grades: the records these calls add are reviews 3 and 4 of the same session
+        self.assertRegex(out, r"FAIL review 3 grades its reviewers: .*; D gpt-oss:120b at outside")
+
     def test_fresh_check_passes_two_reviews_numbered_shown_and_answered(self):
         code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
         self.assertEqual(code, 0, out)
@@ -1335,6 +1361,8 @@ class FreshCheckRules(unittest.TestCase):
         self.assertEqual(arbiter.groups(), self.ops.ARBITER)
         agent = open(os.path.join(os.path.dirname(skill), "..", "..", "agents", "arbiter.md")).read()
         self.assertEqual(re.findall(r"^(?:model|effort): (\w+)$", agent, re.M), list(self.ops.ARBITER))
+        # read-only, with no shell: it can't run digest.py --audit-key, and the blind hook covers what it reads
+        self.assertEqual(re.search(r"^tools: (.*)$", agent, re.M).group(1), "Read, Grep, Glob")
 
     def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
         steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")

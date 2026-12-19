@@ -1071,7 +1071,8 @@ EVENT_SHAPES = {
     "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep|audit", "focus": "<text>" (optional), '
                   '"reviewer": {"model", "effort"} (in an audit, the arbiter), "second_opinion": {...} (deep only), '
                   '"grades": [{"reviewer": "A", "model", "effort", "findings": n, "upheld": n, "overturned": n, '
-                  '"unique_upheld": n}] (audit only: one per reviewer the arbiter judged), "findings": [{"id": "R1.C1", '
+                  '"unique_upheld": n}] (audit only: one per reviewer the arbiter judged; an outside opinion\'s has its name as '
+                  'model and "outside" as effort), "findings": [{"id": "R1.C1", '
                   '"kind": "correction|speedup|tradeoff|question|model|reusable", "severity": "critical|important|minor", '
                   '"confidence": "checked|inferred", "claim": "<one line>", "verdict": "adopt|decline|needs-your-call"}], '
                   '"followup": [{"finding": "<id>", "status": "done|not done|not followed|answered|still open|moot"}] '
@@ -1291,6 +1292,7 @@ def review_records(reg, days=None):
 
 
 GRADE_COUNTS = ("findings", "upheld", "overturned", "unique_upheld")
+OUTSIDE = "outside"  # an outside opinion's grade has this as its effort, and the reviewer's name as its model
 
 
 def reviewer_grades(records):
@@ -1302,7 +1304,9 @@ def reviewer_grades(records):
         for g in r.get("grades") or []:
             if not isinstance(g, dict):
                 continue
-            c = out.setdefault(f"{g.get('model', '?')} at {g.get('effort', '?')}", dict.fromkeys(("audits",) + GRADE_COUNTS, 0))
+            who = (f"{g.get('model', '?')} (outside opinion)" if g.get("effort") == OUTSIDE
+                   else f"{g.get('model', '?')} at {g.get('effort', '?')}")
+            c = out.setdefault(who, dict.fromkeys(("audits",) + GRADE_COUNTS, 0))
             c["audits"] += 1
             for k in GRADE_COUNTS:
                 c[k] += g.get(k) if isinstance(g.get(k), int) else 0
@@ -1367,7 +1371,9 @@ def cmd_reviews(a):
                  + (f" · {r['focus']}" if r.get("focus") else ""))
         for g in r.get("grades") or []:
             if isinstance(g, dict):
-                L.append(f"- Reviewer {g.get('reviewer', '?')}, {g.get('model', '?')} at {g.get('effort', '?')}: "
+                who = (f"{g.get('model', '?')}, the outside opinion" if g.get("effort") == OUTSIDE
+                       else f"{g.get('model', '?')} at {g.get('effort', '?')}")
+                L.append(f"- Reviewer {g.get('reviewer', '?')}, {who}: "
                          f"{g.get('upheld')} of {g.get('findings')} upheld, {g.get('overturned')} overturned, "
                          f"{g.get('unique_upheld')} unique and upheld")
         for f in r["findings"]:
@@ -1523,7 +1529,10 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
             grades = [g for g in d.get("grades") or [] if isinstance(g, dict)]
             got = sorted((w for g in grades for w in reviewer_want
                           if model_matches(w[0], g.get("model")) and g.get("effort") == w[1]))
-            ok = got == sorted(reviewer_want) and len(grades) == len(reviewer_want) and all(
+            # where the machine also ran an outside opinion, its grade comes on top: at most one, effort "outside"
+            outside = [g for g in grades if g.get("effort") == OUTSIDE]
+            ok = got == sorted(reviewer_want) and len(grades) - len(outside) == len(reviewer_want) \
+                and len(outside) <= 1 and all(
                 isinstance(g.get(n), int) for g in grades for n in GRADE_COUNTS)
             out.append(("ok" if ok else "FAIL", f"review {k} grades its reviewers: " + ("; ".join(
                 f"{g.get('reviewer', '?')} {g.get('model')} at {g.get('effort')}: {g.get('upheld')} of "
