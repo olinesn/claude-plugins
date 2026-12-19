@@ -574,8 +574,8 @@ def model_advice(cache=None):
     cache = cache or os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache")
     found = glob.glob(os.path.join(cache, "*", "architect", "*", "skills", "review", "model-guide.md"))
 
-    def version(p):
-        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-5])]
+    def version(p):  # <cache>/<marketplace>/architect/<version>/skills/review/model-guide.md
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-4])]
     for p in sorted(found, key=version, reverse=True)[:1]:
         try:
             with open(p, encoding="utf-8") as f:

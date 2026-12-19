@@ -480,6 +480,18 @@ class Setup(unittest.TestCase):
             with mock.patch.dict(os.environ, {"AGENTOPS_REGISTRY": checkout}):
                 self.assertEqual(L.registry_path(), checkout)  # AGENTOPS_REGISTRY comes first
 
+    def test_the_newest_installed_agentops_records(self):
+        for version in ("0.1.9", "0.1.22"):
+            d = os.path.join(self.tmp, ".claude", "plugins", "cache", "olinesn-tools", "agentops", version, "skills",
+                             "ops", "scripts")
+            os.makedirs(d)
+            open(os.path.join(d, "agentops.py"), "w").close()
+        real = L.glob.glob
+        with mock.patch.dict(os.environ, {"HOME": self.tmp, "USERPROFILE": self.tmp, "LOOPGUARD_AGENTOPS": ""}):
+            for order in (False, True):
+                with mock.patch.object(L.glob, "glob", lambda pat, order=order: sorted(real(pat), reverse=order)):
+                    self.assertIn(os.sep + "0.1.22" + os.sep, L.agentops_script())
+
     def test_the_model_advice_follows_the_newest_installed_guide(self):
         self.assertEqual(L.model_advice(self.tmp), L.MODEL_ADVICE)  # no architect installed: the copy
         for version, advice in (("0.1.9", "Old advice"), ("0.1.30", "Step up: Opus 6 at Max")):
@@ -488,7 +500,10 @@ class Setup(unittest.TestCase):
             with open(os.path.join(d, "model-guide.md"), "w") as f:
                 f.write("| Work | Model | Why |\n|---|---|---|\n"
                         f"| Debugging after two or three failed tries | {advice} | Going around in circles |\n")
-        self.assertEqual(L.model_advice(self.tmp), "Opus 6 at Max")
+        real = L.glob.glob
+        for order in (False, True):  # whatever order the folders are listed in
+            with mock.patch.object(L.glob, "glob", lambda pat, order=order: sorted(real(pat), reverse=order)):
+                self.assertEqual(L.model_advice(self.tmp), "Opus 6 at Max")
         guide = os.path.join(self.tmp, "olinesn-tools", "architect", "0.1.30", "skills", "review", "model-guide.md")
         with open(guide, "w") as f:
             f.write("a guide with no such row\n")
