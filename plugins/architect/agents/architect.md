@@ -60,6 +60,8 @@ Report this first, under "Since the last review". Keep it to the items that were
 - Building things the goal does not need: extra features, early abstraction, polish the user did not ask for.
 - A missing reusable piece: if this task will recur in the user's tool-building, what script, template or check would make the next run fast?
 
+- **Large prompts:** calls that start above about 100k tokens (the digest's prompt-size line). Say what fills them: a long CLAUDE.md or memory file (check their sizes), a large file read early, a long brief. Every call re-reads it, so say what trimming it would save.
+
 For each one, estimate what it saves: steps, minutes, or "removes a class of rework". Skip savings too small to matter.
 
 **3b. Model and effort.** The digest header gives the model and effort the main session ran on, and each subagent line gives its own (the app's labels are Low, Medium, High, Extra and Max; the transcript's are `low`, `medium`, `high`, `xhigh` and `max`). Split the session into the phases it went through, and compare each with the model guide. Report only a mismatch that matters: a hard step (an open design question, debugging that went around in circles, a plan that is costly to undo) on too little model or effort, or a long run of routine work (reading, searching, CI and pull request upkeep, writing descriptions) on far more than it needed. Say what the switch would buy: fewer rounds, less waiting, or a smaller share of the user's usage limits. If the settings the user chose in the app don't match what the digest shows, say so; that is worth knowing either way. Then recommend a model and effort for **the session's next phase**.
@@ -72,6 +74,8 @@ The table of starting points is `model-guide.md`, one folder above the digest sc
 - **Assumptions:** what has to be true for this approach to work? Has the executor checked it? What happens if it is false?
 - **Narrowed scope:** did the executor quietly redefine the task into something easier, or into something bigger?
 - **Verification:** how would anyone know this works? Was it checked under realistic conditions, or only by the executor saying it is done?
+- **Estimates:** when the plan states money, token or call-count estimates, compare each assumption with what the digest measured (tokens, list-price cost and calls per model and effort, prompt sizes, the subagents' cost). Flag each rate that is assumed rather than measured, and give the measured one.
+- **Context fit:** when the plan hands work to other agents or subagents, check that each one's instructions plus the files it must work from fit its model's context window with room to work. Name the window (the model guide lists them) and the sizes you measured. One that doesn't fit is summarized mid-task and loses its instructions.
 - **Failure and edge cases:** inputs, environments, scale, concurrency or the second user's experience that nobody addressed.
 - **Lock-in:** what will be hard to change later because of this choice?
 - **Who decides:** did the executor make a call that belonged to the user, such as a product choice, a cost or a public-facing action?

@@ -123,6 +123,57 @@ class DigestTest(unittest.TestCase):
         # the fixture's own replies carry no model: reported as unknown, not dropped
         self.assertIn("? at ? effort", header[0])
 
+    def test_tokens_cost_and_prompt_size_reported(self):
+        # 19 December: a plan's cost estimate assumed 400 calls a day where the session showed 124, and no reviewer
+        # could check it: the digest had no tokens or cost. Each line of one reply repeats its usage
+        def reply(t, msg_id, model, usage):
+            return json.dumps({"type": "assistant", "timestamp": t, "effort": "high",
+                               "message": {"id": msg_id, "role": "assistant", "model": model, "content": "r",
+                                           "usage": usage}})
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        lines = open(proj).read().splitlines() + [
+            # 100 in at $4, 20k 1-hour writes at $8, 1k out at $20: $0.1804
+            reply("2026-01-01T00:50:00Z", "m1", "claude-opus-5-5", {
+                "input_tokens": 100, "cache_creation_input_tokens": 20000, "output_tokens": 1000,
+                "cache_creation": {"ephemeral_1h_input_tokens": 20000, "ephemeral_5m_input_tokens": 0}}),
+            # two lines of one reply, output still growing: 2 in, 1k 5-minute writes at $5, 150k reads at $0.20,
+            # 2k out: $0.075008
+            reply("2026-01-01T00:51:00Z", "m2", "claude-opus-5-5", {
+                "input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 150000,
+                "output_tokens": 500}),
+            reply("2026-01-01T00:51:01Z", "m2", "claude-opus-5-5", {
+                "input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 150000,
+                "output_tokens": 2000}),
+            # Haiku over 100k: 150k reads at $0.05 and 10k out at $2.50 is $0.0325 (under-100k prices: $0.0065)
+            reply("2026-01-01T00:52:00Z", "m3", "claude-haiku-5-5", {
+                "input_tokens": 0, "cache_read_input_tokens": 150000, "output_tokens": 10000}),
+            # a model the table doesn't price, with no tokens: not counted against the total
+            reply("2026-01-01T00:53:00Z", "m4", "<synthetic>", {"input_tokens": 0, "output_tokens": 0})]
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+        sub = os.path.join(self.home, ".claude", "projects", "-b", SID, "subagents", "agent-z")
+        write(sub + ".jsonl", [msg("user", "Mode: deep", "2026-01-01T00:54:00Z", True),
+                               reply("2026-01-01T00:55:00Z", "s1", "claude-opus-5-5",
+                                     {"cache_read_input_tokens": 100000, "output_tokens": 1000})], time.time() + 6)
+        with open(sub + ".meta.json", "w") as f:
+            json.dump({"agentType": "architect:architect", "description": "Architect review"}, f)
+        out = self.run_digest().stdout
+        cost = [line for line in out.splitlines() if line.startswith("tokens and cost (main session")]
+        self.assertTrue(cost, out[:2000])
+        self.assertIn("checked 19 December 2026", cost[0])
+        self.assertIn("claude-opus-5-5 at high: 2 calls; input 102, cache write 21.0k (1-hour 20.0k), "
+                      "cache read 150k, output 3.0k tokens; $0.26", cost[0])
+        self.assertIn("claude-haiku-5-5 at high: 1 calls; input 0, cache write 0 (1-hour 0), cache read 150k, "
+                      "output 10.0k tokens; $0.03", cost[0])
+        self.assertIn("total $0.29", cost[0])
+        self.assertNotIn("<synthetic>", cost[0])
+        self.assertIn("prompt size per call (main session; input, cache writes and cache reads): first call 20.1k "
+                      "tokens, median 150k, largest 151k; 2 of 3 calls over 100k", out)
+        # 100k reads at $0.20 and 1k out at $20: $0.04, all of it a reviewer's
+        self.assertIn("subagents' cost at list prices: $0.04 for 1 of 3 subagents, $0.04 of it the architect's "
+                      "reviewers", out)
+        self.assertIn("$0.04 at list prices; prompts: first call 100k tokens", out)
+
     def test_earlier_reviews_kept_whole_and_listed(self):
         # The next review checks what became of each finding, so the architect's report and the executor's
         # relay of it ("Executor response") must survive both the per-step clip and the fit to --max-chars
