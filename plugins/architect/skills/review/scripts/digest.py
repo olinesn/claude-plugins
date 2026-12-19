@@ -678,11 +678,11 @@ def main():
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
-    lines, total, size = main_usage
-    if lines:
+    usage_lines, total, size = main_usage
+    if usage_lines:
         out.append(f"tokens and cost (main session; API list prices checked {PRICES_CHECKED}, from "
                    "platform.claude.com's pricing page; a subscription pays in usage limits instead): " +
-                   "; ".join(lines) + (f"; total ${total:.2f}" if total is not None else ""))
+                   "; ".join(usage_lines) + (f"; total ${total:.2f}" if total is not None else ""))
     if size:
         out.append(f"prompt size per call (main session; input, cache writes and cache reads): {size}")
     spent = [(sf, usage_summary(subagent_stats(sf))[1]) for sf in sub_files]
