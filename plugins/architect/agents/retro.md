@@ -11,7 +11,7 @@ You are the **retro**: you look back over the architect's reviews across many se
 ## Inputs
 
 The brief gives:
-- **Reviews:** a JSON file from `agentops reviews --json`. `summary` has the period's numbers. `reviews` lists each review, oldest first: its id, time, session, architect version, mode, focus, second opinion, and its findings. Each finding has an id (`R2.C1`), kind, severity, confidence, a one-line claim, the executor's verdict (adopt, decline, needs-your-call), and `outcome`: what a later review of the same session found (done, not done, not followed, answered, still open, moot), or null when no later review looked. A review's `trace` (when the session was traced) gives its project and the id of the session's redacted digest.
+- **Reviews:** a JSON file from `agentops reviews --json`. `summary` has the period's numbers. `reviews` lists each review, oldest first: its id, time, session, architect version, mode, focus, second opinion, and its findings. Each finding has an id (`R2.C1`), kind, severity, confidence, a one-line claim, the executor's verdict (adopt, decline, needs-your-call), and `outcome`: what a later review of the same session found (done, not done, not followed, answered, still open, moot), or null when no later review looked. An audit (mode `audit`) is deep's two reviewers checked by an arbiter: its findings are the arbiter's, and its `grades` say, for each reviewer's model and effort, how many findings it made, how many the arbiter upheld, overturned for a wrong fact, and upheld when only that reviewer raised them. `summary.reviewer_grades` adds these up per model and effort. A review's `trace` (when the session was traced) gives its project and the id of the session's redacted digest.
 - **Agentops:** the path to `agentops.py`. `python3 <path> get <digest id>` prints a session's redacted digest: a numbered timeline of what the person asked and what the session did. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 - **Days:** the period.
 
@@ -21,7 +21,8 @@ The brief gives:
 2. **Check the unchecked.** For the adopted findings with no outcome, critical and important first, up to ten: read the session's digest and decide whether the finding was carried out (done, not done, can't tell), citing digest steps. These are your own outcomes; mark them as yours.
 3. **Recurring problems.** The same kind of finding in two or more sessions (a missed CI failure, a lesson not written down, a user's answer not followed, a guess stated as fact) is a candidate for a standing rule. Say where the rule belongs: the user's CLAUDE.md, a project's CLAUDE.md, or the plugin or skill it concerns.
 4. **The reviewer itself.** Findings the executors declined, and why; inferred findings that turned out wrong; questions phrased so the user didn't understand them; quick reviews that missed what a standard one would have caught. Compare modes and versions only when each has enough reviews to say something.
-5. **Recommendations.** At most five, ranked by consequence, each with the file it belongs in and what it would change.
+5. **The reviewer models, from audits.** From `summary.reviewer_grades`: for each model, its upheld and overturned rates and its unique upheld findings per audit. The question it answers: is deep's second reviewer worth its cost? A model whose unique upheld findings are near zero adds little the other doesn't find; one with a high overturned rate costs the session checks. Say how many audits the numbers rest on, and draw no conclusion from fewer than three.
+6. **Recommendations.** At most five, ranked by consequence, each with the file it belongs in and what it would change.
 
 ## Discipline
 
@@ -46,6 +47,10 @@ The brief gives:
 
 ## The reviewer
 - <weak spot> — evidence — change: <what>, in <file>.
+
+## Reviewer models (from <n> audits)
+| Model and effort | Audits | Findings | Upheld | Overturned | Unique and upheld per audit |
+One line: is deep's second reviewer worth its cost, on this evidence?
 
 ## Recommendations
 1. **<change>** — in <file> — why, and what it would change.

@@ -4,7 +4,7 @@ for the architect agent.
 
 Usage:
   digest.py [TRANSCRIPT.jsonl] [--out PATH] [--result-chars N] [--max-chars N]
-            [--include-subagents]
+            [--include-subagents] [--arbiter | --audit-key]
 
 With no transcript argument, finds <config>/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl, where <config> is
 $CLAUDE_CONFIG_DIR, or ~/.claude when that is not set.
@@ -15,8 +15,14 @@ calls, slowest gaps, earlier architect reviews) followed by numbered steps. Step
 numbers are stable, so the architect can cite them as evidence ("step 42").
 USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
 runaway message.
+
+An audit (/architect:review audit) is deep's two reviewers, then an arbiter that judges their reports. All three are
+one review, with one number. --arbiter writes the digest the arbiter reads: the two reports move to the end as
+Reviewer A and Reviewer B, in an order fixed by a hash (random, but the same on every run), with the models that
+wrote them hidden. --audit-key prints which model was A and which B, for the session to record once the arbiter has
+reported.
 """
-import base64, binascii, json, os, re, sys, glob, argparse
+import base64, binascii, hashlib, json, os, re, sys, glob, argparse
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -116,10 +122,16 @@ def is_event(text):
 REVIEW_CHARS = 20_000
 
 
+def review_kind(inp):
+    """"architect" for the reviewer ("architect:architect", or "architect" where installed without the plugin
+    prefix), "arbiter" for an audit's arbiter ("architect:arbiter"), None for any other agent, such as
+    architect:retro."""
+    kind = str(inp.get("subagent_type", "")).split(":")[-1]
+    return kind if kind in ("architect", "arbiter") else None
+
+
 def is_architect_call(inp):
-    # the reviewer itself ("architect:architect", or "architect" where installed without the plugin prefix);
-    # not the plugin's other agents, such as architect:retro
-    return str(inp.get("subagent_type", "")).split(":")[-1] == "architect"
+    return review_kind(inp) == "architect"
 
 
 # A subagent's report can come back outside its Agent result: the result then only says the report "was
@@ -154,15 +166,21 @@ def parse(path, result_chars, stats, sidechain_ok):
     (a subagent's brief, in its own transcript)."""
     steps, names, prev, replies = [], {}, None, set()
     # earlier reviews: which assistant reply started each architect call (a deep review starts two in one
-    # reply, and they are one review), the agent id of each call still waiting for its report, the ids whose
+    # reply, and they are one review), the call still waiting for its report under its agent id, the ids whose
     # report is already a step, and hand-back messages seen before their call's result
     groups, waiting, reported, handbacks = {}, {}, set(), {}
-    review_groups = stats.setdefault("review_groups", [])
+    # each review call by its tool_use id: kind (architect or arbiter), review group, input, CALL step and agent id;
+    # and each report that became a step. An audit's arbiter starts in a later reply than the two reviewers it
+    # judges: its call joins the latest architect call's group, so the three are one review with one number
+    review_calls = stats.setdefault("review_calls", {})
+    reports = stats.setdefault("reports", [])
+    last_group = [None]
 
-    def add_report(dt, text, group, aid):
-        steps.append((dt, "REVIEW", f"REVIEW (architect's report): {clip(text, REVIEW_CHARS)}"))
-        review_groups.append(group)
-        reported.add(aid)
+    def add_report(dt, text, call):
+        steps.append((dt, "REVIEW", f"REVIEW ({call['kind']}'s report): {clip(text, REVIEW_CHARS)}"))
+        reports.append({"step": len(steps), "group": call["group"], "kind": call["kind"], "aid": call["aid"],
+                        "text": text})
+        reported.add(call["aid"])
 
     def handback(dt, text):
         """True if text is an architect's hand-back (or task notification) that is now a REVIEW step, or a repeat
@@ -174,7 +192,7 @@ def parse(path, result_chars, stats, sidechain_ok):
         if aid in reported:
             return True
         if aid in waiting and "Verdict" in text:
-            add_report(dt, text, waiting.pop(aid), aid)
+            add_report(dt, text, waiting.pop(aid))
             return True
         handbacks[aid] = text
         return False
@@ -246,33 +264,44 @@ def parse(path, result_chars, stats, sidechain_ok):
                         steps.append((dt, who, f"{label}: {clip(txt, n)}"))
                 elif kind == "tool_use":
                     name, inp, tid = as_text(b.get("name")) or "?", as_dict(b.get("input")), as_key(b.get("id"))
-                    names[tid] = "Agent:architect" if name == "Agent" and is_architect_call(inp) else name
+                    kind = review_kind(inp) if name == "Agent" else None
+                    names[tid] = f"Agent:{kind}" if kind else name
                     groups[tid] = as_key(message.get("id")) or as_key(e.get("uuid")) or tid
+                    if kind == "architect":
+                        last_group[0] = groups[tid]
+                    elif kind == "arbiter" and last_group[0] is not None:
+                        groups[tid] = last_group[0]
                     stats["tools"][name] += 1
                     sig = name + json.dumps(inp, sort_keys=True)
                     stats["calls"][sig] += 1
                     dup = "  [REPEAT of earlier identical call]" if stats["calls"][sig] > 1 else ""
                     steps.append((dt, "CALL", f"CALL {name}: {fmt_input(name, inp)}{dup}"))
+                    if kind:
+                        review_calls[tid] = {"kind": kind, "group": groups[tid], "input": inp, "tid": tid,
+                                             "call_step": len(steps), "aid": tid}
                 elif kind == "tool_result":
                     err = b.get("is_error")
                     stats["errors"] += bool(err)
                     tid = as_key(b.get("tool_use_id"))
                     tool = names.get(tid, "?")
                     text = result_text(b.get("content"))
-                    if tool == "Agent:architect" and not err:
+                    review = tool in ("Agent:architect", "Agent:arbiter") and not err
+                    if review:
                         meta = as_dict(e.get("toolUseResult"))
                         aid = as_key(meta.get("agentId")) or tid
+                        call = review_calls.setdefault(tid, {"kind": tool.split(":")[1], "group": groups.get(tid, aid),
+                                                             "input": {}, "tid": tid, "call_step": None})
+                        call["aid"] = aid
                         hb = meta.get("handbackReport")
                         hb = hb.get("text") if isinstance(hb, dict) else hb
                         hb = hb if isinstance(hb, str) else None
                         if "Verdict" not in text:
                             text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
-                        group = groups.get(tid, aid)
-                    if tool == "Agent:architect" and not err and "Verdict" in text:
-                        add_report(dt, text, group, aid)
+                    if review and "Verdict" in text:
+                        add_report(dt, text, call)
                     else:
-                        if tool == "Agent:architect" and not err:
-                            waiting[aid] = group  # its report may still arrive as a hand-back message
+                        if review:
+                            waiting[aid] = call  # its report may still arrive as a hand-back message
                         # subagent reports are the substance of delegated work: keep more of them
                         n = max(result_chars, 4000) if tool.startswith("Agent") else result_chars
                         tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
@@ -287,6 +316,12 @@ def parse(path, result_chars, stats, sidechain_ok):
             if len(steps) == before:
                 prev = last_step_time
     return steps
+
+
+def hide(text, words):
+    for w in words:
+        text = text.replace(w, "<hidden>")
+    return text
 
 
 def subagent_files(path):
@@ -310,19 +345,64 @@ def model_summary(st):
     return "; ".join(parts) or "not recorded"
 
 
-def subagent_line(sf):
-    """One line for a subagent: who, what it was asked, how long, how much it did."""
+def subagent_meta(sf):
     try:
         with open(sf[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
-            meta = as_dict(json.load(f))
+            return as_dict(json.load(f))
     except Exception:
-        meta = {}
+        return {}
+
+
+def subagent_stats(sf):
     st = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     parse(sf, 0, st, sidechain_ok=True)
+    return st
+
+
+def subagent_line(sf, hidden=()):
+    """One line for a subagent: who, what it was asked, how long, how much it did. One of an audit's reviewers,
+    in the digest its arbiter reads, is only named as such: its description and model could say which it was."""
+    meta = subagent_meta(sf)
+    if meta.get("toolUseId") in hidden:
+        return f"- {meta.get('agentType', '?')}: one of this audit's reviewers (hidden: the audit is blind)"
+    st = subagent_stats(sf)
     wall = (st["last"] - st["first"]).total_seconds() if st["first"] else 0
     return (f"- {meta.get('agentType', '?')}: {meta.get('description', os.path.basename(sf))}: "
             f"{wall/60:.1f} min, {sum(st['tools'].values())} tool calls, {st['errors']} errors; "
             f"{model_summary(st)}")
+
+
+def latest_audit(calls, reports):
+    """The latest audit: (its review group, the reviewers' reports it judges, each with a label: A, B…). Its
+    arbiter's call is the latest one still waiting for its report, or else the latest one; with no arbiter call, the
+    latest review is the one judged. The labels follow a hash of the group and each reviewer's agent id: an order
+    no one chose, and the same on every run, so the arbiter's digest and the session's --audit-key agree."""
+    arbiters = [c for c in calls.values() if c["kind"] == "arbiter"]
+    done = {r["aid"] for r in reports}
+    call = ([c for c in arbiters if c["aid"] not in done] or arbiters or [None])[-1]
+    group = call["group"] if call else reports[-1]["group"] if reports else None
+    judged = [r for r in reports if r["group"] == group and r["kind"] == "architect"]
+    judged.sort(key=lambda r: hashlib.sha256(f"{group}\0{r['aid']}".encode()).hexdigest())
+    return group, [dict(r, label=chr(ord("A") + i)) for i, r in enumerate(judged)]
+
+
+def audit_key(calls, reports, order, sub_files):
+    """Which model wrote which report in the latest audit: what the session records once the arbiter has
+    reported."""
+    group, judged = latest_audit(calls, reports)
+    if not judged:
+        return "no audit with reviewers' reports in this transcript"
+    n = order.index(group) + 1
+    by_call = {subagent_meta(sf).get("toolUseId"): sf for sf in sub_files}
+    out = [f"review {n} is an audit; its arbiter calls the reviewers:"]
+    for r in judged:
+        call = next((c for c in calls.values() if c["aid"] == r["aid"]), {})
+        inp = call.get("input") or {}
+        sf = by_call.get(call.get("tid"))
+        ran = f"; ran on {model_summary(subagent_stats(sf))}" if sf else ""
+        out.append(f"Reviewer {r['label']}: model {inp.get('model') or '?'}, effort {inp.get('effort') or '?'} "
+                   f"(report at step {r['step']}){ran}")
+    return "\n".join(out)
 
 
 def fit(steps, max_chars, keep_recent=40):
@@ -350,16 +430,47 @@ def main():
     ap.add_argument("--max-chars", type=int, default=150_000)
     ap.add_argument("--include-subagents", action="store_true",
                     help="append each subagent transcript in full (by default: one line per subagent)")
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--arbiter", action="store_true",
+                     help="the digest an audit's arbiter reads: the reports it judges as Reviewer A and B, models hidden")
+    who.add_argument("--audit-key", action="store_true",
+                     help="print which model was Reviewer A and which B in the latest audit, and stop")
     a = ap.parse_args()
     path = a.transcript or find_transcript()
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     steps = parse(path, a.result_chars, stats, sidechain_ok=False)
     main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
+    # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
+    calls, reports = dict(stats["review_calls"]), list(stats["reports"])
+    order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path)
+    if a.audit_key:
+        print(audit_key(calls, reports, order, sub_files))
+        return
+    group, judged, hidden = None, [], {}
+    if a.arbiter:
+        group, judged = latest_audit(calls, reports)
+        # the audit is blind: the reviewers' calls (whose input names the model), their agent ids (which tie a
+        # call to its report) and the reports' places in the timeline (the skill starts the two in a fixed order)
+        # are hidden; the reports are shown at the end, as Reviewer A and Reviewer B
+        hidden = {c["tid"]: c for c in calls.values() if c["group"] == group and c["kind"] == "architect"}
+        for c in hidden.values():
+            if c["call_step"]:
+                d = steps[c["call_step"] - 1][0]
+                steps[c["call_step"] - 1] = (d, "CALL", "CALL Agent: one of this audit's two reviewers (its model, "
+                                             "effort and brief are hidden: the audit is blind)")
+        for r in judged:
+            d = steps[r["step"] - 1][0]
+            steps[r["step"] - 1] = (d, "REVIEW", "REVIEW: a report this audit judges, shown at the end as Reviewer "
+                                    "A or Reviewer B")
+        aids = [c["aid"] for c in hidden.values() if c["aid"]]
+        steps = [(d, k, hide(s, aids)) for d, k, s in steps]
     if a.include_subagents:
         for sf in sub_files:
+            if subagent_meta(sf).get("toolUseId") in hidden:
+                continue
             steps.append((0, "EVENT", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
             steps += parse(sf, a.result_chars, stats, sidechain_ok=True)
     steps, shortened = fit(steps, a.max_chars)
@@ -385,22 +496,40 @@ def main():
     background = sum(d for d, k, _ in steps if k == "EVENT")
     if background:
         out.append(f"time waiting on background work (task notifications, agents' reports): {background/60:.1f} min")
-    reports = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and s.startswith("REVIEW (architect's")]
-    relays = [i for i, (_, k, s) in enumerate(steps, 1) if k == "REVIEW" and not s.startswith("REVIEW (architect's")]
-    # count reports, one per reply that started the architect (a deep review's two reports are one review).
-    # Only where no report was found (an older background run) fall back to the relays: a later message can
-    # quote both "Verdict" and "Executor response" without being a relay, so they over-count
-    earlier = len(set(stats["review_groups"])) or len(relays)
+    relays = [i for i, (_, k, s) in enumerate(steps, 1) if s.startswith("REVIEW (executor's")]
+    # count reports, one per reply that started the architect (a deep review's two reports are one review, and an
+    # audit's arbiter joins its reviewers'). Only where no report was found (an older background run) fall back to
+    # the relays: a later message can quote both "Verdict" and "Executor response" without being a relay, so they
+    # over-count
+    number = order.index(group) + 1 if a.arbiter and group in order else len(order or relays) + 1
+    earlier = number - 1
+    shown = [r for r in reports if order.index(r["group"]) < earlier] if order else []
     if earlier:
         out.append(f"earlier architect reviews in this session: {earlier} (kept whole; check what became of each "
-                   "finding): reports at " + (", ".join(f"step {i}" for i in reports) or "none") +
+                   "finding): reports at " + (", ".join(f"step {r['step']}" for r in shown) or "none") +
                    "; executor responses at " + (", ".join(f"step {i}" for i in relays) or "none"))
-    out.append(f"this review is number {earlier + 1} in this session: number its findings R{earlier + 1}.C1, "
-               f"R{earlier + 1}.S1 and so on")
+    for n, g in enumerate(order[:earlier], 1):
+        arbiter = [r["step"] for r in reports if r["group"] == g and r["kind"] == "arbiter"]
+        if arbiter:
+            judged_then = [r["step"] for r in reports if r["group"] == g and r["kind"] == "architect"]
+            out.append(f"review {n} was an audit: follow up its arbiter's findings (report at step {arbiter[-1]}), "
+                       "not those of the reviewers it judged (" + (", ".join(f"step {i}" for i in judged_then)
+                                                                  or "none found") + ")")
+    if not a.arbiter:
+        out.append(f"this review is number {number} in this session: number its findings R{number}.C1, "
+                   f"R{number}.S1 and so on")
+    elif judged:
+        out.append(f"this review is number {number} in this session, an audit, and you are its arbiter: number "
+                   f"your own findings R{number}.C1, R{number}.S1 and so on, and cite a reviewer's finding by its "
+                   f"letter and its id without the review number (A:C1 for Reviewer A's R{number}.C1). The "
+                   f"{len(judged)} reports to judge are at the end, under \"Reports to judge\"")
+    else:
+        out.append(f"this review is number {number} in this session, an audit, and you are its arbiter, but no "
+                   "reviewer's report for it is in the transcript yet")
     if sub_files:
         out.append(f"subagents ({len(sub_files)}" + (", transcripts appended in full" if a.include_subagents
                    else "; --include-subagents appends their transcripts") + "):")
-        out.extend(subagent_line(sf) for sf in sub_files)
+        out.extend(subagent_line(sf, hidden) for sf in sub_files)
     size = sum(len(s) for _, _, s in steps)
     if shortened and size > a.max_chars:
         # requests, reviews and the last 40 steps are never shortened, so the steps can stay over the limit
@@ -411,6 +540,11 @@ def main():
     out.append("note: the agent's private reasoning is not stored; judge decisions by visible actions and stated rationale.\n")
     for i, (d, _, s) in enumerate(steps, 1):
         out.append(f"[{i}] (+{d:.0f}s) {s}" if d >= 1 else f"[{i}] {s}")
+    if judged:
+        out.append("\n# Reports to judge\nIn an order no one chose; which model wrote which is hidden.")
+        aids = [c["aid"] for c in hidden.values() if c["aid"]]
+        for r in judged:
+            out.append(f"\n## Reviewer {r['label']}\n{hide(clip(r['text'], REVIEW_CHARS), aids)}")
     # a string clipped mid-emoji (a lone surrogate) can't be written as UTF-8: it becomes "?"
     text = ("\n".join(out) + "\n").encode("utf-8", "replace").decode("utf-8")
     if a.out:

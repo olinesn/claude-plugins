@@ -488,6 +488,45 @@ class AgentOps(unittest.TestCase):
                            second_opinion={"model": "model-b", "agreed": ["R1.C1"], "added": 0})
         self.assertEqual(len(self.events()), 2)
 
+    def test_event_checks_an_audits_grades(self):
+        f, grade = self.finding, {"reviewer": "A", "model": "opus", "effort": "high", "findings": 4, "upheld": 2,
+                                  "overturned": 0, "unique_upheld": 1}
+        bad = {"architect": "0.1.26", "mode": "audit", "reviewer": {"model": "fable", "effort": "xhigh"},
+               "findings": [f("R1.C1", "adopt", "pin the parser")],
+               "grades": [dict(grade, upheld="2"), {k: v for k, v in grade.items() if k != "overturned"}]}
+        r = self.ops("event", "review.run", "--data", json.dumps(bad), check=False)
+        self.assertIn("Missing: grades[1].overturned.", r.stderr)
+        self.assertIn("grades[0].upheld is a string, should be a number", r.stderr)
+        self.assertIn('"grades": [{"reviewer": "A", "model", "effort", "findings": n', r.stderr)  # the documented shape
+        self.assertEqual(self.events(), [])
+        # as the architect skill records an audit: the arbiter as reviewer, one grade per reviewer, a 0 is a count
+        self.record_review(self.env, [f("R1.C1", "adopt", "pin the parser")], mode="audit",
+                           reviewer={"model": "fable", "effort": "xhigh"},
+                           grades=[grade, dict(grade, reviewer="B", model="fable", upheld=0, unique_upheld=0)])
+        self.assertEqual(len(self.events()), 1)
+
+    def test_reviews_say_how_each_reviewer_model_held_up_in_audits(self):
+        # the point of the grades: whether deep's second reviewer finds enough on its own to be worth its cost
+        f = self.finding
+        for k, (opus, fable) in enumerate([((4, 3, 1, 2), (5, 4, 0, 1)), ((2, 1, 1, 0), (3, 3, 0, 2))]):
+            env = dict(self.env, CLAUDE_CODE_SESSION_ID=f"au-{k}")
+            self.record_review(env, [f("R1.C1", "adopt", "pin the parser")], mode="audit",
+                               reviewer={"model": "fable", "effort": "xhigh"},
+                               grades=[dict(zip(("model", "effort", "findings", "upheld", "overturned", "unique_upheld"),
+                                                (m, "high") + n)) for m, n in (("opus", opus), ("fable", fable))])
+        self.record_review(dict(self.env, CLAUDE_CODE_SESSION_ID="plain"), [], mode="standard")  # no grades
+        out = json.loads(self.ops("reviews", "--json").stdout)
+        self.assertEqual(out["summary"]["reviewer_grades"], {
+            "opus at high": {"audits": 2, "findings": 6, "upheld": 4, "overturned": 2, "unique_upheld": 2,
+                             "upheld_rate": 0.67, "overturned_rate": 0.33, "unique_upheld_per_audit": 1.0},
+            "fable at high": {"audits": 2, "findings": 8, "upheld": 7, "overturned": 0, "unique_upheld": 3,
+                              "upheld_rate": 0.88, "overturned_rate": 0.0, "unique_upheld_per_audit": 1.5}})
+        self.assertEqual(out["reviews"][0]["grades"][0]["model"], "opus")
+        text = self.ops("reviews").stdout
+        self.assertIn("Reviewers graded in audits: fable at high: 2 audit(s), 8 findings, 88% upheld, 0% overturned, "
+                      "1.5 unique and upheld per audit; opus at high:", text)
+        self.assertIn("- Reviewer ?, opus at high: 3 of 4 upheld, 1 overturned, 2 unique and upheld", text)
+
     def test_hook_with_no_registry_does_nothing(self):
         env = dict(self.env, AGENTOPS_HOME=os.path.join(self.tmp, "empty"))
         self.ops("hook", "end", stdin="{}", env=env)
@@ -952,7 +991,7 @@ class AgentOps(unittest.TestCase):
                  "ran_on": [["claude-sonnet-5-5", "medium", 4]]} for k in range(1, len(reviews) + 1)]
         return self.run_fresh_check(sid, steps, reviews, None, subs)
 
-    def run_fresh_check(self, sid, steps, reviews, plugins, subagents=None):
+    def run_fresh_check(self, sid, steps, reviews, plugins, subagents=None, mode=None):
         path = os.path.join(self.tmp, "digest.txt")
         open(path, "w").write("".join(f"[{n}] {s}\n" for n, s in enumerate(steps, 1)))
         digest = self.ops("put", path).stdout.strip()
@@ -972,8 +1011,87 @@ class AgentOps(unittest.TestCase):
         json.dump({"name": "mk", "plugins": [{"name": "architect", "version": "0.2.0"},
                                              {"name": "agentops", "version": "0.3.0"}]},
                   open(os.path.join(mdir, "marketplace.json"), "w"))
-        r = self.ops("fresh-check", "--marker", "fsc-test-1", "--no-pull", check=False)
+        r = self.ops("fresh-check", "--marker", "fsc-test-1", "--no-pull", *(["--mode", mode] if mode else []),
+                     check=False)
         return r.returncode, r.stdout + r.stderr
+
+    GRADES = [{"reviewer": "A", "model": "opus", "effort": "high", "findings": 3, "upheld": 2, "overturned": 1,
+               "unique_upheld": 1},
+              {"reviewer": "B", "model": "fable", "effort": "high", "findings": 2, "upheld": 2, "overturned": 0,
+               "unique_upheld": 1}]
+
+    def audit_session(self, audits, grades=GRADES, arbiter_ran=("claude-fable-5-2", "xhigh")):
+        """A fresh session that ran audits, recorded by the architect's Stop hook at the turn's end: per audit, the
+        two reviewers (Fable, then Opus, at high), each report handed back, then the arbiter (Fable at xhigh), whose
+        findings are the record, and a closing message that points to the cards and answers the arbiter's ids."""
+        sid = "fresh-audit"
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=sid)
+        steps = ["USER: Write a small script and a test, then run /architect:review audit. Then add an option, and "
+                 "run /architect:review audit again. Ref: fsc-test-1"]
+        subs = []
+        for k, r in enumerate(audits, 1):
+            data = {"architect": "0.2.0", "mode": "audit", "focus": "general review",
+                    "reviewer": {"model": "fable", "effort": "xhigh"},
+                    "findings": [{"id": i, "kind": "tradeoff", "severity": "minor", "confidence": "checked",
+                                  "claim": "c", "verdict": "adopt"} for i in r.get("ids", [])],
+                    "followup": [{"finding": i, "status": "done"} for i in r.get("followup", [])]}
+            if grades:
+                data["grades"] = grades
+            self.ops("event", "review.run", "--data", json.dumps(data), env=env)
+            steps += ["CALL Bash: write the script and its test", "RESULT: OK",
+                      "CALL Skill: architect:review", "RESULT: Launching skill: architect:review",
+                      "USER: Base directory for this skill: /x/architect/0.2.0/skills/review" if k == 1 else
+                      "USER: Skill /architect:review is already loaded above; instructions unchanged. Arguments: audit",
+                      "AGENT: The architect is auditing the session; its report follows when it finishes.",
+                      f"CALL Agent: Audit {k} deep review", f"CALL Agent: Audit {k} second opinion"]
+            for name, aid in ((f"Audit {k} deep review", f"f{k}"), (f"Audit {k} second opinion", f"o{k}"),
+                              (f"Audit {k} arbiter", f"j{k}")):
+                if name.endswith("arbiter"):
+                    steps.append(f"CALL Agent: {name}")
+                steps += [f'RESULT: This agent\'s report was delivered to you as a message from "{aid}" (its '
+                          "SubagentHandback call). Read it there; it is not repeated here.",
+                          f'EVENT: <agent-message from="{aid}">\n[Subagent hand-back] The text below is the final '
+                          "report of a subagent this session delegated to. …[+2593]"]
+            steps += ["CALL Bash: python3 agentops.py event review.run --data-file /tmp/architect-review.json",
+                      "RESULT[ERROR]: PreToolUse:Bash hook error: Not recorded yet, but saved: it will be recorded "
+                      "when this turn ends. …[+268]"]
+            subs += [{"agent_type": "architect:architect", "model": "fable", "effort": "high",
+                      "description": f"Audit {k} deep review", "ran_on": [["claude-fable-5-2", "high", 5]]},
+                     {"agent_type": "architect:architect", "model": "opus", "effort": "high",
+                      "description": f"Audit {k} second opinion", "ran_on": [["claude-opus-5-5", "high", 5]]},
+                     {"agent_type": "architect:arbiter", "model": "fable", "effort": "xhigh",
+                      "description": f"Audit {k} arbiter", "ran_on": [[*arbiter_ran, 6]]}]
+        closing = ("The script and its test are done. Both audits ran.\n\nEach arbiter's report is in its "
+                   '"Report from subagent" card; the reviewers\' cards are there for reference.\n\n'
+                   "**Executor response**\n" + "\n".join(f"- **{i}**: adopt. Done." for r in audits
+                                                         for i in r.get("ids", [])))
+        steps += ['CALL WrapUp: {"recap": "Done; both audits ran."}',
+                  "RESULT: Recorded. Write your closing message now, as the last thing you say this turn.",
+                  f"AGENT: {closing}"]
+        return self.run_fresh_check(sid, steps, audits, None, subs, mode="audit")
+
+    def test_fresh_check_passes_two_audits_numbered_graded_and_answered_by_the_arbiters_ids(self):
+        code, out = self.audit_session([{"ids": ["R1.C1", "R1.S1"]}, {"ids": ["R2.T1"], "followup": ["R1.C1"]}])
+        self.assertIn("ok   review 2 (", out)
+        self.assertIn("is numbered 2: findings R2.T1; follows up R1.C1", out)
+        self.assertIn("ok   review 1 recorded as audit on fable at xhigh effort; audit wants fable at xhigh", out)
+        self.assertIn("ok   review 1 grades its reviewers: A opus at high: 2 of 3 upheld, 1 overturned, 1 unique; "
+                      "B fable at high: 2 of 2 upheld, 0 overturned, 1 unique", out)
+        self.assertIn("ok   arbiter 'Audit 2 arbiter' asked for fable at xhigh, ran on claude-fable-5-2 at xhigh", out)
+        self.assertIn("ok   2 audit(s) started 4 reviewer(s) (2 on fable at high, 2 on opus at high) and 2 arbiter(s)",
+                      out)
+        self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.C1, R1.S1",
+                      out)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.rstrip().endswith("PASS"), out)
+
+    def test_fresh_check_fails_an_audit_without_grades_or_with_its_arbiter_on_the_wrong_effort(self):
+        code, out = self.audit_session([{"ids": ["R1.C1"]}, {"ids": ["R2.C1"], "followup": ["R1.C1"]}], grades=None,
+                                       arbiter_ran=("claude-fable-5-2", "high"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL review 1 grades its reviewers: no grades; an audit wants one grade for each of fable at "
+                      "high and opus at high", out)
+        self.assertIn("FAIL arbiter 'Audit 1 arbiter' asked for fable at xhigh, ran on claude-fable-5-2 at high", out)
 
     def test_fresh_check_passes_two_reviews_numbered_shown_and_answered(self):
         code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
@@ -1203,6 +1321,12 @@ class FreshCheckRules(unittest.TestCase):
             self.assertIn((model, effort), self.ops.REVIEW_MODES[mode])
         second = re.search(r'second opinion.*?`model: "(\w+)"`, `effort: "(\w+)"`', text, re.S | re.I)
         self.assertIn(second.groups(), self.ops.REVIEW_MODES["deep"])
+        # an audit: deep's two reviewers, then the arbiter, whose model and effort its agent file sets too
+        self.assertEqual(self.ops.REVIEW_MODES["audit"], self.ops.REVIEW_MODES["deep"] | {self.ops.ARBITER})
+        arbiter = re.search(r'the arbiter on `model: "(\w+)"`, `effort: "(\w+)"`', text)
+        self.assertEqual(arbiter.groups(), self.ops.ARBITER)
+        agent = open(os.path.join(os.path.dirname(skill), "..", "..", "agents", "arbiter.md")).read()
+        self.assertEqual(re.findall(r"^(?:model|effort): (\w+)$", agent, re.M), list(self.ops.ARBITER))
 
     def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
         steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")

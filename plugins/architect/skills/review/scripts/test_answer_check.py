@@ -474,6 +474,61 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
 
 
+class Audit(unittest.TestCase):
+    """An audit: deep's two reviewers report, then the arbiter, whose list is the one the session answers. The ids
+    are the same strings in all three reports, so only words written after the arbiter's report answer it."""
+    hook, stop = AnswerCheck.hook, AnswerCheck.stop
+
+    def setUp(self):
+        AnswerCheck.setUp(self)
+        with open(self.file, "w") as f:
+            json.dump(dict(RECORD, mode="audit", reviewer={"model": "fable", "effort": "xhigh"}), f)
+
+    @staticmethod
+    def reviewers(talk="The arbiter is checking both reports now."):
+        pair = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": t, "name": "Agent", "input": {"subagent_type": "architect:architect",
+                                                                      "prompt": "Mode: deep"}} for t in ("t1", "t2")]}}
+        return [user("/architect:review audit"), pair, result("t1", REPORT), result("t2", REPORT), says(talk)]
+
+    @staticmethod
+    def arbiter_call():
+        return calls("Agent", "t3", {"subagent_type": "architect:arbiter", "prompt": "Mode: audit"})
+
+    def test_answers_to_the_reviewers_before_the_arbiter_do_not_count(self):
+        early = self.reviewers(talk="First thoughts: " + ANSWER)
+        held = self.hook(early + [self.arbiter_call(), result("t3", REPORT), says("Recording it.")])
+        self.assertIn("R1.C1, R1.S1, R1.T1", held)
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), result("t3", REPORT), says(ANSWER)]))
+        # the same words, in a record that isn't an audit, count from the first report, as before
+        with open(self.file, "w") as f:
+            json.dump(RECORD, f)
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), result("t3", REPORT), says("Recording it.")]))
+
+    def test_the_arbiters_report_handed_back_before_its_result_counts(self):
+        early = self.reviewers(talk="First thoughts: " + ANSWER)
+        handed = {"type": "attachment", "attachment": {"type": "queued_command", "prompt":
+                  f'<agent-message from="arb9">\n{REPORT}\n</agent-message>'}}
+        delivered = dict(result("t3", 'This agent\'s report was delivered to you as a message from "arb9".'),
+                         toolUseResult={"agentId": "arb9"})
+        self.assertIn("R1.C1", self.hook(early + [self.arbiter_call(), handed, delivered, says("Recording.")]))
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), handed, delivered, says(ANSWER)]))
+
+    def test_with_no_arbiter_report_it_counts_from_the_first_report(self):
+        # an audit record whose arbiter can't be found (an older app, another agent name): held as any review is
+        self.assertIn("R1.T1", self.hook(self.reviewers() + [says("Recording it.")]))
+        self.assertIsNone(self.hook(self.reviewers() + [says(ANSWER)]))
+
+    def test_turn_end_records_an_audit_once_the_closing_message_answers_the_arbiter(self):
+        entries = self.reviewers(talk="First thoughts: " + ANSWER) + [self.arbiter_call(), result("t3", REPORT),
+                                                                       says("Recording it.")]
+        self.assertIn("recorded when this turn ends", self.hook(entries, session="s1"))
+        self.assertEqual(self.stop(entries, last="Done.")["decision"], "block")
+        self.assertIn("recorded", self.stop(entries, last=ANSWER)["systemMessage"])
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f)["mode"], "audit")
+
+
 class CompareHolds(unittest.TestCase):
     """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""
 

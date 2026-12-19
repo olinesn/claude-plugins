@@ -311,6 +311,80 @@ class DigestTest(unittest.TestCase):
         self.assertIn("earlier architect reviews in this session: 1", out)
         self.assertIn("this review is number 2 in this session", out)
 
+    # --- audits: deep's two reviewers, then an arbiter that starts in a later reply (R6.C2)
+
+    def audit(self, arbiter_report=None, first="m1"):
+        """An audit's transcript entries: the two reviewers started in one reply (Fable, then Opus, as the skill
+        starts them), their reports handed back, then the arbiter in a later reply, still running unless
+        arbiter_report is given."""
+        pair = self.call("t1", "2026-01-01T00:02:00Z", first)
+        pair["message"]["content"][0]["input"].update(model="fable", effort="high", description="Audit: deep review")
+        second = self.call("t2", "2026-01-01T00:02:00Z", first)["message"]["content"][0]
+        second["input"].update(model="opus", effort="high", description="Audit: second opinion")
+        pair["message"]["content"].append(second)
+        lines = [pair, self.result("t1", self.AID1, "2026-01-01T00:06:00Z"),
+                 self.result("t2", self.AID2, "2026-01-01T00:06:01Z"),
+                 self.handback_msg(self.AID1, "## Verdict\nFIRST REPORT BODY\n**R1.C1** one", "2026-01-01T00:06:02Z"),
+                 self.handback_msg(self.AID2, "## Verdict\nSECOND REPORT BODY\n**R1.C1** other", "2026-01-01T00:06:03Z"),
+                 self.call("t3", "2026-01-01T00:07:00Z", "m-arbiter", agent="architect:arbiter")]
+        if arbiter_report:
+            lines += [self.result("t3", "a3", "2026-01-01T00:12:00Z", arbiter_report),
+                      {"type": "assistant", "timestamp": "2026-01-01T00:13:00Z", "message": {"role": "assistant",
+                       "content": arbiter_report + "\n**Executor response**\n- R1.C1: adopt"}}]
+        return lines
+
+    def test_an_audit_is_one_review_and_the_next_follows_up_its_arbiter(self):
+        self.add_lines(self.audit("## Verdict\nARBITER REPORT\n**R1.C1** [important · checked] kept (A:C1, B:C1)"))
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (arbiter's report): ## Verdict", out)
+        self.assertEqual(out.count("REVIEW (architect's report)"), 2)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+        step = next(line for line in out.splitlines() if "REVIEW (arbiter's report)" in line).split("]")[0][1:]
+        self.assertIn(f"review 1 was an audit: follow up its arbiter's findings (report at step {step}), not those "
+                      "of the reviewers it judged", out)
+
+    def test_the_arbiter_reads_its_own_review_number_and_the_reports_blind(self):
+        self.add_lines(self.audit())
+        out = self.run_digest("--arbiter").stdout
+        self.assertIn("this review is number 1 in this session, an audit, and you are its arbiter", out)
+        self.assertNotIn("earlier architect reviews", out)
+        # the reports move to the end, once each, as Reviewer A and Reviewer B
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertNotIn("REPORT BODY", timeline)
+        self.assertEqual((end.count("FIRST REPORT BODY"), end.count("SECOND REPORT BODY")), (1, 1))
+        self.assertLess(end.index("## Reviewer A"), end.index("## Reviewer B"))
+        # nothing says which model wrote which: not the calls' input, not the agent ids that tie a call to its report
+        for secret in ("fable", "opus", "Audit: deep review", "Audit: second opinion", self.AID1, self.AID2):
+            self.assertNotIn(secret, out)
+        # the same order on every run
+        self.assertEqual(self.run_digest("--arbiter").stdout, out)
+        # and the session's key says which was which, in that order
+        key = self.run_digest("--audit-key").stdout
+        a = "fable" if end.index("FIRST REPORT BODY") < end.index("## Reviewer B") else "opus"
+        self.assertIn(f"Reviewer A: model {a}, effort high", key)
+        self.assertIn(f"Reviewer B: model {'opus' if a == 'fable' else 'fable'}, effort high", key)
+
+    def test_an_audit_after_another_review_takes_the_next_number(self):
+        self.add_lines([self.call("t0", "2026-01-01T00:01:00Z", "m0"),
+                        self.result("t0", "a0", "2026-01-01T00:01:30Z", "## Verdict\nQuick one.")] + self.audit())
+        out = self.run_digest("--arbiter").stdout
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session, an audit, and you are its arbiter: number your own "
+                      "findings R2.C1", out)
+        self.assertIn("Quick one.", out.partition("# Reports to judge")[0])  # an earlier review stays in the timeline
+
+    def test_the_reviewers_letters_are_not_fixed_by_the_order_they_started_in(self):
+        sys.path.insert(0, HERE)
+        import digest
+        firsts = set()
+        for g in range(12):
+            reports = [{"group": f"msg_{g}", "kind": "architect", "aid": a, "step": i, "text": ""}
+                       for i, a in enumerate((self.AID1, self.AID2), 1)]
+            calls = {"t3": {"kind": "arbiter", "group": f"msg_{g}", "aid": "t3"}}
+            firsts.add(digest.latest_audit(calls, reports)[1][0]["aid"])
+        self.assertEqual(firsts, {self.AID1, self.AID2})
+
 
 
 class OutsideOpinionTest(unittest.TestCase):

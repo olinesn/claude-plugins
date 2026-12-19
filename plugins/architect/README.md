@@ -18,6 +18,7 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 /architect:review the retry design
 /architect:review quick
 /architect:review deep the migration plan
+/architect:review audit
 /architect:retro
 /architect:retro 30
 ```
@@ -29,6 +30,9 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 | quick | a routine checkpoint: a short digest, at most three findings | Sonnet 5.5 at Medium |
 | standard | most reviews (no mode word) | Opus 5.5 at High |
 | deep | a plan that is costly to undo, or work that went wrong | Fable 5.2 at High, with a second opinion from Opus 5.5 at High; findings both raise are the most reliable |
+| audit | only when you ask for one: a check of the session's work and of both deep reviewers' | Deep's two reviewers, then an arbiter on Fable 5.2 at Extra |
+
+**Audits.** An audit is the review's top level, and runs only when you ask for it: sessions never offer one, and keep offering deep before plans that are costly to undo. Deep's two reviewers report first, each blind to the other. Then the arbiter reads the session's digest and both reports, as Reviewer A and Reviewer B in random order with the models hidden. It checks the facts behind contested and important findings against the record and the repository before it weighs either reviewer's reasoning. It marks each finding confirmed, refuted or unverifiable, settles disagreements, adds what both missed, and grades each reviewer: findings upheld, overturned for a wrong fact, and upheld that only it raised. Its report is the one list: its own ids, citing the reviewers' (`A:C1`), and the session answers only those. It runs before the session answers anything, so the next review checks how the findings were handled. The two reviewers' reports stay in their cards for reference. The record keeps each reviewer's grades, and `/architect:retro` compares the models across audits, to tell whether deep's second reviewer earns its cost.
 
 **An outside opinion (off by default).** Deep reviews can also ask a model from another provider, through its command-line tool. It's off unless you turn it on, per machine: put one line naming a command that reads a prompt on standard input and prints its answer in `~/.claude/architect-outside-reviewer`, or set `ARCHITECT_OUTSIDE_REVIEWER`. Check the tool's documentation for the flags that make it read standard input. The command receives the architect's rubric and the session's digest: what you typed and what the tools printed, **not redacted**. Turning it on sends that to the provider that runs the model, so do it only on machines and for work where that's fine. `skills/review/scripts/outside_opinion.py` does the sending; it prints `off` when nothing is set.
 
@@ -63,12 +67,13 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record (a report counts only where one arrives, not in a file read; a command that only mentions a recording command, in a commit message, an `echo`, a grep pattern or a script it writes and doesn't run, isn't held); at the end of the turn, a Stop hook records held reviews in the order they were saved, once the session's messages answer every id, and commits the registry (and pushes it, in a cloud session) |
 | `skills/review/scripts/compare_holds.py` | For changing `answer_check.py`: which past Bash commands that name the recording two versions of it would hold (`origin/main`'s against the checkout's, over `~/.claude/projects`), with each command whose hold changes |
 | `agents/architect.md` | The reviewer's rubric: how it works, its modes, finding ids, what it must do, and the report format |
+| `agents/arbiter.md` | The audit's arbiter: checks both reviewers' reports and the session's work, grades the reviewers, and gives the one list the session answers |
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |
 | `skills/review/SKILL.md` | The `/architect:review` command |
 | `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
 | `skills/review/scripts/outside_opinion.py` | The opt-in outside opinion for deep reviews; prints `off` unless this machine names a command |
-| `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), reports the model and effort of the session and each subagent, and caps the size |
+| `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), counts an audit's reviewers and arbiter as one review, reports the model and effort of the session and each subagent, and caps the size. `--arbiter` writes the arbiter's blind view; `--audit-key` says which model was Reviewer A and which B |
 
 `digest.py` can also run on its own, as a quick look back at any session:
 

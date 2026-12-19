@@ -1057,6 +1057,9 @@ REDTEAM_VERDICTS = ("confirmed", "rejected", "duplicate", "needs-human")
 EVENT_FIELDS = {
     "review.run": {"architect": str, "mode": str, "focus?": str, "reviewer": {"model": str, "effort": str},
                    "second_opinion?": dict,
+                   # an audit's arbiter grades each of the two reviewers it judged; retros compare the models
+                   "grades?": [{"reviewer?": str, "model": str, "effort": str, "findings": int, "upheld": int,
+                                "overturned": int, "unique_upheld": int}],
                    "findings": [{"id": str, "kind": str, "severity": str, "confidence": str, "claim": str,
                                  "verdict": REVIEW_VERDICTS}],
                    "followup?": [{"finding": str, "status": FOLLOWUP_STATUSES}]},
@@ -1065,8 +1068,10 @@ EVENT_FIELDS = {
     "review.exclude": {"review": str, "reason": str},
 }
 EVENT_SHAPES = {
-    "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep", "focus": "<text>" (optional), '
-                  '"reviewer": {"model", "effort"}, "second_opinion": {...} (deep only), "findings": [{"id": "R1.C1", '
+    "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep|audit", "focus": "<text>" (optional), '
+                  '"reviewer": {"model", "effort"} (in an audit, the arbiter), "second_opinion": {...} (deep only), '
+                  '"grades": [{"reviewer": "A", "model", "effort", "findings": n, "upheld": n, "overturned": n, '
+                  '"unique_upheld": n}] (audit only: one per reviewer the arbiter judged), "findings": [{"id": "R1.C1", '
                   '"kind": "correction|speedup|tradeoff|question|model|reusable", "severity": "critical|important|minor", '
                   '"confidence": "checked|inferred", "claim": "<one line>", "verdict": "adopt|decline|needs-your-call"}], '
                   '"followup": [{"finding": "<id>", "status": "done|not done|not followed|answered|still open|moot"}] '
@@ -1257,9 +1262,33 @@ def review_records(reg, days=None):
             t = traces.get(sid)
             out.append({"id": r["id"], "at": r.get("at"), "session": sid, "architect": d.get("architect"),
                         "mode": d.get("mode", "standard"), "focus": d.get("focus"), "findings": findings,
-                        "second_opinion": d.get("second_opinion"),
+                        "second_opinion": d.get("second_opinion"), "grades": d.get("grades"),
                         "trace": {"digest": t.get("digest"), "project": (t.get("project") or {}).get("repo"),
                                   "started": t.get("started"), "ended": t.get("ended")} if t else None})
+    return out
+
+
+GRADE_COUNTS = ("findings", "upheld", "overturned", "unique_upheld")
+
+
+def reviewer_grades(records):
+    """How each reviewer model's findings held up in audits, where an arbiter checked them: per model and effort,
+    the audits it was graded in, its findings, the share upheld and overturned (refuted for a wrong fact), and its
+    unique upheld findings per audit (what a second reviewer adds that the first didn't find)."""
+    out = {}
+    for r in records:
+        for g in r.get("grades") or []:
+            if not isinstance(g, dict):
+                continue
+            c = out.setdefault(f"{g.get('model', '?')} at {g.get('effort', '?')}", dict.fromkeys(("audits",) + GRADE_COUNTS, 0))
+            c["audits"] += 1
+            for k in GRADE_COUNTS:
+                c[k] += g.get(k) if isinstance(g.get(k), int) else 0
+    for c in out.values():
+        n = c["findings"]
+        c.update(upheld_rate=round(c["upheld"] / n, 2) if n else None,
+                 overturned_rate=round(c["overturned"] / n, 2) if n else None,
+                 unique_upheld_per_audit=round(c["unique_upheld"] / c["audits"], 2))
     return out
 
 
@@ -1279,6 +1308,7 @@ def review_summary(records):
             "adopted_followed_up": len(adopted),
             "adopted_unknown": sum(f.get("verdict") == "adopt" and not f.get("outcome") for f in fs),
             "questions_answered": round(sum(f["outcome"] in ANSWERED for f in asked) / len(asked), 2) if asked else None,
+            "reviewer_grades": reviewer_grades(records),
             "not_followed": [dict(f, review=r["id"], session=r["session"]) for r in records for f in r["findings"]
                              if f.get("verdict") == "adopt" and f.get("outcome") in NOT_FOLLOWED]}
 
@@ -1303,11 +1333,21 @@ def cmd_reviews(a):
          "Severity: " + ", ".join(f"{k} {v}" for k, v in summ["severity"]) + " · confidence: "
          + ", ".join(f"{k} {v}" for k, v in summ["confidence"]),
          f"Follow-through: {pct(summ['follow_through'])} of {summ['adopted_followed_up']} adopted findings a later "
-         f"review checked ({summ['adopted_unknown']} not checked yet) · questions answered: {pct(summ['questions_answered'])}",
-         ""]
+         f"review checked ({summ['adopted_unknown']} not checked yet) · questions answered: {pct(summ['questions_answered'])}"]
+    if summ["reviewer_grades"]:
+        L.append("Reviewers graded in audits: " + "; ".join(
+            f"{k}: {v['audits']} audit(s), {v['findings']} findings, {pct(v['upheld_rate'])} upheld, "
+            f"{pct(v['overturned_rate'])} overturned, {v['unique_upheld_per_audit']} unique and upheld per audit"
+            for k, v in sorted(summ["reviewer_grades"].items())))
+    L.append("")
     for r in recs:
         L.append(f"## {r['at'][:16].replace('T', ' ')} · session {r['session']} · {r['mode']}"
                  + (f" · {r['focus']}" if r.get("focus") else ""))
+        for g in r.get("grades") or []:
+            if isinstance(g, dict):
+                L.append(f"- Reviewer {g.get('reviewer', '?')}, {g.get('model', '?')} at {g.get('effort', '?')}: "
+                         f"{g.get('upheld')} of {g.get('findings')} upheld, {g.get('overturned')} overturned, "
+                         f"{g.get('unique_upheld')} unique and upheld")
         for f in r["findings"]:
             L.append(f"- {f.get('id', '?')} [{f.get('severity', '?')}, {f.get('confidence', '?')}] "
                      f"{f.get('verdict', '?')} → {f.get('outcome') or 'not checked yet'}: {f.get('claim', '')}")
@@ -1365,9 +1405,12 @@ def cmd_metrics(a):
 # small task and runs /architect:review twice. This checks, from the registry alone, what that session left there.
 
 # The architect's model and effort in each mode: architect's skills/review/SKILL.md, step 2 (a test keeps them equal).
-# A deep review starts two architects: the main one and a second opinion.
+# A deep review starts two architects: the main one and a second opinion. An audit starts those two, then an arbiter,
+# whose findings are the audit's record (step 4b).
 REVIEW_MODES = {"quick": {("sonnet", "medium")}, "standard": {("opus", "high")},
-                "deep": {("fable", "high"), ("opus", "high")}}
+                "deep": {("fable", "high"), ("opus", "high")},
+                "audit": {("fable", "high"), ("opus", "high"), ("fable", "xhigh")}}
+ARBITER = ("fable", "xhigh")
 FINDING_ID = re.compile(r"^R(\d+)\.[A-Z]+\d+$")
 ANY_FINDING = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
 STEP_LINE = re.compile(r"^\[(\d+)\] (.*)$")
@@ -1412,6 +1455,10 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     out = []
     evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
     want = REVIEW_MODES.get(mode, set())
+    # an audit's record is its arbiter's, and the two reviewers it judged run on the mode's other settings
+    audit = mode == "audit"
+    record_want = {ARBITER} if audit else want
+    reviewer_want = want - {ARBITER} if audit else want
 
     # 1. one record per review
     out.append(("ok" if len(evs) == reviews else "FAIL",
@@ -1445,32 +1492,56 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
         d = e.get("data") or {}
         rv = d.get("reviewer") or {}
         ok = d.get("mode") == mode and any(model_matches(m, rv.get("model")) and rv.get("effort") == f
-                                            for m, f in want)
+                                            for m, f in record_want)
         out.append(("ok" if ok else "FAIL", f"review {k} recorded as {d.get('mode')} on {rv.get('model')} at "
                                             f"{rv.get('effort')} effort; {mode} wants "
-                                            + " or ".join(f"{m} at {f}" for m, f in sorted(want))))
-    subs = [s for s in trace.get("subagents") or [] if str(s.get("agent_type", "")).split(":")[-1] == "architect"]
-    for s in subs:
+                                            + " or ".join(f"{m} at {f}" for m, f in sorted(record_want))))
+        if audit:
+            # the arbiter's grade for each reviewer, one per reviewer setting, recorded for retros to compare
+            grades = [g for g in d.get("grades") or [] if isinstance(g, dict)]
+            got = sorted((w for g in grades for w in reviewer_want
+                          if model_matches(w[0], g.get("model")) and g.get("effort") == w[1]))
+            ok = got == sorted(reviewer_want) and len(grades) == len(reviewer_want) and all(
+                isinstance(g.get(n), int) for g in grades for n in GRADE_COUNTS)
+            out.append(("ok" if ok else "FAIL", f"review {k} grades its reviewers: " + ("; ".join(
+                f"{g.get('reviewer', '?')} {g.get('model')} at {g.get('effort')}: {g.get('upheld')} of "
+                f"{g.get('findings')} upheld, {g.get('overturned')} overturned, {g.get('unique_upheld')} unique"
+                for g in grades) or "no grades") + ("" if ok else "; an audit wants one grade for each of "
+                                                    + " and ".join(f"{m} at {f}" for m, f in sorted(reviewer_want)))))
+    kind = lambda s: str(s.get("agent_type", "")).split(":")[-1]  # noqa: E731
+    subs = [s for s in trace.get("subagents") or [] if kind(s) == "architect"]
+    arbiters = [s for s in trace.get("subagents") or [] if kind(s) == "arbiter"] if audit else []
+    for s, w in [(s, reviewer_want) for s in subs] + [(s, {ARBITER}) for s in arbiters]:
         asked = (s.get("model"), s.get("effort"))
-        ok = any(model_matches(m, asked[0]) and asked[1] in (None, f) for m, f in want)
+        ok = any(model_matches(m, asked[0]) and asked[1] in (None, f) for m, f in w)
         ran = s.get("ran_on")
+        who = f"{kind(s)} '{s.get('description')}'"
         if ran is None:
-            out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' started on {asked[0]}"
-                        + (f" at {asked[1]}" if asked[1] else "")))
+            out.append(("ok" if ok else "FAIL", f"{who} started on {asked[0]}" + (f" at {asked[1]}" if asked[1] else "")))
             continue
-        ok = ok and bool(ran) and all(any(model_matches(m, r[0]) and r[1] == f for m, f in want) for r in ran)
-        out.append(("ok" if ok else "FAIL", f"architect '{s.get('description')}' asked for {asked[0]} at "
-                    f"{asked[1]}, ran on " + (", ".join(f"{r[0]} at {r[1]} ({r[2]} replies)" for r in ran) or "nothing")))
+        ok = ok and bool(ran) and all(any(model_matches(m, r[0]) and r[1] == f for m, f in w) for r in ran)
+        out.append(("ok" if ok else "FAIL", f"{who} asked for {asked[0]} at {asked[1]}, ran on "
+                    + (", ".join(f"{r[0]} at {r[1]} ({r[2]} replies)" for r in ran) or "nothing")))
     if not subs:
         out.append(("??", "no architect subagent in the trace"))
     elif any(s.get("ran_on") is None for s in subs):
         out.append(("--", "what the architects ran on isn't in this trace (agentops records it from 0.1.18)"))
+    if audit:
+        # each audit: one reviewer on each reviewer setting, and one arbiter
+        per = Counter(next((w for w in reviewer_want if model_matches(w[0], s.get("model"))
+                            and s.get("effort") in (None, w[1])), None) for s in subs)
+        ok = all(per[w] == len(evs) for w in reviewer_want) and len(subs) == len(reviewer_want) * len(evs) \
+            and len(arbiters) == len(evs)
+        out.append(("ok" if ok else "FAIL", f"{len(evs)} audit(s) started {len(subs)} reviewer(s) ("
+                    + ", ".join(f"{per[w]} on {w[0]} at {w[1]}" for w in sorted(reviewer_want))
+                    + f") and {len(arbiters)} arbiter(s); each audit wants one reviewer on each and one arbiter"))
 
     # 4. each report shown to the user, and each finding answered by its id, before the turn ended (a report handed
     # back as a message is shown by the app's "Report from subagent" card; the reply says so)
     steps = digest_steps(text)
     starts = ("CALL Agent", "CALL Skill")  # a review's start: one turn can ask for two
-    names = {str(s.get("description")) for s in subs}
+    # the call whose report the session answers: the architect's, or in an audit the arbiter's
+    names = {str(s.get("description")) for s in (arbiters if audit else subs)}
     calls = [i for i, s in enumerate(steps) if s[1] == "CALL" and s[2].startswith("CALL Agent")
              and (not names or s[2].partition(": ")[2].split("\n")[0] in names)]
 
