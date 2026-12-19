@@ -78,7 +78,7 @@ With the argument `audit` (`/agentops:fresh-check audit`), the same steps check 
 - **Step 4:** add `--mode audit` to the `agentops fresh-check` command.
 - **Cost:** each audit runs deep's two reviewers and an arbiter on Fable at Extra, so this run costs several times the quick one (not measured yet). Run it after a change to audits, not after every merge.
 
-On top of the checks below, an audit's record must be the arbiter's (Fable at xhigh) and carry a grade for each reviewer, each audit must start one reviewer on Fable at high, one on Opus at high and one arbiter, and "shown and answered" is judged on the arbiter's report and its ids.
+On top of the checks below, an audit's record must be the arbiter's (Fable at xhigh) and carry a grade for each reviewer (and at most one more, with effort `outside`, where an outside opinion ran), each audit must start one reviewer on Fable at high, one on Opus at high and one arbiter, and "shown and answered" is judged on the arbiter's report and its ids.
 
 ## What it checks
 

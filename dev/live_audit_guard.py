@@ -151,11 +151,19 @@ def script_roots():
     return [os.path.realpath(r) for r in roots]
 
 
-def python_problem(args, cwd):
+def in_temp(path, cwd):
+    path = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+    return any(path.startswith(r.rstrip(os.sep) + os.sep) for r in temp_roots())
+
+
+def python_problem(args, cwd, after_cd=False):
     if not args or args[0].startswith("-"):
         return "python3 may only run the review's scripts, not -c or -m"
     script = args[0]
     name = os.path.basename(script)
+    if after_cd and script != "$ARCHITECT_AGENTOPS" and not os.path.isabs(os.path.expanduser(script)):
+        # after a cd, a relative path names a file in a folder this guard can't see, perhaps one Write wrote
+        return "after cd, run the review's scripts by their full path"
     if script != "$ARCHITECT_AGENTOPS":
         path = os.path.realpath(os.path.join(cwd, os.path.expanduser(script)))
         if name not in SCRIPTS or not any(path.startswith(r.rstrip(os.sep) + os.sep) for r in script_roots()):
@@ -165,6 +173,13 @@ def python_problem(args, cwd):
         rest = args[args.index(script) + 1:]
         if rest[:2] != ["event", "review.run"] and rest[:1] != ["reviews"]:
             return "agentops.py may only record a review (event review.run) or list them (reviews)"
+    if name == "digest.py":
+        rest = args[1:]
+        for i, a in enumerate(rest):
+            out = a.split("=", 1)[1] if a.startswith("--out=") else rest[i + 1] if a == "--out" and i + 1 < len(rest) \
+                else None
+            if out is not None and not in_temp(out, cwd):
+                return "digest.py --out may only write in a temp folder"
     return None
 
 
@@ -178,6 +193,7 @@ def command_problem(cmd, cwd="."):
         return f"it can't be read ({e})"
     if any(t in ("(", ")") for t in toks):
         return "it runs a subshell"
+    after_cd = False
     for seg in segments(toks):
         if not seg:
             continue
@@ -190,24 +206,27 @@ def command_problem(cmd, cwd="."):
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             return "it sets a variable for the command"
         prog, args = os.path.basename(argv[0]), argv[1:]
+        after_cd = after_cd or prog == "cd"
         if prog in READERS:
             if prog == "sort" and any(a == "-o" or a.startswith("--output") or re.match(r"-\w*o", a) for a in args):
                 return "sort -o writes a file"
-            if prog == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete") or a.startswith("-fprint")
-                                      for a in args):
+            if prog == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fls")
+                                      or a.startswith("-fprint") for a in args):
                 return "find may only list"
             if prog == "rg" and any(a.startswith("--pre") for a in args):
                 return "rg --pre runs a command"
             continue
         why = (git_problem(args) if prog == "git" else gh_problem(args) if prog == "gh" else
-               python_problem(args, cwd) if prog in ("python3", "python") else f"{prog} isn't a reading command")
+               python_problem(args, cwd, after_cd) if prog in ("python3", "python")
+               else f"{prog} isn't a reading command")
         if why:
             return why
     return None
 
 
 def temp_roots():
-    roots = {tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/folders"}
+    # not all of /var/folders: on a Mac, gettempdir() is one user's folder in it, and the rest isn't scratch space
+    roots = {tempfile.gettempdir(), "/tmp", "/private/tmp"}
     return [os.path.realpath(r) for r in roots]
 
 
@@ -217,7 +236,11 @@ def decide(call):
         why = command_problem(str(inp.get("command", "")), call.get("cwd") or os.getcwd())
         if why:
             return "deny", (f"{MARK}: this audit may only read, and this command can't run here: {why}. Use the "
-                            "Read, Grep or Glob tools, or a plain reading command; write a temp file with Write.")
+                            "Read, Grep or Glob tools, or a plain reading command; write a temp file with Write. "
+                            f"The reading commands it allows: {', '.join(sorted(READERS - {'cd', 'true', 'false', '['}))}; "
+                            f"git {', '.join(sorted(GIT_READ))}; gh "
+                            f"{', '.join(' '.join(c) for c in sorted(GH_READ))}, api (GET); python3 with the review's "
+                            "scripts.")
         return "allow", f"{MARK}: a reading command"
     if tool == "Write":
         path = os.path.realpath(os.path.expanduser(str(inp.get("file_path", ""))))

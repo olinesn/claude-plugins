@@ -33,7 +33,9 @@ READS = [
     "gh api repos/o/r/pulls/77", "gh api -X GET repos/o/r/commits/abc/check-runs --jq '.check_runs[].name'",
     "gh api --method=GET repos/o/r/pulls", "gh run list --limit 5",
     f"python3 {DIGEST} --out /tmp/architect-digest-123.md", f"python3 {DIGEST} --arbiter",
-    f"python3 {DIGEST} --audit-key", "cd /tmp && ls",
+    f"python3 {DIGEST} --audit-key", "cd /tmp && ls", f"cd /tmp && python3 {DIGEST} --audit-key",
+    "python3 plugins/architect/skills/review/scripts/digest.py --audit-key",
+    f"python3 {DIGEST} --out={tempfile.gettempdir()}/d.md",
     'python3 "$ARCHITECT_AGENTOPS" event review.run --data-file /tmp/architect-review-1.json',
     'python3 "$ARCHITECT_AGENTOPS" reviews --days 1', f"python3 {AGENTOPS} event review.run --data-file /tmp/r.json",
     "find plugins -name '*.md' -newer README.md", "sort -u /tmp/x.txt", "echo done",
@@ -59,6 +61,9 @@ WRITES = [
     "find . -name x -delete", "find . -exec rm {} ;", "sort -o README.md README.md", "rg --pre sh x",
     "tree -o out.txt", "uniq a b", "date -s 2020-01-01", "rm -rf /tmp/x", "curl -X POST https://example.com",
     "bash -c 'git push'", "sh -c ls", "unterminated 'quote",
+    # from the second real audit (R1.C4): the review's own scripts and find, writing where they shouldn't
+    f"python3 {DIGEST} --out {ROOT}/README.md", f"python3 {DIGEST} --out={ROOT}/x.md", "find . -fls listing.txt",
+    "cd /tmp && python3 plugins/architect/skills/review/scripts/digest.py --audit-key",
 ]
 
 
@@ -79,6 +84,7 @@ class Guard(unittest.TestCase):
             decision, reason = self.bash(command)
             self.assertEqual(decision, "deny", command)
             self.assertIn("this audit may only read", reason)
+            self.assertIn("The reading commands it allows: basename, cat", reason)  # so a reviewer can adapt
 
     def test_files_are_written_only_in_a_temp_folder(self):
         tmp = os.path.join(tempfile.gettempdir(), "architect-review-1.json")

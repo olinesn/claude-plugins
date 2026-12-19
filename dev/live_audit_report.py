@@ -15,6 +15,16 @@ run, repo = sys.argv[1], sys.argv[2]
 SCRIPTS = os.path.join(repo, "plugins", "architect", "skills", "review", "scripts")
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 ID = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
+# API list prices per million tokens: input, output, cache read, cache write for 5 minutes, for 1 hour
+# (from the claude-api skill's model table, cached 3 November 2026; check the pricing page before relying on them)
+PRICES = {"claude-fable-5-2": (8, 40, 0.20, 10, 16), "claude-opus-5-5": (4, 20, 0.20, 5, 8),
+          "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4)}
+
+
+def cost(model, tok):
+    p = PRICES.get(model)
+    return None if p is None else sum(tok[k] * r for k, r in zip(
+        ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"), p)) / 1e6
 
 
 def lines(path):
@@ -35,6 +45,12 @@ events = list(lines(os.path.join(run, "events.jsonl")))
 sid = next((e.get("session_id") for e in events if e.get("session_id")), None)
 transcript = next(iter(glob.glob(os.path.join(CONFIG, "projects", "*", f"{sid}.jsonl"))), None) if sid else None
 print(f"fork session: {sid or 'none'}; transcript: {transcript or 'not found'}")
+before, after = (open(os.path.join(run, f"tree-{w}.txt")).read().split() if os.path.exists(
+    os.path.join(run, f"tree-{w}.txt")) else [] for w in ("before", "after"))
+if before:
+    print(f"audited checkout: {before[0][:12]}; its files "
+          + ("didn't change while the audit ran" if before == after else "CHANGED while the audit ran, so the "
+             "reviewers may have read files newer than the record"))
 if not transcript:
     sys.exit(1)
 main = list(lines(transcript))
@@ -53,8 +69,12 @@ for e in main[start:]:
             results[b["tool_use_id"]] = c if isinstance(c, str) else "".join(
                 x.get("text", "") for x in c or [] if isinstance(x, dict))
 
+ran_main = sorted({(e["message"].get("model"), e.get("effort")) for e in main[start:] if e.get("type") == "assistant"
+                   and not e.get("isSidechain")}, key=str)
+print("the fork itself ran on: " + ", ".join(f"{m} at {f}" for m, f in ran_main))
 print("\nreviewers and arbiter (asked for -> ran on; time; tokens from each agent's own transcript):")
 usage_by_agent = {}
+costs = []
 for sf in sorted(glob.glob(os.path.join(transcript[:-len(".jsonl")], "subagents", "*.jsonl"))):
     meta = {}
     if os.path.exists(sf[:-len(".jsonl")] + ".meta.json"):
@@ -86,6 +106,9 @@ for sf in sorted(glob.glob(os.path.join(transcript[:-len(".jsonl")], "subagents"
     secs = (max(times) - min(times)).total_seconds() if times else 0
     who = meta.get("agentType", "?")
     usage_by_agent[meta.get("agentId", os.path.basename(sf))] = (who, ran, tok, secs)
+    dollars = cost(next(iter(ran))[0], tok) if len({m for m, _ in ran}) == 1 else None
+    if dollars is not None:
+        costs.append((who, meta.get("description"), dollars))
     print(f"- {who} '{meta.get('description')}': {meta.get('model')} at {meta.get('effort')} -> "
           + ", ".join(f"{m} at {f}" for m, f in sorted(ran, key=str)) + f"; {secs:.0f} s; "
           + ", ".join(f"{k} {v:,}" for k, v in tok.items()) + "; tools: "
@@ -117,6 +140,10 @@ if path and os.path.exists(path):
     print(f"- {path}: {len(text):,} characters")
     print(f"- {header[:160]}")
     print(f"- reports to judge: {', '.join(labels) or 'none'}")
+    reports = re.split(r"\n\[\d+\] ", end)[0]
+    models = re.findall(r"\b(fable|opus|sonnet|haiku|claude-[a-z]+-\d)", reports, re.I)
+    print(f"- in the judged reports: usage footers {reports.count('<usage>') + reports.count('duration_ms')}; "
+          f"model names {len(models)} (a report may name models in its model-and-effort section: read those)")
     print("- what could say who wrote which, found in it: "
           + f"the reviewers' agent ids {sum(text.count(a) for a in aids)}, "
           + f"their calls' descriptions {sum(text.count(d) for d in descs)} ({', '.join(sorted(descs))}), "
@@ -130,8 +157,8 @@ if "arbiter_tools" in dir():
     print("- its tools: " + (", ".join(f"{k} {v}" for k, v in sorted(arbiter_tools.items())) or "none"))
     for name, inp in arbiter_reads:
         p = inp.get("file_path") or inp.get("path") or ""
-        if p and (p.endswith(".jsonl") or "/projects/" in p or "/tasks/" in p or ("digest" in os.path.basename(p)
-                                                                                     and "arbiter-digest" not in p)):
+        if p and (p.endswith(".jsonl") or "/projects/" in p or "/tasks/" in p or (
+                re.search(r"digest.*\.(md|txt)$", os.path.basename(p)) and "arbiter-digest" not in p)):
             print(f"- tried {name} {p}")
 else:
     print("- no arbiter ran")
@@ -176,7 +203,12 @@ for e in refused[:8]:
     m = re.search(r"this command can't run here: ([^.]*)", e.get("output") or "")
     print(f"  - {m.group(1) if m else (e.get('output') or '')[:160]}")
 
-print("\nthe CLI's own figures (its total has missed agents that ran in the background):")
+print("\nwhat the audit's agents cost at API list prices (from their own transcripts' token counts):")
+for who, desc, dollars in costs:
+    print(f"- {who} '{desc}': ${dollars:.2f}")
+print(f"- the agents together: ${sum(d for _, _, d in costs):.2f}")
+
+print("\nthe CLI's own figures (per model, the fork's main session and its agents together):")
 last = next((e for e in reversed(events) if e.get("type") == "result" and e.get("total_cost_usd")), None)
 if last:
     print(f"- total_cost_usd {last['total_cost_usd']:.2f}")

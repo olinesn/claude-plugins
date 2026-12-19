@@ -271,16 +271,22 @@ def parse(path, result_chars, stats, sidechain_ok):
                     if not txt:
                         continue
                     # a subagent's transcript opens with its brief: a sidechain user message, not the person
+                    compacted = e.get("isCompactSummary") or txt.startswith(EVENT_STARTS[5])
                     who = ("AGENT" if e["type"] == "assistant" else
-                           "EVENT" if is_event(txt) or e.get("isCompactSummary") else
+                           "SUMMARY" if compacted else
+                           "EVENT" if is_event(txt) else
                            "BRIEF" if e.get("isSidechain") else "USER")
                     if who == "EVENT" and handback(dt, txt):
                         pass
                     elif who == "AGENT" and is_review_relay(txt):
                         steps.append((dt, "REVIEW", f"REVIEW (executor's relay and response): {clip(txt, REVIEW_CHARS)}"))
                     else:
-                        n = {"USER": REVIEW_CHARS, "AGENT": 2500, "EVENT": 600, "BRIEF": 4000}[who]
-                        label = "BRIEF (to the subagent)" if who == "BRIEF" else who
+                        # a compacted session's summary is all that's left of its start, the person's brief included
+                        n = {"USER": REVIEW_CHARS, "AGENT": 2500, "EVENT": 600, "BRIEF": 4000,
+                             "SUMMARY": 2 * REVIEW_CHARS}[who]
+                        label = {"BRIEF": "BRIEF (to the subagent)", "SUMMARY": "SUMMARY (the app compacted the "
+                                 "session: its record before this point is only this summary, written by the "
+                                 "session's own model)"}.get(who, who)
                         steps.append((dt, who, f"{label}: {clip(txt, n)}"))
                 elif kind == "tool_use":
                     name, inp, tid = as_text(b.get("name")) or "?", as_dict(b.get("input")), as_key(b.get("id"))
@@ -356,12 +362,17 @@ def hide(text, words):
 NOTIFIED = re.compile(r"<result>(.*?)(?:</result>|\Z)", re.S)
 
 
+FOOTER = re.compile(r"\s*(?:\nagentId: [^\n]*)?\s*<usage>.*?</usage>\s*$", re.S)
+
+
 def report_body(text):
     """A judged report without the task notification it arrived in: the notification's summary names the
     reviewer's call (Agent "<its description>" finished) and its usage says how long it ran, either of which can say
-    which reviewer wrote it. A hand-back message's only attribute is its agent id, which hide() replaces."""
+    which reviewer wrote it. A foreground reviewer's result ends the same way, with its agent id and a usage footer
+    (tokens, tool calls, run time), which go too. A hand-back message's only attribute is its agent id, which
+    hide() replaces."""
     m = NOTIFIED.search(text) if "<task-notification>" in text[:400] else None
-    return m.group(1).strip() if m else text
+    return FOOTER.sub("", m.group(1).strip() if m else text)
 
 
 def secrets(calls):
@@ -473,7 +484,8 @@ def audit_key(calls, reports, order, sub_files):
 
 
 def fit(steps, max_chars, keep_recent=40):
-    """Shorten older steps until the total fits. USER and REVIEW steps, and the most recent steps, stay whole."""
+    """Shorten older steps until the total fits. USER, REVIEW and SUMMARY steps, and the most recent steps, stay
+    whole."""
     total = sum(len(s) for _, _, s in steps)
     if total <= max_chars:
         return steps, False
@@ -482,7 +494,7 @@ def fit(steps, max_chars, keep_recent=40):
         if total <= max_chars:
             break
         dt, kind, s = out[i]
-        if kind not in ("USER", "REVIEW") and len(s) > 240:
+        if kind not in ("USER", "REVIEW", "SUMMARY") and len(s) > 240:
             short = clip(s, 200)
             total -= len(s) - len(short)
             out[i] = (dt, kind, short)
@@ -567,7 +579,7 @@ def main():
         out.append(f"repeated identical calls: {reps}")
     # a gap before a USER step is the agent waiting on the person, and one before an EVENT is waiting on
     # background work: neither is agent speed
-    slow = sorted(((d, i) for i, (d, k, _) in enumerate(steps, 1) if d > 0 and k not in ("USER", "EVENT")),
+    slow = sorted(((d, i) for i, (d, k, _) in enumerate(steps, 1) if d > 0 and k not in ("USER", "EVENT", "SUMMARY")),
                   reverse=True)[:5]
     if slow:
         out.append("largest agent-side gaps before a step (model time or slow tool): " +

@@ -93,10 +93,14 @@ def guide():
         return "## The model guide\n\n" + f.read().strip()
 
 
+ROOM = 32768  # for the answer and, before it, a thinking model's reasoning, which can run to tens of thousands
+
+
 def context_for(prompt):
-    """A context window that holds the prompt and an answer: about 3 characters a token for a digest's mix of prose,
-    code and paths, plus 8k for the answer, rounded up to 8k steps."""
-    need = len(prompt) // 3 + 8192
+    """A context window that holds the prompt, the model's reasoning and its answer: about 3 characters a token for a
+    digest's mix of prose, code and paths, plus ROOM, rounded up to 8k steps. A digest is capped at 150,000
+    characters, so this stays near 90k tokens, inside the context of the models the README suggests."""
+    need = len(prompt) // 3 + ROOM
     return -(-need // 8192) * 8192
 
 
@@ -122,12 +126,14 @@ def ask_server(kind, where, model, prompt, timeout):
                                            "options": {"num_ctx": context_for(prompt)},
                                            "truncate": False, "shift": False}, timeout)
             text = (r.get("message") or {}).get("content")
+            cut = r.get("done_reason") == "length"
         else:
             body = {"messages": messages}
             if model:
                 body["model"] = model
             r = post(where + "/chat/completions", body, timeout)
-            text = ((r.get("choices") or [{}])[0].get("message") or {}).get("content")
+            choice = (r.get("choices") or [{}])[0]
+            text, cut = (choice.get("message") or {}).get("content"), choice.get("finish_reason") == "length"
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"the server at {where} said {e.code}: " + e.read().decode("utf-8", "replace")[-300:]) from None
     except (urllib.error.URLError, OSError) as e:
@@ -138,8 +144,13 @@ def ask_server(kind, where, model, prompt, timeout):
     except ValueError:
         raise RuntimeError(f"the server at {where} didn't answer in JSON") from None
     text = without_thinking(text)
+    if cut and not text:
+        raise RuntimeError("the model ran out of room before it answered (its reasoning filled the context); "
+                           "give it a larger context or a lower thinking level")
     if not text:
         raise RuntimeError(f"the server at {where} gave an empty answer")
+    if cut:
+        text += "\n\n(the outside opinion's answer was cut off here: the model reached its context limit)"
     return text
 
 
