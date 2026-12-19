@@ -12,6 +12,7 @@ Personal Claude Code plugins for agent tool-building, published as the `olinesn-
 /plugin install agentops@olinesn-tools
 /plugin install fuzz@olinesn-tools
 /plugin install pr-standards@olinesn-tools
+/plugin install loopguard@olinesn-tools
 ```
 
 The plugins need Python 3.9 or later. **On Windows**, install [Git for Windows](https://git-scm.com/downloads/win) first: the hooks run in its Git Bash, and without it they don't run (a failed hook never blocks anything). There, where `python3` is the Microsoft Store's shortcut that runs no Python, the hooks use `python`. If neither is a real Python in Git Bash, set `PLUGINS_PYTHON` to python.exe's full path, under `"env"` in `~/.claude/settings.json`, for example `"PLUGINS_PYTHON": "C:/Users/<you>/miniconda3/python.exe"`.
@@ -26,6 +27,7 @@ The plugins need Python 3.9 or later. **On Windows**, install [Git for Windows](
 | [agentops](plugins/agentops) | Your agent registry, object store, session traces, metrics and workflow runner, in a private git repo. `/agentops:ops`, or the `agentops` CLI. It also gives every session the in-lab rule: list steps that need you in person under `In the lab:` and hand them off before wrapping up. |
 | [fuzz](plugins/fuzz) | Fuzz testing with Hypothesis. Run `/fuzz:run <module>` to write rules the code must keep for every input, let thousands of generated inputs try to break them, pin each failure, and leave the properties running in CI without flaking. |
 | [pr-standards](plugins/pr-standards) | The owner's standard for pull request descriptions. `/pr-standards:write` holds it; a hook holds each pull request once if its description lacks the repo template's headings (or the default ones) or an AI disclosure, and says what's missing. |
+| [loopguard](plugins/loopguard) | Notices when a session goes around in circles: the same check failing again and again, the same error after several fixes, an undone edit made again. At the 3rd time it tells the session to change approach; at the 5th, or when another session hit the same loop, to stop and tell you, and you see a line too. Each loop is recorded in the agent registry. It never blocks anything. |
 
 ## Adding a plugin
 

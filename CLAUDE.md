@@ -22,6 +22,7 @@
 - With other pull requests open, run `dev/trial-merge.sh` (all open ones, or the numbers you name): it merges them onto `main` in a throwaway worktree, flags conflicts and plugins bumped by more than one, and runs CI's checks on the result.
 - Before changing how pr-standards' hook matches private names or reads pull request descriptions, run `plugins/pr-standards/skills/write/scripts/compare.py` on the owner's past commands (on their Mac, where the list is) and give the counts in the PR.
 - Tests in one PR and the fix in another, both open: mark the failing test `xfail` only while the bug is there (a condition that runs the pinned inputs), never strict either way, or `main` goes red at the second merge. The fuzz skill's step 5 says how.
+- A hook that judges a command by whether it failed must be tried on a failing command piped into a trimmer and on a non-zero exit that isn't a failure. The Bash tool reports a pipeline's last exit code, so a failing `pytest | tail` reaches hooks as a success; `grep` with no match also arrives as a success, while `gh pr checks` exits 8 while checks are still running. On 19 December loopguard's plan missed the first, which its architect review found.
 
 ## Splitting work across helpers
 
