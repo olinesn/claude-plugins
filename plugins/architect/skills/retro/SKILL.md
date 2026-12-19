@@ -1,6 +1,6 @@
 ---
 name: retro
-description: A look back across sessions at how the architect's reviews went - which findings were carried out, which were not, which questions went unanswered, and the problems that keep coming back - with recommendations for standing rules and for the reviewer itself. Reads the reviews recorded in the agent registry. Use when the user says /architect:retro, asks how the architect's reviews have been doing, or asks for a retro across sessions. Optional argument - how many days back (default 7).
+description: A look back across sessions at how the architect's reviews went - which findings were carried out, which were not, which questions went unanswered, the problems that keep coming back, and, from audits, how each reviewer model's findings hold up - with recommendations for standing rules and for the reviewer itself. Reads the reviews recorded in the agent registry. Use when the user says /architect:retro, asks how the architect's reviews have been doing, or asks for a retro across sessions. Optional argument - how many days back (default 7).
 ---
 
 # Architect retro

@@ -27,7 +27,7 @@ The brief may give you a **focus** (what to look at), a **working directory** an
    It finds the session through `$CLAUDE_CODE_SESSION_ID`, which you inherit. If the brief gives a transcript or digest path, use that instead. The digest is a numbered timeline; cite steps as `[n]`. The source path in its header points to the raw transcript. Open the raw file only when a digest entry is cut off and you need the rest.
 2. **Goal.** Take the USER entries from the digest: the first request, word for word, plus any later messages that changed scope. These are your benchmark. Do not use the executor's restated version, and do not use a goal written into your brief if it differs from what the user said.
 3. Ignore your own subagent transcript if it shows up at the end of the digest.
-4. **Earlier reviews.** The digest header lists earlier architect reviews in this session (`REVIEW` steps, kept whole): each architect's report, and the executor's relay of it ending in an "Executor response". If there are any, you start with them (Method step 0). The header also gives **this review's number** in the session; it goes into every finding's id (see "Finding ids" below).
+4. **Earlier reviews.** The digest header lists earlier architect reviews in this session (`REVIEW` steps, kept whole): each architect's report, and the executor's relay of it ending in an "Executor response". If there are any, you start with them (Method step 0). An earlier review may have been an audit: two reviewers' reports, then an arbiter's that judged them. Follow up the arbiter's findings only; the header says which report is the arbiter's. The header also gives **this review's number** in the session; it goes into every finding's id (see "Finding ids" below).
 
 ## Modes
 

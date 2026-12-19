@@ -474,6 +474,132 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
 
 
+class Audit(unittest.TestCase):
+    """An audit: deep's two reviewers report, then the arbiter, whose list is the one the session answers. The ids
+    are the same strings in all three reports, so only words written after the arbiter's report answer it."""
+    hook, stop = AnswerCheck.hook, AnswerCheck.stop
+
+    def setUp(self):
+        AnswerCheck.setUp(self)
+        with open(self.file, "w") as f:
+            json.dump(dict(RECORD, mode="audit", reviewer={"model": "fable", "effort": "xhigh"}), f)
+
+    @staticmethod
+    def reviewers(talk="The arbiter is checking both reports now."):
+        pair = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": t, "name": "Agent", "input": {"subagent_type": "architect:architect",
+                                                                      "prompt": "Mode: deep"}} for t in ("t1", "t2")]}}
+        return [user("/architect:review audit"), pair, result("t1", REPORT), result("t2", REPORT), says(talk)]
+
+    @staticmethod
+    def arbiter_call():
+        return calls("Agent", "t3", {"subagent_type": "architect:arbiter", "prompt": "Mode: audit"})
+
+    def test_answers_to_the_reviewers_before_the_arbiter_do_not_count(self):
+        early = self.reviewers(talk="First thoughts: " + ANSWER)
+        held = self.hook(early + [self.arbiter_call(), result("t3", REPORT), says("Recording it.")])
+        self.assertIn("R1.C1, R1.S1, R1.T1", held)
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), result("t3", REPORT), says(ANSWER)]))
+        # the same words, in a record that isn't an audit, count from the first report, as before
+        with open(self.file, "w") as f:
+            json.dump(RECORD, f)
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), result("t3", REPORT), says("Recording it.")]))
+
+    def test_the_arbiters_report_handed_back_before_its_result_counts(self):
+        early = self.reviewers(talk="First thoughts: " + ANSWER)
+        handed = {"type": "attachment", "attachment": {"type": "queued_command", "prompt":
+                  f'<agent-message from="arb9">\n{REPORT}\n</agent-message>'}}
+        delivered = dict(result("t3", 'This agent\'s report was delivered to you as a message from "arb9".'),
+                         toolUseResult={"agentId": "arb9"})
+        self.assertIn("R1.C1", self.hook(early + [self.arbiter_call(), handed, delivered, says("Recording.")]))
+        self.assertIsNone(self.hook(early + [self.arbiter_call(), handed, delivered, says(ANSWER)]))
+
+    def test_with_no_arbiter_report_it_counts_from_the_first_report(self):
+        # an audit record whose arbiter can't be found (an older app, another agent name): held as any review is
+        self.assertIn("R1.T1", self.hook(self.reviewers() + [says("Recording it.")]))
+        self.assertIsNone(self.hook(self.reviewers() + [says(ANSWER)]))
+
+    def test_turn_end_records_an_audit_once_the_closing_message_answers_the_arbiter(self):
+        entries = self.reviewers(talk="First thoughts: " + ANSWER) + [self.arbiter_call(), result("t3", REPORT),
+                                                                       says("Recording it.")]
+        self.assertIn("recorded when this turn ends", self.hook(entries, session="s1"))
+        self.assertEqual(self.stop(entries, last="Done.")["decision"], "block")
+        self.assertIn("recorded", self.stop(entries, last=ANSWER)["systemMessage"])
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f)["mode"], "audit")
+
+
+class BlindCheck(unittest.TestCase):
+    """blind_check.py, the hook that keeps an audit's arbiter from reading what says which model wrote which report.
+    (Here because CI runs this file; the hook shares the review's scripts folder.)"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        t = os.path.realpath(self.tmp.name)
+        self.config = os.path.join(t, "config")
+        self.repo = os.path.join(t, "repo")
+        self.plugin = os.path.join(t, "plugin")
+        self.scratch = os.path.join(t, "scratch")
+        self.transcript = os.path.join(self.config, "projects", "-repo", "sid.jsonl")
+        self.task_output = os.path.join(t, "claude-0", "-repo", "sid", "tasks", "a1b2.output")
+        for f in (self.transcript, self.task_output, os.path.join(self.repo, "src", "digest.py"),
+                  os.path.join(self.repo, "notes", "digest.md"), os.path.join(self.plugin, "agents", "architect.md"),
+                  os.path.join(self.scratch, "architect-digest.md"), os.path.join(self.scratch, "arbiter-digest-7.md"),
+                  os.path.join(self.scratch, "ci-local.txt"),
+                  os.path.join(self.config, "projects", "-repo", "sid", "subagents", "agent-a1.meta.json")):
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            open(f, "w").close()
+
+    def ask(self, tool, agent="architect:arbiter", **tool_input):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": self.repo}
+        if agent:
+            event.update(agent_id="a9", agent_type=agent)
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config, CLAUDE_PLUGIN_ROOT=self.plugin)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "blind_check.py")], input=json.dumps(event),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if not r.stdout.strip():
+            return None
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        return out["permissionDecisionReason"]
+
+    def test_the_arbiter_cant_read_what_names_the_reviewers(self):
+        for path in (self.transcript, self.task_output, os.path.join(self.scratch, "architect-digest.md"),
+                     os.path.join(self.config, "projects", "-repo", "sid", "subagents", "agent-a1.meta.json"),
+                     os.path.join(self.scratch, "..", "scratch", "architect-digest.md")):
+            self.assertIn("The audit is blind", self.ask("Read", file_path=path) or "", path)
+        # nor search where they are, or climb out of the repository
+        self.assertIn("only the working directory", self.ask("Grep", pattern="fable", path=self.config))
+        self.assertIn("only the working directory", self.ask("Glob", pattern="**/*.jsonl", path=self.scratch))
+        self.assertIn("absolute path", self.ask("Glob", pattern=self.transcript))
+        self.assertIn("climb out", self.ask("Glob", pattern="../config/**"))
+        self.assertIn("transcript", self.ask("Grep", pattern="model", path=self.transcript))
+
+    def test_the_arbiter_can_check_facts_in_its_digest_the_repository_and_the_rubric(self):
+        for path in (os.path.join(self.scratch, "arbiter-digest-7.md"), os.path.join(self.repo, "src", "digest.py"),
+                     os.path.join(self.repo, "notes", "digest.md"), os.path.join(self.plugin, "agents", "architect.md"),
+                     os.path.join(self.scratch, "ci-local.txt"), "src/digest.py"):
+            self.assertIsNone(self.ask("Read", file_path=path), path)
+        self.assertIsNone(self.ask("Grep", pattern="def main"))
+        self.assertIsNone(self.ask("Grep", pattern="model", path=os.path.join(self.repo, "src")))
+        self.assertIsNone(self.ask("Glob", pattern="**/*.py"))
+        self.assertIsNone(self.ask("Glob", pattern="agents/*.md", path=self.plugin))
+
+    def test_only_the_arbiter_is_held_to_it(self):
+        # the session itself, a reviewer, and any other agent read as usual
+        for agent in (None, "architect:architect", "general-purpose"):
+            self.assertIsNone(self.ask("Read", agent=agent, file_path=self.transcript), agent)
+            self.assertIsNone(self.ask("Grep", agent=agent, pattern="x", path=self.config), agent)
+
+    def test_it_fails_open_on_what_it_cant_read(self):
+        for stdin in ("", "not json", "[]", '{"agent_type": "architect:arbiter", "tool_name": "Read"}'):
+            r = subprocess.run([sys.executable, os.path.join(HERE, "blind_check.py")], input=stdin,
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), stdin)
+
+
 class CompareHolds(unittest.TestCase):
     """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""
 

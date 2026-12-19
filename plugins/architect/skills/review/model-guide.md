@@ -15,6 +15,7 @@ The architect reads this file for step 3b of its method.
 | Running tests, CI and pull request upkeep, status checks, coordination | Sonnet 5.5 at Medium; Haiku 5.5 for listing and summarising | Routine, many steps, little judgment |
 | Pull request descriptions, docs, reports | Sonnet 5.5 at High; Opus 5.5 at High for a report the user will act on | Clear writing, little reasoning |
 | Architect review | Standard: Opus 5.5 at High. Quick: Sonnet 5.5 at Medium. Deep: Fable 5.2 at High, with a second opinion from Opus 5.5 at High | Reads a long record and judges it; a second model on a costly plan catches what one misses |
+| Audit arbiter (`/architect:review audit`, only when the user asks) | Fable 5.2 at Extra, after deep's two reviewers | The owner's choice (19 December 2026): it checks two reports and the session's work against the record, and its list is the one the session answers |
 | Retro across sessions (`/architect:retro`) | Opus 5.5 at High | Reads many reviews and sessions and looks for patterns |
 
 ## What a switch trades
