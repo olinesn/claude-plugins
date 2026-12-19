@@ -69,6 +69,7 @@ class Hooks(unittest.TestCase):
         self.assertIn("architect", names)
         self.assertIn("agentops", names)
         self.assertIn("pr-standards", names)
+        self.assertIn("loopguard", names)
 
     def test_session_start_prints_each_plugins_rules(self):
         for path in PLUGINS:
@@ -138,6 +139,22 @@ class Hooks(unittest.TestCase):
         self.assertIn("Not checked", out["permissionDecisionReason"])
         again = run(bash[0], root, self.home, event("gh pr create --title T --body 'Fixes it.'"))
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # held once, then through
+
+    def test_loopguard_notes_the_third_failure_of_the_same_command(self):
+        root = os.path.join(ROOT, "plugins", "loopguard")
+        groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]
+        for event in ("PostToolUse", "PostToolUseFailure"):  # passes reset the count, failures add to it
+            self.assertTrue(re.fullmatch(groups[event][0]["matcher"], "Bash"), event)
+        command = groups["PostToolUseFailure"][0]["hooks"][0]["command"]
+        failure = json.dumps({"session_id": "s", "cwd": self.home, "hook_event_name": "PostToolUseFailure",
+                              "tool_name": "Bash", "tool_input": {"command": "python3 -m pytest tests -q"},
+                              "error": "Exit code 1\nFAILED tests/test_a.py::test_x - AssertionError: assert 1 == 2"})
+        outs = [run(command, root, self.home, failure) for _ in range(3)]
+        self.assertEqual([r.returncode for r in outs], [0, 0, 0], outs[-1].stderr)
+        self.assertEqual([r.stdout for r in outs[:2]], ["", ""])
+        out = json.loads(outs[2].stdout)["hookSpecificOutput"]  # never a decision: it blocks nothing
+        self.assertEqual(out["hookEventName"], "PostToolUseFailure")
+        self.assertIn("this looks like a loop", out["additionalContext"])
 
 
     def pr_standards_log(self):

@@ -1,0 +1,1118 @@
+#!/usr/bin/env python3
+"""loopguard: notice when a session is going around in circles, and say so.
+
+A loop is the same thing tried again and again without success:
+  command  the same command (or check) fails again and again since it last passed
+  error    the same error comes back from several failures, even from different commands
+  edit     an edit that was undone is made again (A -> B, back to A, then B again)
+  tool     another tool (an edit, a fetch, an MCP call) fails again and again on the same target
+
+At the warn threshold (3 by default) the session gets a note: it is looping, and how to change approach. At the
+escalate threshold (5), or when another session in the same repo hit the same loop in the last 14 days, it is told
+to stop and tell the user, and the user sees a line in the app too. Each loop is recorded in the agent registry
+through agentops' `event` command (loop.detected, loop.escalated, loop.cleared), when agentops has a registry.
+It never blocks or denies anything, and it never fails the session: problems go to ~/.loopguard/hook.log.
+
+Commands:
+  hook     entry point for the PostToolUse and PostToolUseFailure hooks: reads the event on stdin
+  replay   run the detector over past session transcripts and count the notes each threshold would give
+
+Settings (environment, e.g. under "env" in ~/.claude/settings.json): LOOPGUARD_WARN (default 3),
+LOOPGUARD_ESCALATE (default 5), LOOPGUARD_OFF=1 to turn it off.
+
+Standard library only; Python 3.9 or later; macOS, Linux and Windows (Git Bash).
+"""
+import argparse, datetime as dt, glob, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time, uuid
+from collections import Counter
+
+HOME = os.environ.get("LOOPGUARD_HOME") or os.path.join(os.path.expanduser("~"), ".loopguard")
+WARN, ESCALATE = 3, 5
+CROSS_SESSION_DAYS = 14
+FETCH_TIMEOUT = 8          # s: the registry fetch at a loop's first note (the hook's own limit is 30 s)
+KEEP_SESSION_FILES_DAYS = 7
+
+
+def thresholds():
+    def num(name, default):
+        try:
+            v = int(os.environ.get(name, ""))
+        except ValueError:
+            return default
+        return v if v >= 2 else default
+    warn = num("LOOPGUARD_WARN", WARN)
+    return warn, max(num("LOOPGUARD_ESCALATE", ESCALATE), warn + 1)
+
+
+def log(msg):
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        with open(os.path.join(HOME, "hook.log"), "a", encoding="utf-8") as f:
+            f.write(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {msg}\n")
+    except OSError:
+        pass
+
+
+def short_hash(text, n=12):
+    return hashlib.sha256((text or "").encode("utf-8", "replace")).hexdigest()[:n]
+
+
+# ---------------------------------------------------------------- reading a shell command
+
+# A pipeline's later commands that only trim or reshape the output. The exit code the Bash tool reports is the last
+# one's (pipefail is off), so `pytest | tail -20` that fails reads as a success: its output decides instead.
+TRIMMERS = {"tail", "head", "tee", "cat", "less", "more", "grep", "egrep", "fgrep", "rg", "sed", "awk", "cut", "sort",
+            "uniq", "wc", "tr", "column", "jq", "fold", "nl"}
+# Words in front of the real command
+PREFIXES = {"env", "time", "nice", "nohup", "sudo", "exec", "stdbuf"}
+# Commands that only set up the shell: left out of the key
+SETUP = {"cd", "pushd", "popd", "export", "source", ".", "set", "unset", "sleep", "true", ":", "echo", "printf"}
+# Commands whose non-zero exit is an answer, not a failure: `test -f x`, a `diff` that differs, a `grep` that finds
+# nothing (the Bash tool reports that one as a success anyway), a `kill` of a process that already ended
+ANSWERS = {"test", "[", "[[", "diff", "cmp", "grep", "egrep", "fgrep", "rg", "ag", "which", "type", "pgrep",
+           "pidof", "ls", "stat", "kill", "pkill", "killall", "false", "wait", "find", "file", "readlink",
+           "realpath", "command"}
+GIT_ANSWERS = {"diff", "merge-base", "rev-parse", "show-ref", "ls-remote", "check-ignore", "config", "cat-file",
+               "symbolic-ref", "describe", "grep"}
+
+
+def strip_heredocs(cmd):
+    """The command without its here-documents' bodies (`cat > x.py <<'EOF' ... EOF`) or their markers."""
+    out, end = [], None
+    for ln in cmd.split("\n"):
+        if end is not None:
+            if ln.strip() == end:
+                end = None
+            continue
+        m = re.search(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", ln)
+        if m:
+            end = m.group(2)
+            ln = ln[:m.start()] + ln[m.end():]
+        out.append(ln)
+    return "\n".join(out)
+
+
+def split_segments(cmd):
+    """[(operator before it, text)] for a shell command split on unquoted &&, ||, |, |&, ; and newlines.
+    Here-documents' bodies are left out."""
+    if "<<" in cmd:
+        cmd = strip_heredocs(cmd)
+    out, cur, quote, i, op = [], [], None, 0, ""
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                cur.append(cmd[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c == "\\" and i + 1 < len(cmd):
+            cur.append(c + cmd[i + 1])
+            i += 1
+        elif c in "'\"":
+            quote = c
+            cur.append(c)
+        else:
+            for o in ("&&", "||", "|&", "|", ";", "\n"):
+                if cmd.startswith(o, i) and not (o == "|" and i > 0 and cmd[i - 1] == ">"):
+                    out.append((op, "".join(cur)))
+                    cur, op = [], o
+                    i += len(o) - 1
+                    break
+            else:
+                cur.append(c)
+        i += 1
+    out.append((op, "".join(cur)))
+    return [(o, s.strip()) for o, s in out if s.strip()]
+
+
+def words_of(segment):
+    try:
+        ws = shlex.split(segment, posix=True)
+    except ValueError:
+        ws = segment.split()
+    out, skip = [], False
+    for w in ws:  # drop redirections: 2>&1, >/dev/null, > out.txt
+        if skip:
+            skip = False
+            continue
+        if re.fullmatch(r"\d*(>>?|<)&?", w):
+            skip = True
+            continue
+        if re.fullmatch(r"\d*(>>?|<)&?\S+", w):
+            continue
+        out.append(w)
+    while out:  # FOO=1 env timeout 60 nice ...
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", out[0]) or out[0] in PREFIXES:
+            out = out[1:]
+        elif out[0] in ("timeout", "gtimeout"):
+            out = out[1:]
+            while out and out[0].startswith("-"):
+                out = out[2:] if out[0] in ("-k", "-s", "--kill-after", "--signal") else out[1:]
+            if out and re.fullmatch(r"\d+(\.\d+)?[smhd]?", out[0]):
+                out = out[1:]
+        else:
+            break
+    if not out:
+        return out
+    prog = re.split(r"[\\/]", out[0])[-1]
+    if re.fullmatch(r"python(\d(\.\d+)?)?(\.exe)?", prog):
+        prog = "python"
+    out = [prog] + out[1:]
+    if prog == "python" and len(out) > 2 and out[1] == "-m":
+        out = out[2:]
+    elif prog in ("uv", "poetry", "pipenv", "pdm", "hatch") and len(out) > 2 and out[1] == "run":
+        out = words_of(" ".join(shlex.quote(w) for w in out[2:])) or out
+    elif prog in ("npx", "bunx", "pnpx") and len(out) > 1:
+        out = out[1:]
+    return out
+
+
+def parse_command(cmd, cwd="", home=""):
+    """What a shell command is, for comparing runs: {"key", "programs", "hidden", "piped", "echoes_status"}.
+    key: the command with the shell set-up, output trimming, redirections and flags left out, and this machine's
+    working directory and home folder replaced, so a retry with `-x` or `| tail -50` is the same command.
+    hidden: its exit code may not be its own (piped into a trimmer, `|| true`, `; echo $?`)."""
+    segs = split_segments(cmd or "")
+    keep, programs, hidden, piped, echoes = [], [], False, False, False
+    for op, text in segs:
+        ws = words_of(text)
+        if not ws:
+            continue
+        prog = ws[0]
+        if op in ("|", "|&") and prog in TRIMMERS:
+            hidden = piped = True
+            continue
+        if prog in ("echo", "printf") and ("$?" in text or "PIPESTATUS" in text):
+            hidden = echoes = True
+            continue
+        if op == "||" and prog in ("true", ":", "echo", "printf"):
+            hidden = True
+            continue
+        if prog in SETUP:
+            continue
+        programs.append(ws)
+        keep.append(" ".join([prog] + [w for w in ws[1:] if not w.startswith("-")]))
+    key = " && ".join(keep)
+    for root, mark in ((cwd, ""), (home, "~/")):  # a path in the project reads as the relative path it is
+        if root and len(root) > 1:
+            root = root.rstrip("/\\")
+            key = key.replace(root + "/", mark).replace(root, mark.rstrip("/") or ".")
+    return {"key": re.sub(r"\s+", " ", key).strip()[:400], "programs": programs, "hidden": hidden,
+            "piped": piped, "echoes_status": echoes}
+
+
+def command_label(programs):
+    """A short label for the registry: the main (last) command's program and up to two of its words that are
+    subcommands or files and tests (`pytest tests/test_calc.py`, `gh pr checks`). A quoted argument with spaces
+    (`python -c '<code>'`) ends it: code and messages can hold anything."""
+    if not programs:
+        return ""
+    ws = programs[-1]
+    keep = [ws[0]]
+    for w in ws[1:]:
+        if len(keep) >= 3 or re.search(r"\s", w):
+            break
+        if w.startswith("-"):
+            continue
+        if re.fullmatch(r"[a-z][a-z-]{0,19}", w) or (re.fullmatch(r"[\w./:\[\]-]{1,80}", w) and
+                                                      ("/" in w or "::" in w or re.search(r"\.\w{1,5}$", w))):
+            keep.append(w)
+    return mask(" ".join(keep))
+
+
+def expected_exit(parsed, code):
+    """Whether a non-zero exit is an answer rather than a failure: every command in it is one that answers with its
+    exit code (test, diff, grep, `git diff --exit-code`, ...), or `gh pr checks` saying checks are still running."""
+    progs = parsed["programs"]
+    if not progs:
+        return True
+    for ws in progs:
+        sub = next((w for w in ws[1:] if not w.startswith("-")), "")
+        if ws[0] == "gh" and ws[1:3] == ["pr", "checks"] and code == 8:  # 8: some checks are still running
+            continue
+        if ws[0] == "git" and sub in GIT_ANSWERS:
+            continue
+        if ws[0] not in ANSWERS:
+            return False
+    return True
+
+
+# ---------------------------------------------------------------- reading output
+
+FAIL_MARKS = re.compile("|".join((
+    r"^=+ .*\b\d+ (failed|errors?)\b.*=+\s*$",           # pytest's summary bar
+    r"^\d+ failed\b", r"^FAILED \S", r"^ERROR \S+::",       # pytest -q; its short summary; unittest's FAILED (...)
+    r"^Tests?:\s+\d+ failed", r"^Test Files\s+\d+ failed",  # jest, vitest
+    r"^--- FAIL: ", r"^FAIL\s+\S",                         # go
+    r"test result: FAILED",                                # cargo
+    r"^\s*\d+ failing\s*$",                                # mocha
+    r"^Traceback \(most recent call last\):",              # a Python crash
+    r"^npm ERR! ", r"^make(\[\d+\])?: \*\*\* ", r"^error(\[\w+\])?: ", r"^fatal: ", r"\berror TS\d+:",
+    r"^BUILD FAILED",
+)), re.M)
+PASS_MARKS = re.compile("|".join((
+    r"\b\d+ passed\b", r"^OK(\s*\(.*\))?\s*$", r"^Tests?:\s+\d+ passed", r"^ok\s+\S", r"test result: ok",
+    r"^\s*\d+ passing\s*$", r"^PASS\b", r"^All checks passed!?$",
+)), re.M)
+STATUS_ECHO = re.compile(r"^\s*(?:exit(?:[ _]?code)?|rc|status|returncode|code)\s*[=:]?\s*(-?\d+)\s*$", re.I | re.M)
+
+
+def output_verdict(out, parsed):
+    """For a command whose exit code may not be its own: "fail", "pass", or None when the output doesn't say.
+    A command that only shows files or searches them (`cat test.log | tail`) is not judged by what it shows."""
+    if all(ws[0] in TRIMMERS or ws[0] in ANSWERS for ws in parsed["programs"]):
+        return None
+    if FAIL_MARKS.search(out):
+        return "fail"
+    m = STATUS_ECHO.findall(out) if parsed["echoes_status"] else []
+    if m and m[-1] != "0":
+        return "fail"
+    if PASS_MARKS.search(out):
+        return "pass"
+    if m and m[-1] == "0" and not parsed["piped"]:  # `cmd; echo $?`: the status is the command's own
+        return "pass"
+    return None
+
+
+ERROR_LINE = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Failure|Interrupt)\b")
+
+
+def error_signature(text, cwd="", home=""):
+    """The error a failure ended with, normalized so the same error compares equal across runs: pytest's FAILED
+    lines (the set of tests that failed, with their errors), else the last exception line, else the last line that
+    starts with error or fatal. None when there is none (the error rule then leaves the failure out)."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if lines and re.fullmatch(r"(Error: )?Exit code -?\d+", lines[0]):
+        lines = lines[1:]
+    failed = sorted({ln for ln in lines if re.match(r"(FAILED|ERROR) \S+::\S+", ln)})
+    if failed:
+        pick = " | ".join(failed)
+    else:
+        pick = next((ln for ln in reversed(lines) if ERROR_LINE.search(ln) and not ln.startswith(("File ", "at "))),
+                    None)
+        if pick is None:
+            pick = next((ln for ln in reversed(lines) if re.match(
+                r"(error|fatal|ERROR|FATAL|npm ERR!|E\s)|.*\berror TS\d+:", ln)), None)
+    if not pick:
+        return None
+    s = pick
+    for root, mark in ((cwd, "."), (home, "~")):
+        if root and len(root) > 1:
+            s = s.replace(root.rstrip("/\\"), mark)
+    s = re.sub(r"0x[0-9a-fA-F]+", "0x_", s)
+    s = re.sub(r"(/private)?/(tmp|var/folders)/\S*", "<tmp>", s)
+    s = re.sub(r"\b[0-9a-f]{7,40}\b", "<hash>", s)
+    s = re.sub(r"\d+(\.\d+)?", "N", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:300] or None
+
+
+# ---------------------------------------------------------------- one tool call -> one step
+
+EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
+
+
+def rel_path(path, cwd, home):
+    if not path:
+        return ""
+    if cwd and path.startswith(cwd.rstrip("/\\") + os.sep):
+        return os.path.relpath(path, cwd)
+    if cwd and path.startswith(cwd.rstrip("/\\") + "/"):
+        return path[len(cwd.rstrip("/\\")) + 1:]
+    if home and path.startswith(home):
+        return "~" + path[len(home):]
+    return path
+
+
+def response_text(resp):
+    if isinstance(resp, dict):
+        return "\n".join(str(resp.get(k) or "") for k in ("stdout", "stderr"))
+    return str(resp or "")
+
+
+def step_of(event, home=None):
+    """What one PostToolUse or PostToolUseFailure event means for loops, or None when it means nothing:
+    {"k": "fail" | "pass" | "edit", "kind", "key", "label", "err", ...}."""
+    home = os.path.expanduser("~") if home is None else home
+    name = event.get("tool_name") or ""
+    inp = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    cwd = event.get("cwd") or ""
+    failed = event.get("hook_event_name") == "PostToolUseFailure"
+    if failed and event.get("is_interrupt"):
+        return None
+    if name == "Bash":
+        cmd = inp.get("command") or ""
+        p = parse_command(cmd, cwd, home)
+        if not p["key"]:
+            return None
+        base = {"kind": "command", "key": p["key"], "label": command_label(p["programs"])}
+        if failed:
+            err = str(event.get("error") or "")
+            m = re.match(r"(?:Error: )?Exit code (-?\d+)", err)
+            if m and expected_exit(p, int(m.group(1))):
+                return None
+            return dict(base, k="fail", err=error_signature(err, cwd, home))
+        resp = event.get("tool_response")
+        if isinstance(resp, dict) and resp.get("interrupted"):
+            return None
+        if p["hidden"]:
+            out = response_text(resp)
+            verdict = output_verdict(out, p)
+            if verdict is None:
+                return None
+            if verdict == "fail":
+                return dict(base, k="fail", err=error_signature(out, cwd, home))
+        return dict(base, k="pass")
+    if name in EDIT_TOOLS:
+        path = rel_path(inp.get("file_path") or inp.get("notebook_path") or "", cwd, home)
+        if not path:
+            return None
+        if failed:  # a later edit of the same file that works ends the streak
+            return {"k": "fail", "kind": "tool", "key": "file:" + path, "err": None,
+                    "label": mask(os.path.basename(path))}
+        pairs, write = [], None
+        if name == "Edit":
+            pairs = [[short_hash(inp.get("old_string")), short_hash(inp.get("new_string"))]]
+        elif name == "MultiEdit":
+            pairs = [[short_hash(e.get("old_string")), short_hash(e.get("new_string"))]
+                     for e in inp.get("edits") or [] if isinstance(e, dict)]
+        elif name == "Write":
+            write = short_hash(inp.get("content"))
+        return {"k": "edit", "kind": "edit", "key": "file:" + path, "file": path, "pairs": pairs, "write": write,
+                "label": mask(os.path.basename(path))}
+    if name == "WebFetch" or name.startswith("mcp__"):
+        target = inp.get("url") if name == "WebFetch" else json.dumps(inp, sort_keys=True, default=str)
+        key = f"{name} {short_hash(target)}"
+        err = error_signature(str(event.get("error") or ""), cwd, home) if failed else None
+        return {"k": "fail" if failed else "pass", "kind": "tool", "key": key, "err": err,
+                "label": name.split("__")[-1] if name.startswith("mcp__") else name}
+    return None
+
+
+# ---------------------------------------------------------------- the detector
+
+class Detector:
+    """Feeds on steps, in order; says when a loop reaches the warn or the escalate threshold, once per level.
+    A pass of a command ends its streak, and that of every error it produced."""
+
+    def __init__(self, warn=WARN, escalate=ESCALATE):
+        self.warn, self.escalate = warn, escalate
+        self.steps = []
+        self.fails = {}      # key -> [step index] failures since it last passed
+        self.errs = {}       # error -> [(step index, key)]
+        self.level = {}      # loop id -> the highest level already said (or covered by another loop's note)
+        self.noted = set()   # the loop ids a note was given for
+        self.labels = {}     # key -> the label its steps carry
+        self.applied = {}    # file -> [(a, b)] edits made, in order
+        self.first_made = {}  # (file, a, b) -> the step that first made that edit
+        self.content = {}    # file -> hash of what Write last put there
+
+    def lvl(self, n):
+        return 2 if n >= self.escalate else 1 if n >= self.warn else 0
+
+    def feed(self, step):
+        """-> {"alarm": {...} or None, "cleared": [...]}"""
+        i = len(self.steps)
+        self.steps.append(step)
+        k = step.get("k")
+        if k == "mark":  # a level raised outside the detector (another session's loop)
+            self.level[step["loop"]] = max(self.level.get(step["loop"], 0), step.get("level", 0))
+            return {"alarm": None, "cleared": []}
+        if step.get("key") and step.get("label"):
+            self.labels[step["key"]] = step["label"]
+        if k in ("pass", "edit"):
+            cleared = self.passed(step.get("key"))
+            alarm = self.edited(step) if k == "edit" else None
+            return {"alarm": alarm, "cleared": cleared}
+        if k != "fail":
+            return {"alarm": None, "cleared": []}
+        key = step["key"]
+        streak = self.fails.setdefault(key, [])
+        streak.append(i)
+        err = step.get("err")
+        if err and step.get("kind") == "command":  # a tool's error is kept only to compare with other sessions
+            self.errs.setdefault(err, []).append((i, key))
+        n = len(streak)
+        e = self.errs.get(err) or []
+        loops = [(self.lvl(n), "command" if step.get("kind") == "command" else "tool", key, n, streak[0])]
+        if err and step.get("kind") == "command":
+            loops.append((self.lvl(len(e)), "error", err, len(e), e[0][0]))
+        level, kind, lkey, count, first = max(loops, key=lambda x: (x[0], x[1] != "error"))
+        ids = [f"command|{key}", f"tool|{key}"] + ([f"error|{err}"] if err else [])
+        if level <= max(self.level.get(x, 0) for x in ids):
+            return {"alarm": None, "cleared": []}
+        for x in ids:  # one note for the command and its error, not two
+            self.level[x] = max(self.level.get(x, 0), level)
+        self.noted.add(f"{kind}|{lkey}")
+        commands = sorted({kk for _, kk in e}) if kind == "error" else [key]
+        return {"alarm": {"kind": kind, "level": level, "count": count, "key": lkey, "err": err,
+                          "label": self.labels.get(lkey),
+                          "commands": commands, "loop": f"{kind}|{lkey}", "tried": self.tried(first, key)},
+                "cleared": []}
+
+    def passed(self, key):
+        cleared = []
+        if key and self.fails.get(key):
+            n = len(self.fails.pop(key))
+            for kind in ("command", "tool"):
+                lid = f"{kind}|{key}"
+                self.level.pop(lid, None)
+                if lid in self.noted:
+                    self.noted.discard(lid)
+                    cleared.append({"kind": kind, "key": key, "attempts": n, "label": self.labels.get(key)})
+        for err in [x for x, lst in self.errs.items() if any(kk == key for _, kk in lst)]:
+            n = len(self.errs.pop(err))
+            lid = f"error|{err}"
+            self.level.pop(lid, None)
+            if lid in self.noted:
+                self.noted.discard(lid)
+                cleared.append({"kind": "error", "key": err, "attempts": n})
+        return cleared
+
+    def edited(self, step):
+        """An edit undone and then made again: A -> B, B -> A, A -> B. Counted by how many times the same edit has
+        been made, with the same thresholds as failures: by default a note the 3rd time, a stop the 5th."""
+        path = step["file"]
+        pairs = [tuple(p) for p in step.get("pairs") or []]
+        if step.get("write"):
+            before = self.content.get(path)
+            self.content[path] = step["write"]
+            if before:
+                pairs.append((before, step["write"]))
+        done = self.applied.setdefault(path, [])
+        worst = None
+        for a, b in pairs:
+            if a == b:
+                continue
+            self.first_made.setdefault((path, a, b), len(self.steps) - 1)
+            last_ab = max((j for j, p in enumerate(done) if p == (a, b)), default=None)
+            last_ba = max((j for j, p in enumerate(done) if p == (b, a)), default=None)
+            done.append((a, b))
+            if last_ab is None or last_ba is None or last_ba < last_ab:
+                continue  # not a redo of an undone edit
+            times = done.count((a, b))
+            level = self.lvl(times)
+            if level and (worst is None or level > worst[0]):
+                worst = (level, times, a, b)
+        if not worst:
+            return None
+        level, times, a, b = worst
+        lid = f"edit|{path}|{min(a, b)}|{max(a, b)}"  # A -> B and B -> A are the same flip-flop
+        if level <= self.level.get(lid, 0):
+            return None
+        self.level[lid] = level
+        return {"kind": "edit", "level": level, "count": times, "key": path, "err": None, "commands": [],
+                "label": self.labels.get("file:" + path),
+                "loop": lid, "tried": self.tried(self.first_made[(path, a, b)], None)}
+
+    def tried(self, first, key):
+        """What happened since the loop's first failure: files edited, and other commands run."""
+        edits, other = Counter(), set()
+        for s in self.steps[first:]:
+            if s.get("k") == "edit":
+                edits[s.get("file")] += 1
+            elif s.get("key") and s.get("key") != key and s.get("kind") == "command":
+                other.add(s["key"])
+        return {"edits": edits.most_common(), "other_commands": len(other)}
+
+
+# ---------------------------------------------------------------- what the session and the user are told
+
+def clip(text, n):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def what(alarm):
+    n, kind = alarm["count"], alarm["kind"]
+    if kind == "command":
+        s = f"`{clip(alarm['key'], 120)}` has failed {n} times since it last passed"
+        return s + (f", ending with: {clip(alarm['err'], 160)}" if alarm.get("err") else "")
+    if kind == "error":
+        cmds = alarm.get("commands") or []
+        return (f"the same error has come back {n} times"
+                + (f", from {len(cmds)} different commands" if len(cmds) > 1 else "")
+                + f": {clip(alarm['key'], 160)}")
+    if kind == "edit":
+        return f"an edit to {alarm['key']} that was undone has now been made {n} times"
+    if alarm["key"].startswith("file:"):
+        return f"editing {alarm['key'][5:]} has failed {n} times in a row"
+    return f"`{clip(alarm['key'], 120)}` has failed {n} times in a row"
+
+
+def tried_text(t):
+    parts = []
+    if t.get("edits"):
+        parts.append("edited " + ", ".join(f"{os.path.basename(f)} ({c}×)" if c > 1 else os.path.basename(f)
+                                           for f, c in t["edits"][:6]))
+    if t.get("other_commands"):
+        parts.append(f"ran {t['other_commands']} other command{'s' if t['other_commands'] > 1 else ''}")
+    return ("Since the first try you " + " and ".join(parts) + ".") if parts else ""
+
+
+def also_text(also):
+    """What the session is told about another session's loop with the same command (or error, or edit)."""
+    if not also:
+        return ""
+    s = f"Another session in this repo hit the same loop on {also['at'][:10]}"
+    if also["cleared"]:
+        return s + " and got past it: its commits or pull request may show how."
+    if also["stuck"]:
+        return (s + ", with the same error, and never got past it: this likely needs something only the user can "
+                "give (access, a host, a key, a decision).")
+    return s + (" and hasn't got past it yet." if also["same_error"] else
+                ", with a different error, and hasn't got past it yet.")
+
+
+MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.5 at Max"  # a copy of the guide's row, for when it is missing
+
+
+def model_advice(cache=None):
+    """The model guide's advice for "Debugging after two or three failed tries", from the newest architect
+    installed, so the note keeps up when the guide changes; the copy above when there is none."""
+    cache = cache or os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache")
+    found = glob.glob(os.path.join(cache, "*", "architect", "*", "skills", "review", "model-guide.md"))
+
+    def version(p):  # <cache>/<marketplace>/architect/<version>/skills/review/model-guide.md
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-4])]
+    for p in sorted(found, key=version, reverse=True)[:1]:
+        try:
+            with open(p, encoding="utf-8") as f:
+                for ln in f:
+                    cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                    if len(cells) >= 2 and cells[0].lower().startswith("debugging after"):
+                        advice = re.sub(r"(?i)^step up:\s*", "", cells[1]).strip()
+                        if advice:
+                            return clip(advice, 120)
+        except OSError:
+            pass
+    return MODEL_ADVICE
+
+
+def tidy(text):
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+def note(alarm):
+    w = what(alarm)
+    tried = tried_text(alarm.get("tried") or {})
+    also = also_text(alarm.get("also"))
+    if alarm["level"] == 1:
+        return tidy(f"loopguard: this looks like a loop: {w}. {also} {tried} Change the approach, not the details, "
+                    "before trying again: re-read the error and question the assumption behind the fixes so far; "
+                    f"step up the model or effort ({model_advice()}, per the architect's model guide); offer the "
+                    "user `/architect:review deep` in one line; or stop and ask the user. If the repeats are expected "
+                    "(polling, a known flaky test), carry on.")
+    return tidy(f"loopguard: stop retrying: {w}. {also} {tried} Tell the user now, in a few lines: what is being "
+                "retried, how many times, what you tried, and what you need from them; then wait for their answer "
+                "instead of trying again. If you have a PushNotification tool, also send them a one-line "
+                "notification. If another session started you and is waiting on your result, tell it too.")
+
+
+def owner_line(alarm):
+    also, n, kind = alarm.get("also"), alarm["count"], alarm["kind"]
+    if kind == "error":
+        w = f"the same error ({label(alarm)}) came back {n} times"
+    elif kind == "edit":
+        w = f"an undone edit to {os.path.basename(alarm['key'])} was made {n} times"
+    else:
+        w = f"`{clip(alarm['key'][5:] if alarm['key'].startswith('file:') else alarm['key'], 60)}` failed {n} times"
+    return (f"loopguard: this session is going in circles: {w}"
+            + (f"; another session hit it on {also['at'][:10]} and never got past it" if also and also.get("stuck")
+               else "")
+            + ". It has been told to stop and tell you.")
+
+
+# ---------------------------------------------------------------- records in the agent registry
+
+def mask(text):
+    """A label safe to keep in the registry: no URLs, emails, long opaque strings (tokens, keys) or home folders."""
+    s = text or ""
+    s = re.sub(r"[a-z][a-z0-9+.-]*://\S+", "<url>", s)
+    s = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", s)
+    s = re.sub(r"(?i)\b(token|key|secret|password|passwd|auth\w*|bearer)\b\s*[=:]?\s*\S+", r"\1 <secret>", s)
+    s = re.sub(r"[A-Za-z0-9_\-+/=]{24,}", "<secret>", s)
+    s = re.sub(r"(/Users|/home|[A-Za-z]:\\Users)[\\/][^\\/\s]+", "~", s)
+    return clip(s, 80)
+
+
+def label(alarm):
+    """A short label for the registry: the program and the files or tests it ran, the exception's name, or the
+    file edited. Never the whole command or error, which can hold tokens and private paths."""
+    kind, key = alarm["kind"], alarm["key"]
+    if kind == "error":
+        m = ERROR_LINE.search(key)
+        return m.group(0) if m else ("test failure" if key.startswith(("FAILED", "ERROR")) else "error")
+    if alarm.get("label"):
+        return mask(alarm["label"])
+    if kind == "edit" or key.startswith("file:"):
+        return mask(os.path.basename(key.split(":", 1)[-1]))
+    return mask(key.split()[0]) if key.split() else kind
+
+
+def signature(alarm):
+    """The same loop in any session and on any machine: its kind and its normalized key."""
+    return short_hash(f"{alarm['kind']}\n{alarm['key']}", 16)
+
+
+def agentops_script():
+    p = os.environ.get("LOOPGUARD_AGENTOPS")
+    if p:
+        return p if os.path.isfile(p) else None
+    found = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache", "*", "agentops", "*",
+                                   "skills", "ops", "scripts", "agentops.py"))
+
+    def version(p):
+        v = p.split(os.sep)[-5]
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
+    return max(found, key=version) if found else None
+
+
+def record(etype, data, session):
+    """Record an event through agentops' `event` command. Quietly nothing when agentops or its registry is missing."""
+    script = agentops_script()
+    if not script:
+        return False
+    fd, path = tempfile.mkstemp(prefix="loopguard-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        env = dict(os.environ, CLAUDE_CODE_SESSION_ID=session or "")
+        r = subprocess.run([sys.executable, script, "event", etype, "--data-file", path], capture_output=True,
+                           text=True, timeout=20, env=env)
+        if r.returncode:
+            log(f"{etype} not recorded: {clip(r.stderr or r.stdout, 200)}")
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{etype} not recorded: {type(e).__name__}: {e}")
+        return False
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def parse_repo(url):
+    """owner/name from a git remote: GitHub over https or ssh, or a cloud session's local proxy
+    (http://local_proxy@127.0.0.1:<port>/git/<owner>/<name>). None for anything else."""
+    url = (url or "").strip()
+    m = (re.match(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                  r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+         or re.match(r"^https?://(?:[^@/]+@)?(?:127\.0\.0\.1|localhost)(?::\d+)?/git/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
+                     url))
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+def github_repo(cwd):
+    try:
+        r = subprocess.run(["git", "-C", cwd or ".", "remote", "get-url", "origin"], capture_output=True, text=True,
+                           timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_repo(r.stdout) if r.returncode == 0 else None
+
+
+def registry_path():
+    """The agent registry's clone, the way agentops finds it (its registry_path and private_clone); None when there
+    is none. A cloud session works in agentops' own clone of the configured registry, once agentops has made it."""
+    p = os.environ.get("AGENTOPS_REGISTRY")
+    if p:
+        return p if os.path.isdir(p) else None
+    ahome = os.environ.get("AGENTOPS_HOME") or os.path.join(os.path.expanduser("~"), ".agentops")
+    try:
+        with open(os.path.join(ahome, "config.json"), encoding="utf-8") as f:
+            p = json.load(f).get("registry")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not p:
+        return None
+    clone = os.path.join(ahome, "registry")
+    if os.environ.get("CLAUDE_CODE_REMOTE") and os.path.isdir(os.path.join(clone, ".git")):
+        return clone
+    return p if os.path.isdir(p) else None
+
+
+def err_sig(alarm):
+    """The loop's error, hashed: two sessions' loops can be compared without keeping the error itself."""
+    return short_hash(alarm.get("err"), 16) if alarm.get("err") else ""
+
+
+def earlier_loops(reg, sig, repo, session, days=CROSS_SESSION_DAYS):
+    """Other sessions' loops with this signature and repo in the last days, newest first: for each session, its
+    newest loop.detected or loop.escalated ({"at", "event", "session", "err_sig"}), and "cleared": whether a
+    loop.cleared from that session came after it. Reads the clone's own events and the remote's newest ones:
+    agentops pulls only at session start, so a fetch here is what sees sessions running now. The fetch goes to a ref
+    of loopguard's own (refs/loopguard/latest) and writes no FETCH_HEAD, so it touches nothing agentops works with."""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days))
+    stamp = since.strftime("%Y%m%dT%H%M%S")
+    months = sorted({(since + dt.timedelta(days=d)).strftime("%Y/%m") for d in range(days + 1)})
+
+    def git(*args, timeout=10):
+        return subprocess.run(["git", "-C", reg, *args], capture_output=True, text=True, timeout=timeout)
+
+    seen, found, cleared = set(), {}, {}
+
+    def consider(name, ev):
+        seen.add(name)
+        d = ev.get("data") if isinstance(ev, dict) else None
+        if not (isinstance(d, dict) and d.get("sig") == sig and d.get("repo") == repo
+                and ev.get("session") and ev.get("session") != session):
+            return
+        at, who = str(ev.get("at") or ""), ev["session"]
+        if ev.get("type") in ("loop.detected", "loop.escalated"):
+            if at >= found.get(who, {}).get("at", ""):
+                found[who] = {"at": at, "event": ev.get("id"), "session": who, "err_sig": d.get("err_sig") or ""}
+        elif ev.get("type") == "loop.cleared":
+            cleared[who] = max(cleared.get(who, ""), at)
+
+    for m in months:
+        for p in glob.glob(os.path.join(reg, "events", *m.split("/"), "*.json")):
+            name = os.path.basename(p)
+            if name[:15] >= stamp:
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        consider(name, json.load(f))
+                except (OSError, ValueError):
+                    pass
+    try:
+        r = git("fetch", "-q", "--no-write-fetch-head", "origin", "+HEAD:refs/loopguard/latest",
+                timeout=FETCH_TIMEOUT)
+        if r.returncode:
+            log(f"registry fetch: {clip(r.stderr, 200)}")
+        r = git("ls-tree", "-r", "--name-only", "refs/loopguard/latest", "--", *[f"events/{m}" for m in months])
+        names = [n for n in r.stdout.split() if r.returncode == 0 and n.endswith(".json")
+                 and os.path.basename(n)[:15] >= stamp and os.path.basename(n) not in seen]
+        if names:
+            r = subprocess.run(["git", "-C", reg, "cat-file", "--batch"], capture_output=True, timeout=10,
+                               input="".join(f"refs/loopguard/latest:{n}\n" for n in names).encode())
+            data, pos = r.stdout, 0
+            for n in names:
+                head_end = data.find(b"\n", pos)
+                head = data[pos:head_end].split()
+                if len(head) < 3 or head[1] != b"blob":
+                    pos = head_end + 1
+                    continue
+                size = int(head[2])
+                body = data[head_end + 1:head_end + 1 + size]
+                pos = head_end + 1 + size + 1
+                try:
+                    consider(os.path.basename(n), json.loads(body.decode("utf-8")))
+                except ValueError:
+                    pass
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"registry read: {type(e).__name__}: {e}")
+    out = [dict(f, cleared=who in cleared and cleared[who] >= f["at"]) for who, f in found.items()]
+    return sorted(out, key=lambda f: f["at"], reverse=True)
+
+
+def other_session(found, err):
+    """Which of the other sessions' loops to tell about: one that hit the same error and never got past it ("stuck":
+    likely something only the user can give, such as access or a host), else the newest. None when there is none."""
+    for f in found:
+        if err and f["err_sig"] == err and not f["cleared"]:
+            return dict(f, stuck=True, same_error=True)
+    return dict(found[0], stuck=False, same_error=bool(err) and found[0]["err_sig"] == err) if found else None
+
+
+# ---------------------------------------------------------------- the hook
+
+def session_file(sid):
+    d = os.path.join(HOME, "sessions")
+    path = os.path.join(d, re.sub(r"[^\w.-]", "_", sid)[:100] + ".jsonl")
+    if not os.path.exists(path):
+        os.makedirs(d, exist_ok=True)
+        cutoff = time.time() - KEEP_SESSION_FILES_DAYS * 86400
+        for old in glob.glob(os.path.join(d, "*.jsonl")):
+            try:
+                if os.path.getmtime(old) < cutoff:
+                    os.remove(old)
+            except OSError:
+                pass
+    return path
+
+
+def append(path, obj):
+    """One line per step, appended: tool calls that run side by side each add theirs, and nothing is rewritten."""
+    line = (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
+def read_steps(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                try:
+                    out.append(json.loads(ln))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def handle(event, home=None):
+    """The hook's answer to one event (a dict to print as JSON), or None to say nothing."""
+    sid = event.get("session_id")
+    if not sid or os.environ.get("LOOPGUARD_OFF"):
+        return None
+    step = step_of(event, home)
+    if not step:
+        return None
+    step["id"] = uuid.uuid4().hex[:12]
+    path = session_file(str(sid))
+    append(path, step)
+    det = Detector(*thresholds())
+    result = None
+    for s in read_steps(path):
+        r = det.feed(s)
+        if s.get("id") == step["id"]:
+            result = r
+            break
+    if not result:
+        return None
+    cwd = event.get("cwd") or os.getcwd()
+    repo = None
+    if result["cleared"] or result["alarm"]:
+        repo = github_repo(cwd)
+    for c in result["cleared"]:
+        a = {"kind": c["kind"], "key": c["key"], "label": c.get("label")}
+        record("loop.cleared", {"kind": c["kind"], "sig": signature(a), "label": label(a), "repo": repo,
+                                "attempts": c["attempts"]}, sid)
+    alarm = result["alarm"]
+    if not alarm:
+        return None
+    if alarm["level"] == 1 and repo:  # the first note says whether another session hit the same loop
+        reg = registry_path()
+        also = other_session(earlier_loops(reg, signature(alarm), repo, sid), err_sig(alarm)) if reg else None
+        if also:
+            alarm["also"] = also
+            if also["stuck"]:  # same error, never got past it: retrying here won't help either
+                alarm["level"] = 2
+                append(path, {"k": "mark", "loop": alarm["loop"], "level": 2, "id": uuid.uuid4().hex[:12]})
+    data = {"kind": alarm["kind"], "level": alarm["level"], "count": alarm["count"], "sig": signature(alarm),
+            "err_sig": err_sig(alarm), "label": label(alarm), "repo": repo}
+    if alarm.get("also"):
+        data["also"] = alarm["also"]["event"]
+    record("loop.escalated" if alarm["level"] == 2 else "loop.detected", data, sid)
+    out = {"hookSpecificOutput": {"hookEventName": event.get("hook_event_name") or "PostToolUse",
+                                  "additionalContext": note(alarm)}}
+    if alarm["level"] == 2:
+        out["systemMessage"] = owner_line(alarm)
+    return out
+
+
+def cmd_hook(_a):
+    try:
+        event = json.load(sys.stdin)
+    except Exception:
+        return
+    if not isinstance(event, dict):
+        return
+    try:
+        out = handle(event)
+    except Exception as e:  # never fail the session
+        log(f"hook error: {type(e).__name__}: {e}")
+        return
+    if out:
+        print(json.dumps(out))
+
+
+# ---------------------------------------------------------------- replay
+
+SKIP_RESULTS = ("PreToolUse:", "<tool_use_error>Hook", "The user doesn't want to proceed",
+                "User rejected", "Permission to use", "[Request interrupted")
+
+
+def result_text(content):
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+    return str(content or "")
+
+
+def transcript_events(path):
+    """The PostToolUse and PostToolUseFailure events a session's transcript implies, in order. Calls a hook or the
+    user refused are left out: they never ran."""
+    uses, sid = {}, os.path.splitext(os.path.basename(path))[0]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            content = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
+            if not isinstance(content, list):
+                continue
+            if e.get("type") == "assistant":
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        uses[b.get("id")] = (b.get("name"), b.get("input") or {})
+            elif e.get("type") == "user":
+                for b in content:
+                    if not isinstance(b, dict) or b.get("type") != "tool_result":
+                        continue
+                    use = uses.pop(b.get("tool_use_id"), None)
+                    if not use:
+                        continue
+                    text = result_text(b.get("content"))
+                    ev = {"session_id": e.get("sessionId") or sid, "cwd": e.get("cwd") or "", "tool_name": use[0],
+                          "tool_input": use[1], "at": str(e.get("timestamp") or "")}
+                    if b.get("is_error"):
+                        if text.lstrip().startswith(SKIP_RESULTS) or "hook error:" in text[:200]:
+                            continue
+                        ev.update(hook_event_name="PostToolUseFailure", error=text)
+                    else:
+                        tur = e.get("toolUseResult")
+                        ev.update(hook_event_name="PostToolUse",
+                                  tool_response=tur if isinstance(tur, dict) else {"stdout": text})
+                    yield ev
+
+
+def transcripts(paths):
+    for p in paths:
+        if os.path.isdir(p):
+            for root, _dirs, files in os.walk(p):
+                for name in sorted(files):
+                    if name.endswith(".jsonl"):
+                        yield os.path.join(root, name)
+        elif os.path.isfile(p):
+            yield p
+
+
+def other_sessions(detections, clears, days=CROSS_SESSION_DAYS):
+    """What the first notes would have said about other sessions' loops, the way the hook reads the registry: for
+    each level-1 note, the same loop (same signature) in another session of the same project in the days before it.
+    detections: [{"at", "session", "project", "sig", "err_sig", "level"}]; clears: [{"at", "session", "project",
+    "sig"}]. -> {index of a detection: other_session(...)} for the notes that would mention one."""
+    out = {}
+
+    def before(at):
+        try:
+            t = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            return ""
+        return (t - dt.timedelta(days=days)).isoformat().replace("+00:00", "Z")
+    for i, d in enumerate(detections):
+        if d["level"] != 1 or not d["at"]:
+            continue
+        since, newest = before(d["at"]), {}
+        for o in detections:
+            if (o["sig"] == d["sig"] and o["project"] == d["project"] and o["session"] != d["session"]
+                    and since <= o["at"] < d["at"] and o["at"] >= newest.get(o["session"], {}).get("at", "")):
+                newest[o["session"]] = o
+        found = [{"at": o["at"], "session": who, "err_sig": o["err_sig"],
+                  "cleared": any(c["session"] == who and c["sig"] == d["sig"] and c["project"] == d["project"]
+                                 and o["at"] <= c["at"] < d["at"] for c in clears)}
+                 for who, o in newest.items()]
+        also = other_session(sorted(found, key=lambda f: f["at"], reverse=True), d["err_sig"])
+        if also:
+            out[i] = also
+    return out
+
+
+def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
+    """Run the detector over transcripts at each warn threshold. Per threshold: the notes it would give (by kind and
+    level), how each first note turned out (passed on the next try: the note likely wasn't needed; passed later; or
+    never passed in that session), and how many first notes would mention the same loop in another session of the
+    same project, and stop at once because that session hit the same error and never got past it. A project here is
+    the session's working folder: the hook goes by the GitHub repo, which a transcript doesn't record."""
+    files = list(transcripts(paths))
+    steps_by_file, calls = [], 0
+    for p in files:
+        steps, project = [], None
+        for ev in transcript_events(p):
+            calls += 1
+            project = project or ev.get("cwd") or os.path.dirname(p)
+            s = step_of(ev, home)
+            if s:
+                s["at"] = ev.get("at") or ""
+                steps.append(s)
+        steps_by_file.append((p, project, steps))
+    out = {"transcripts": len(files), "tool_calls": calls, "by_warn": {}}
+    for w in warns:
+        esc = escalate if escalate and escalate > w else w + 2
+        notes, outcome, listed, detections, clears = Counter(), Counter(), [], [], []
+        for p, project, steps in steps_by_file:
+            det = Detector(w, esc)
+            open_notes = {}   # loop id -> failures after its first note
+            for s in steps:
+                r = det.feed(s)
+                for c in r["cleared"]:
+                    lid = f"{c['kind']}|{c['key']}"
+                    if lid in open_notes:
+                        outcome["next try" if open_notes.pop(lid) == 0 else "later"] += 1
+                    clears.append({"at": s["at"], "session": p, "project": project,
+                                   "sig": signature({"kind": c["kind"], "key": c["key"]})})
+                if s.get("k") == "fail":
+                    for lid in list(open_notes):
+                        if lid.split("|", 1)[1] in (s["key"], s.get("err")):
+                            open_notes[lid] += 1
+                a = r["alarm"]
+                if a:
+                    notes[f"{a['kind']} level {a['level']}"] += 1
+                    if a["level"] == 1 or a["loop"] not in open_notes:
+                        open_notes.setdefault(a["loop"], 0)
+                    listed.append({"transcript": os.path.basename(p), "kind": a["kind"], "level": a["level"],
+                                   "count": a["count"], "label": label(a)})
+                    detections.append({"at": s["at"], "session": p, "project": project, "sig": signature(a),
+                                       "err_sig": err_sig(a), "level": a["level"]})
+            outcome["never passed"] += len([x for x in open_notes if not x.startswith("edit|")])
+        also = other_sessions(detections, clears)
+        for i, a in also.items():
+            listed[i]["other_session"] = "stop at once" if a["stuck"] else "mention"
+        others = {"mention": sum(1 for a in also.values() if not a["stuck"]),
+                  "stop at once": sum(1 for a in also.values() if a["stuck"])}
+        out["by_warn"][w] = {"escalate": esc, "notes": dict(notes), "outcome": dict(outcome),
+                             "other_sessions": others, "list": listed}
+    return out
+
+
+def cmd_replay(a):
+    warn, esc = thresholds()
+    paths = a.paths or [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
+    res = replay(paths, escalate=a.escalate or esc)
+    if a.json:
+        print(json.dumps(res, indent=2))
+        return
+    print(f"loopguard replay: {res['transcripts']} transcripts, {res['tool_calls']} tool calls")
+    print("Notes each threshold would have given (level 1: change approach; level 2: stop and tell the user), and "
+          "how the loop behind each first note ended:")
+    for w, r in res["by_warn"].items():
+        n1 = sum(v for k, v in r["notes"].items() if k.endswith("level 1"))
+        n2 = sum(v for k, v in r["notes"].items() if k.endswith("level 2"))
+        kinds = ", ".join(f"{k} {v}" for k, v in sorted(r["notes"].items())) or "none"
+        oc = r["outcome"]
+        print(f"- warn at {w}, escalate at {r['escalate']}{'  (current)' if w == warn else ''}: "
+              f"{n1} notes, {n2} escalations ({kinds}); passed on the next try {oc.get('next try', 0)}, "
+              f"later {oc.get('later', 0)}, never {oc.get('never passed', 0)}; another session's loop mentioned "
+              f"{r['other_sessions']['mention']}, a stop at once {r['other_sessions']['stop at once']}")
+    if a.list:
+        print(f"\nThe notes at warn {warn} (labels masked):")
+        for x in res["by_warn"].get(warn, {}).get("list", []):
+            print(f"- {x['transcript'][:12]} {x['kind']} level {x['level']} after {x['count']}: {x['label']}"
+                  + (f" (another session: {x['other_session']})" if x.get("other_session") else ""))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("hook", help="the PostToolUse / PostToolUseFailure hook (event on stdin)")
+    p.set_defaults(fn=cmd_hook)
+    p = sub.add_parser("replay", help="count the notes each threshold would have given on past sessions")
+    p.add_argument("paths", nargs="*", help="transcripts (.jsonl) or folders of them (default: ~/.claude/projects)")
+    p.add_argument("--escalate", type=int, help="escalate threshold to try (default: LOOPGUARD_ESCALATE, or 5)")
+    p.add_argument("--list", action="store_true", help="also list each note at the current threshold, masked")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_replay)
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
