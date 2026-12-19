@@ -8,7 +8,7 @@ Notices when a session goes around in circles, the way an agent gets something w
 /plugin install loopguard@olinesn-tools
 ```
 
-Nothing else to set up. Loops are recorded in the agent registry when the agentops plugin has one; without it, the session still gets its notes.
+Nothing else to set up. Loops are recorded in the agent registry when the agentops plugin has one; without it, the session still gets its notes, but its loops aren't recorded and other sessions' loops aren't seen. A cloud session whose environment sets up no registry is one of those: it isn't counted.
 
 ## What counts as a loop
 
@@ -18,7 +18,7 @@ After each command, edit, web fetch or MCP call, a hook adds one line to the ses
 |---|---|---|
 | **The same check keeps failing** | The same command fails again and again since it last passed. Set-up (`cd`, variables), output trimming (`\| tail`, `\| grep`), redirections and flags (`-x`, `-q`) don't make another command. | That command passes. |
 | **The same error keeps coming back** | The same error line ends several failures, even from different commands. pytest's `FAILED` lines, the last exception, or the last `error:` line, with numbers and temporary paths masked. | A command that gave the error passes. |
-| **Undo, then redo** | An edit that was undone is made again (A → B, back to A, then B again). | Never: the notes say it once per level. |
+| **Undo, then redo** | The same edit is made again after it was undone (A → B, back to A, then B again), counted by how many times it was made. | Never: the notes say it once per level. |
 | **A tool keeps failing** | An edit, fetch or MCP call fails again and again on the same file or target. | The same call works. |
 
 What it leaves alone:
@@ -36,12 +36,12 @@ A retry that changes the command a little (another `-k` filter, another test) is
 
 | When | The session is told | The user |
 |---|---|---|
-| **3rd time** | It looks like a loop: what failed, how often, the last error, and what was edited since. Change the approach, not the details: re-read the error and question the assumption; step up the model or effort (Fable 5.2 at High, or Opus 5.5 at Max, per the architect's model guide); offer `/architect:review deep`; or stop and ask. Carry on if the repeats are expected. | Nothing yet. |
-| **5th time**, or the same loop in **another session of the same repo** in the last 14 days | Stop retrying. Tell the user what is being retried, how many times, what was tried, and what is needed; send an app notification if the session has the PushNotification tool; tell the session that started it, if one is waiting. | A line in the app saying the session is going in circles and has been told to stop and ask. |
+| **3rd time** | It looks like a loop: what failed, how often, the last error, and what was edited since. Change the approach, not the details: re-read the error and question the assumption; step up the model or effort (the architect's model guide's advice for debugging after failed tries, read from the installed architect plugin; Fable 5.2 at High, or Opus 5.5 at Max, without it); offer `/architect:review deep`; or stop and ask. Carry on if the repeats are expected. If another session of the same repo hit the same loop in the last 14 days, it says so, and whether that session got past it. | Nothing yet. |
+| **5th time**, or at the 3rd when another session of the same repo hit the same loop with **the same error and never got past it** (likely something only the user can give: access, a host, a key) | Stop retrying. Tell the user what is being retried, how many times, what was tried, and what is needed; send an app notification if the session has the PushNotification tool; tell the session that started it, if one is waiting. | A line in the app saying the session is going in circles and has been told to stop and ask. |
 
 Each level is said once per loop. A loop that ends and starts again gets its notes again.
 
-For an undone edit made again, the note comes the first time it is made again, and the stop the second time.
+For an undone edit, the count is how many times the same edit was made: the note the 3rd time, the stop the 5th.
 
 ## Records
 
@@ -49,14 +49,18 @@ With the agentops plugin and a registry, each loop is recorded with `agentops ev
 
 | Event | Data |
 |---|---|
-| `loop.detected` | `kind` (command, error, edit, tool), `level` 1, `count`, `sig`, `label`, `repo` |
-| `loop.escalated` | the same, `level` 2, and `also` (the other session's event) when another session's loop raised it |
+| `loop.detected` | `kind` (command, error, edit, tool), `level` 1, `count`, `sig`, `err_sig`, `label`, `repo`, and `also` (the other session's event) when the note mentions one |
+| `loop.escalated` | the same, `level` 2 |
 | `loop.cleared` | `kind`, `sig`, `label`, `repo`, `attempts`: a loop that had a note, then passed |
 
-- `sig` is a hash of the loop's kind and its normalized command or error. It is the same on every machine, which is how another session's loop is found.
+- `sig` is a hash of the loop's kind and its normalized command or error. It is the same on every machine, which is how another session's loop is found. `err_sig` is a hash of the loop's last error (empty when there is none), which says whether that session hit the same error.
 - `label` is short and masked: the program and the files or tests it ran (`pytest tests/test_calc.py`), the exception's name, or the file's name. Never the whole command or error, which can hold tokens or private paths.
 
 To find another session's loop, the hook reads the registry clone's own events and fetches the registry's newest ones into a ref of its own (`refs/loopguard/latest`), since agentops pulls only at session start. That happens only when a loop first gets a note. The fetch writes no `FETCH_HEAD` and leaves the clone's files and branch as they were.
+
+A loop is seen by other sessions once agentops has pushed it. A cloud session's agentops pushes at the end of every turn. On a computer, agentops pushes every 15 minutes or at the session's end, so another computer sees a loop only after that push; sessions on the same computer share the clone and see it at once.
+
+The other session's loop got past it when a `loop.cleared` from that session came after its newest note. A loop that came back after it was cleared counts as not got past.
 
 ## Thresholds
 
@@ -75,7 +79,9 @@ python3 plugins/loopguard/scripts/loopguard.py replay            # every transcr
 python3 plugins/loopguard/scripts/loopguard.py replay --list      # also each note, with masked labels
 ```
 
-For warn thresholds 2 to 6 it prints how many notes and stops each would have given, by kind. It also says how each loop behind a first note ended: passed on the next try (that note likely wasn't needed), passed later, or never passed in that session.
+For warn thresholds 2 to 6 it prints how many notes and stops each would have given, by kind. It also says how each loop behind a first note ended: passed on the next try (that note likely wasn't needed), passed later, or never passed in that session; and how many first notes would have mentioned the same loop in another session of the same project in the 14 days before, and how many would have stopped at once. A project there is the session's working folder: transcripts don't record the GitHub repo the hook goes by.
+
+Run it under the rig lock, as for architect's `compare_holds.py`: it reads every transcript.
 
 ## Contents
 
@@ -86,6 +92,7 @@ For warn thresholds 2 to 6 it prints how many notes and stops each would have gi
 | `scripts/loopguard.py` | The detector, the hook (`hook`) and the replay (`replay`). Standard library only, Python 3.9 or later |
 | `scripts/test_loopguard.py` | Its tests (`python3 test_loopguard.py`) |
 | `scripts/testdata/` | Session transcripts in Claude Code's own format, written by `make_transcripts.py`: a real loop, red-then-green TDD, a flaky test, polling, an undone edit made again, one error from several commands |
+| `../../dev/live-loopguard.sh` | The check before a merge: two headless sessions with this checkout's loopguard and agentops against a throwaway registry, as cloud sessions or (`--computer`) on computers |
 
 Problems go to `~/.loopguard/hook.log`, never to the session. The session files are kept for 7 days.
 

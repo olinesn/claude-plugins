@@ -9,7 +9,7 @@ per line: the assistant's tool_use, then a user entry with its tool_result and t
   flaky.jsonl       a flaky test that fails and passes on the next run, three times over
   polling.jsonl     commands whose non-zero exit is an answer: CI still running, test -f, git diff --exit-code,
                     ls of a missing folder, a grep that finds nothing, reading a test log
-  edits.jsonl       an edit undone and made again, twice
+  edits.jsonl       an edit undone and made again, five times in all
   same_error.jsonl  three different commands that fail with the same missing-module error
 """
 import itertools, json, os
@@ -174,11 +174,16 @@ def edits():
     s.bash("make check", "ok\nall checks passed")
     s.edit("src/settings.py", "TIMEOUT = 30", "TIMEOUT = 10")
     s.bash("make check", "ok")
-    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # made again: note
+    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # made again
     s.bash("make check", "ok")
     s.edit("src/settings.py", "TIMEOUT = 30", "TIMEOUT = 10")
     s.edit("src/client.py", "retries=0", "retries=3")
-    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # a third time: stop
+    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # a 3rd time: note
+    s.bash("make check", "ok")
+    s.edit("src/settings.py", "TIMEOUT = 30", "TIMEOUT = 10")
+    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # a 4th time
+    s.edit("src/settings.py", "TIMEOUT = 30", "TIMEOUT = 10")
+    s.edit("src/settings.py", "TIMEOUT = 10", "TIMEOUT = 30")  # a 5th time: stop
     s.save()
 
 

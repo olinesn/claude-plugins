@@ -148,7 +148,7 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(alarms("polling.jsonl", warn=2, escalate=3)[0], [])
 
     def test_an_undone_edit_made_again(self):
-        self.assertEqual(alarms("edits.jsonl")[0], [(1, "edit", 2), (2, "edit", 3)])
+        self.assertEqual(alarms("edits.jsonl")[0], [(1, "edit", 3), (2, "edit", 5)])
 
     def test_the_same_error_from_different_commands(self):
         self.assertEqual(alarms("same_error.jsonl")[0], [(1, "error", 3)])
@@ -162,6 +162,30 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(at3["outcome"], {"later": 1, "never passed": 1})
         self.assertGreater(sum(res["by_warn"][2]["notes"].values()), sum(at3["notes"].values()))
         self.assertTrue(all("yaml" not in x["label"] for x in at3["list"]))
+
+
+    def test_replay_counts_what_first_notes_would_say_about_other_sessions(self):
+        # the same two sessions again a day later in the same project: the loop that got past it is mentioned;
+        # the missing module, never got past, stops at once
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name in ("loop", "same_error", "tdd"):
+            with open(os.path.join(DATA, name + ".jsonl")) as f:
+                text = f.read()
+            shutil.copy(os.path.join(DATA, name + ".jsonl"), tmp)
+            with open(os.path.join(tmp, name + "-again.jsonl"), "w") as f:
+                f.write(text.replace("2026-12-18T", "2026-12-19T").replace("-test-", "-again-"))
+        at3 = L.replay([tmp], warns=(3,), escalate=5, home=HOME)["by_warn"][3]
+        self.assertEqual(at3["other_sessions"], {"mention": 1, "stop at once": 1})
+        said = sorted((x["transcript"], x["kind"], x["other_session"]) for x in at3["list"] if x.get("other_session"))
+        self.assertEqual(said, [("loop-again.jsonl", "command", "mention"),
+                                ("same_error-again.jsonl", "error", "stop at once")])
+        with open(os.path.join(tmp, "same_error-again.jsonl")) as f:
+            text = f.read()
+        with open(os.path.join(tmp, "same_error-again.jsonl"), "w") as f:  # 3 weeks later: outside the 14 days
+            f.write(text.replace("2026-12-19T", "2027-01-08T"))
+        at3 = L.replay([tmp], warns=(3,), escalate=5, home=HOME)["by_warn"][3]
+        self.assertEqual(at3["other_sessions"], {"mention": 1, "stop at once": 0})
 
 
 class Hook(unittest.TestCase):
@@ -295,9 +319,9 @@ class Hook(unittest.TestCase):
             return L.handle({"session_id": "e", "cwd": self.proj, "hook_event_name": "PostToolUse",
                              "tool_name": "Edit", "tool_input": {"file_path": self.proj + "/src/settings.py",
                                                                 "old_string": old, "new_string": new}})
-        self.assertEqual([edit("T = 10", "T = 30"), edit("T = 30", "T = 10")], [None, None])
+        self.assertEqual([edit(*p) for p in [("T = 10", "T = 30"), ("T = 30", "T = 10")] * 2], [None] * 4)
         out = edit("T = 10", "T = 30")
-        self.assertIn("an edit to src/settings.py that was undone has now been made 2 times",
+        self.assertIn("an edit to src/settings.py that was undone has now been made 3 times",
                       out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.recorded()[0]["data"]["label"], "settings.py")
 
@@ -309,51 +333,53 @@ def git(cwd, *args):
 
 class CrossSession(unittest.TestCase):
     """The same loop in another session of the same repo: found in the registry, even when that session pushed
-    after this one started (agentops pulls only at session start)."""
+    after this one started (agentops pulls only at session start). Always mentioned in the first note; a stop at
+    once only when the other session hit the same error and never got past it."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         remote = os.path.join(self.tmp, "registry.git")
         subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
-        self.mine, other = os.path.join(self.tmp, "mine"), os.path.join(self.tmp, "other")
-        subprocess.run(["git", "clone", "-q", remote, other], check=True, capture_output=True)
-        with open(os.path.join(other, "README"), "w") as f:
+        self.mine, self.other = os.path.join(self.tmp, "mine"), os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", remote, self.other], check=True, capture_output=True)
+        with open(os.path.join(self.other, "README"), "w") as f:
             f.write("registry\n")
-        git(other, "add", "-A")
-        git(other, "commit", "-q", "-m", "start")
-        git(other, "push", "-q", "origin", "HEAD")
+        git(self.other, "add", "-A")
+        git(self.other, "commit", "-q", "-m", "start")
+        git(self.other, "push", "-q", "origin", "HEAD")
         subprocess.run(["git", "clone", "-q", remote, self.mine], check=True, capture_output=True)  # this session
         self.sig = L.signature({"kind": "command", "key": "pytest tests/test_calc.py"})
+        self.err = L.short_hash(L.error_signature(PYTEST_FAIL), 16)
         import datetime as dt
-        when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
-        old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=20)
-        for t, session, repo, name in ((when, "other-session", "acme/widgets", "a"), (when, "s1", "acme/widgets", "b"),
-                                       (when, "other-session", "acme/gadgets", "c"),
-                                       (old, "old-session", "acme/widgets", "d")):
+        self.now = dt.datetime.now(dt.timezone.utc)
+        self.expected_id = self.push(
+            ("loop.detected", 2, "other-session", "acme/widgets", "a"),
+            ("loop.detected", 2, "s1", "acme/widgets", "b"),           # this session's own
+            ("loop.detected", 2, "other-session", "acme/gadgets", "c"),  # another repo
+            ("loop.detected", 24 * 20, "old-session", "acme/widgets", "d"))[0]  # too old
+
+    def push(self, *events, err=None):
+        """Records events in the registry from another clone, as a session on another machine would; -> their ids."""
+        import datetime as dt
+        ids = []
+        for etype, hours_ago, session, repo, name in events:
+            t = self.now - dt.timedelta(hours=hours_ago)
             eid = t.strftime("%Y%m%dT%H%M%S%f") + "-" + name * 8
-            path = os.path.join(other, "events", t.strftime("%Y"), t.strftime("%m"), eid + ".json")
+            path = os.path.join(self.other, "events", t.strftime("%Y"), t.strftime("%m"), eid + ".json")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
-                json.dump({"id": eid, "type": "loop.detected", "at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                           "session": session, "data": {"kind": "command", "level": 1, "count": 3, "sig": self.sig,
-                                                        "label": "pytest tests/test_calc.py", "repo": repo}}, f)
-            if name == "a":
-                self.expected_id = eid
-        git(other, "add", "-A")
-        git(other, "commit", "-q", "-m", "events")
-        git(other, "push", "-q", "origin", "HEAD")
+                json.dump({"id": eid, "type": etype, "at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "session": session,
+                           "data": {"kind": "command", "level": 1, "count": 3, "sig": self.sig,
+                                    "err_sig": self.err if err is None else err,
+                                    "label": "pytest tests/test_calc.py", "repo": repo}}, f)
+            ids.append(eid)
+        git(self.other, "add", "-A")
+        git(self.other, "commit", "-q", "-m", "events")
+        git(self.other, "push", "-q", "origin", "HEAD")
+        return ids
 
-    def test_finds_another_sessions_loop_pushed_after_this_one_started(self):
-        head = git(self.mine, "rev-parse", "HEAD").stdout
-        ev = L.earlier_loop(self.mine, self.sig, "acme/widgets", "s1")
-        self.assertEqual(ev["id"], self.expected_id)  # not this session's, not another repo's, not 20 days old
-        self.assertEqual(git(self.mine, "rev-parse", "HEAD").stdout, head)  # the clone itself is left as it was
-        self.assertFalse(os.path.exists(os.path.join(self.mine, ".git", "FETCH_HEAD")))
-        self.assertFalse(os.path.exists(os.path.join(self.mine, "events")))
-        self.assertIsNone(L.earlier_loop(self.mine, "0" * 16, "acme/widgets", "s1"))
-
-    def test_the_hook_goes_straight_to_the_user(self):
+    def hook(self, runs=6, fail=PYTEST_FAIL):
         tmp = tempfile.mkdtemp(dir=self.tmp)
         proj = os.path.join(tmp, "proj")
         os.makedirs(proj)
@@ -362,13 +388,115 @@ class CrossSession(unittest.TestCase):
         env = {"AGENTOPS_REGISTRY": self.mine, "LOOPGUARD_AGENTOPS": os.path.join(tmp, "none.py"),
                "LOOPGUARD_WARN": "", "LOOPGUARD_ESCALATE": "", "LOOPGUARD_OFF": ""}
         with mock.patch.dict(os.environ, env), mock.patch.object(L, "HOME", os.path.join(tmp, "lg")):
-            outs = [L.handle(bash("python3 -m pytest tests/test_calc.py -q", cwd=proj, fail=PYTEST_FAIL))
-                    for _ in range(6)]
+            return [L.handle(bash("python3 -m pytest tests/test_calc.py -q", cwd=proj, fail=fail))
+                    for _ in range(runs)]
+
+    def test_finds_another_sessions_loop_pushed_after_this_one_started(self):
+        head = git(self.mine, "rev-parse", "HEAD").stdout
+        found = L.earlier_loops(self.mine, self.sig, "acme/widgets", "s1")
+        self.assertEqual([(f["event"], f["cleared"], f["err_sig"]) for f in found], [(self.expected_id, False, self.err)])
+        self.assertEqual(git(self.mine, "rev-parse", "HEAD").stdout, head)  # the clone itself is left as it was
+        self.assertFalse(os.path.exists(os.path.join(self.mine, ".git", "FETCH_HEAD")))
+        self.assertFalse(os.path.exists(os.path.join(self.mine, "events")))
+        self.assertEqual(L.earlier_loops(self.mine, "0" * 16, "acme/widgets", "s1"), [])
+
+    def test_the_same_error_never_got_past_goes_straight_to_the_user(self):
+        outs = self.hook()
         self.assertEqual([o is not None for o in outs], [False, False, True, False, False, False])
-        self.assertIn("Another session in this repo hit the same loop on",
-                      outs[2]["hookSpecificOutput"]["additionalContext"])
-        self.assertIn("stop retrying", outs[2]["hookSpecificOutput"]["additionalContext"])
-        self.assertIn("another session hit the same loop", outs[2]["systemMessage"])
+        text = outs[2]["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("stop retrying", text)
+        self.assertIn("Another session in this repo hit the same loop on", text)
+        self.assertIn("with the same error, and never got past it", text)
+        self.assertIn("another session hit it on", outs[2]["systemMessage"])
+
+    def test_one_that_got_past_it_is_only_mentioned(self):
+        self.push(("loop.cleared", 1, "other-session", "acme/widgets", "e"))
+        outs = self.hook()
+        self.assertEqual([o is not None for o in outs], [False, False, True, False, True, False])
+        text = outs[2]["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("this looks like a loop", text)
+        self.assertIn("hit the same loop on", text)
+        self.assertIn("and got past it", text)
+        self.assertNotIn("systemMessage", outs[2])
+
+    def test_a_different_error_is_only_mentioned(self):
+        outs = self.hook(fail="Exit code 1\nFAILED tests/test_calc.py::test_add - AssertionError: assert 3 == 4")
+        self.assertEqual([o is not None for o in outs], [False, False, True, False, True, False])
+        text = outs[2]["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("this looks like a loop", text)
+        self.assertIn("with a different error, and hasn't got past it yet", text)
+
+    def test_a_loop_cleared_before_it_came_back_counts_as_not_got_past(self):
+        # cleared, then the same loop again in that session, never cleared: stuck
+        self.push(("loop.cleared", 3, "other-session", "acme/widgets", "f"))
+        self.assertTrue(L.other_session(L.earlier_loops(self.mine, self.sig, "acme/widgets", "s1"), self.err)["stuck"])
+
+    def test_a_stuck_session_is_told_about_before_a_newer_one_that_got_past(self):
+        found = [{"at": "2026-12-19T10", "event": "new", "session": "x", "err_sig": "e1", "cleared": True},
+                 {"at": "2026-12-18T10", "event": "old", "session": "y", "err_sig": "e1", "cleared": False}]
+        self.assertEqual(L.other_session(found, "e1")["event"], "old")
+        self.assertEqual(L.other_session(found, "e2")["event"], "new")
+        self.assertFalse(L.other_session(found, "")["stuck"])  # no error to compare: never a stop at once
+        self.assertIsNone(L.other_session([], "e1"))
+
+
+class Setup(unittest.TestCase):
+    """What loopguard reads from the machine: the agent registry, the way agentops finds it, and the model guide."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_the_registry_on_a_computer_comes_from_agentops_config(self):
+        ahome, reg = os.path.join(self.tmp, "agentops"), os.path.join(self.tmp, "registry")
+        os.makedirs(ahome)
+        os.makedirs(os.path.join(reg, ".git"))
+        env = {"AGENTOPS_REGISTRY": "", "AGENTOPS_HOME": ahome, "CLAUDE_CODE_REMOTE": ""}
+        with mock.patch.dict(os.environ, env):
+            self.assertIsNone(L.registry_path())  # no config: no registry
+            with open(os.path.join(ahome, "config.json"), "w") as f:
+                json.dump({"registry": reg}, f)
+            self.assertEqual(L.registry_path(), reg)
+            with open(os.path.join(ahome, "config.json"), "w") as f:
+                json.dump({"registry": os.path.join(self.tmp, "gone")}, f)
+            self.assertIsNone(L.registry_path())  # a folder that isn't there
+            with open(os.path.join(ahome, "config.json"), "w") as f:
+                f.write("[1, 2")
+            self.assertIsNone(L.registry_path())  # a broken config
+
+    def test_the_registry_in_a_cloud_session(self):
+        ahome = os.path.join(self.tmp, "agentops")
+        env = {"AGENTOPS_REGISTRY": "", "AGENTOPS_HOME": ahome, "CLAUDE_CODE_REMOTE": "true"}
+        checkout = os.path.join(self.tmp, "checkout")
+        os.makedirs(os.path.join(checkout, ".git"))
+        os.makedirs(os.path.join(ahome, "registry", ".git"))
+        with mock.patch.dict(os.environ, env):
+            self.assertIsNone(L.registry_path())  # a cloud session with no registry set up is not counted
+            with open(os.path.join(ahome, "config.json"), "w") as f:
+                json.dump({"registry": checkout}, f)
+            self.assertEqual(L.registry_path(), os.path.join(ahome, "registry"))  # agentops' own clone
+            shutil.rmtree(os.path.join(ahome, "registry"))
+            self.assertEqual(L.registry_path(), checkout)  # before agentops has made its clone
+            with mock.patch.dict(os.environ, {"AGENTOPS_REGISTRY": checkout}):
+                self.assertEqual(L.registry_path(), checkout)  # AGENTOPS_REGISTRY comes first
+
+    def test_the_model_advice_follows_the_newest_installed_guide(self):
+        self.assertEqual(L.model_advice(self.tmp), L.MODEL_ADVICE)  # no architect installed: the copy
+        for version, advice in (("0.1.9", "Old advice"), ("0.1.30", "Step up: Opus 6 at Max")):
+            d = os.path.join(self.tmp, "olinesn-tools", "architect", version, "skills", "review")
+            os.makedirs(d)
+            with open(os.path.join(d, "model-guide.md"), "w") as f:
+                f.write("| Work | Model | Why |\n|---|---|---|\n"
+                        f"| Debugging after two or three failed tries | {advice} | Going around in circles |\n")
+        self.assertEqual(L.model_advice(self.tmp), "Opus 6 at Max")
+        guide = os.path.join(self.tmp, "olinesn-tools", "architect", "0.1.30", "skills", "review", "model-guide.md")
+        with open(guide, "w") as f:
+            f.write("a guide with no such row\n")
+        self.assertEqual(L.model_advice(self.tmp), L.MODEL_ADVICE)
+        here = os.path.join(HERE, "..", "..", "architect", "skills", "review", "model-guide.md")
+        if os.path.exists(here):  # the copy matches this repo's guide
+            with open(here) as f:
+                self.assertIn(f"| Step up: {L.MODEL_ADVICE} |", f.read())
 
 
 class Repo(unittest.TestCase):

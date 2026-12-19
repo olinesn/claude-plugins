@@ -384,7 +384,8 @@ def step_of(event, home=None):
     if name == "WebFetch" or name.startswith("mcp__"):
         target = inp.get("url") if name == "WebFetch" else json.dumps(inp, sort_keys=True, default=str)
         key = f"{name} {short_hash(target)}"
-        return {"k": "fail" if failed else "pass", "kind": "tool", "key": key, "err": None,
+        err = error_signature(str(event.get("error") or ""), cwd, home) if failed else None
+        return {"k": "fail" if failed else "pass", "kind": "tool", "key": key, "err": err,
                 "label": name.split("__")[-1] if name.startswith("mcp__") else name}
     return None
 
@@ -430,7 +431,7 @@ class Detector:
         streak = self.fails.setdefault(key, [])
         streak.append(i)
         err = step.get("err")
-        if err:
+        if err and step.get("kind") == "command":  # a tool's error is kept only to compare with other sessions
             self.errs.setdefault(err, []).append((i, key))
         n = len(streak)
         e = self.errs.get(err) or []
@@ -470,8 +471,8 @@ class Detector:
         return cleared
 
     def edited(self, step):
-        """An edit undone and then made again: A -> B, B -> A, A -> B. Level 1 the first time it is made again,
-        level 2 the second time."""
+        """An edit undone and then made again: A -> B, B -> A, A -> B. Counted by how many times the same edit has
+        been made, with the same thresholds as failures: by default a note the 3rd time, a stop the 5th."""
         path = step["file"]
         pairs = [tuple(p) for p in step.get("pairs") or []]
         if step.get("write"):
@@ -491,8 +492,8 @@ class Detector:
             if last_ab is None or last_ba is None or last_ba < last_ab:
                 continue  # not a redo of an undone edit
             times = done.count((a, b))
-            level = 2 if times >= 3 else 1
-            if worst is None or level > worst[0]:
+            level = self.lvl(times)
+            if level and (worst is None or level > worst[0]):
                 worst = (level, times, a, b)
         if not worst:
             return None
@@ -550,22 +551,63 @@ def tried_text(t):
     return ("Since the first try you " + " and ".join(parts) + ".") if parts else ""
 
 
+def also_text(also):
+    """What the session is told about another session's loop with the same command (or error, or edit)."""
+    if not also:
+        return ""
+    s = f"Another session in this repo hit the same loop on {also['at'][:10]}"
+    if also["cleared"]:
+        return s + " and got past it: its commits or pull request may show how."
+    if also["stuck"]:
+        return (s + ", with the same error, and never got past it: this likely needs something only the user can "
+                "give (access, a host, a key, a decision).")
+    return s + (" and hasn't got past it yet." if also["same_error"] else
+                ", with a different error, and hasn't got past it yet.")
+
+
+MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.5 at Max"  # a copy of the guide's row, for when it is missing
+
+
+def model_advice(cache=None):
+    """The model guide's advice for "Debugging after two or three failed tries", from the newest architect
+    installed, so the note keeps up when the guide changes; the copy above when there is none."""
+    cache = cache or os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache")
+    found = glob.glob(os.path.join(cache, "*", "architect", "*", "skills", "review", "model-guide.md"))
+
+    def version(p):
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-5])]
+    for p in sorted(found, key=version, reverse=True)[:1]:
+        try:
+            with open(p, encoding="utf-8") as f:
+                for ln in f:
+                    cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                    if len(cells) >= 2 and cells[0].lower().startswith("debugging after"):
+                        advice = re.sub(r"(?i)^step up:\s*", "", cells[1]).strip()
+                        if advice:
+                            return clip(advice, 120)
+        except OSError:
+            pass
+    return MODEL_ADVICE
+
+
+def tidy(text):
+    return re.sub(r" {2,}", " ", text).strip()
+
+
 def note(alarm):
     w = what(alarm)
     tried = tried_text(alarm.get("tried") or {})
-    also = alarm.get("also")
+    also = also_text(alarm.get("also"))
     if alarm["level"] == 1:
-        return (f"loopguard: this looks like a loop: {w}. {tried} Change the approach, not the details, before "
-                "trying again: re-read the error and question the assumption behind the fixes so far; step up the "
-                "model or effort (Fable 5.2 at High, or Opus 5.5 at Max, per the architect's model guide); offer "
-                "the user `/architect:review deep` in one line; or stop and ask the user. If the repeats are "
-                "expected (polling, a known flaky test), carry on.").replace("  ", " ")
-    return (f"loopguard: stop retrying: {w}."
-            + (f" Another session in this repo hit the same loop on {also['at'][:10]}." if also else "")
-            + f" {tried} Tell the user now, in a few lines: what is being retried, how many times, what you tried, "
-            "and what you need from them; then wait for their answer instead of trying again. If you have a "
-            "PushNotification tool, also send them a one-line notification. If another session started you and "
-            "is waiting on your result, tell it too.").replace("  ", " ")
+        return tidy(f"loopguard: this looks like a loop: {w}. {also} {tried} Change the approach, not the details, "
+                    "before trying again: re-read the error and question the assumption behind the fixes so far; "
+                    f"step up the model or effort ({model_advice()}, per the architect's model guide); offer the "
+                    "user `/architect:review deep` in one line; or stop and ask the user. If the repeats are expected "
+                    "(polling, a known flaky test), carry on.")
+    return tidy(f"loopguard: stop retrying: {w}. {also} {tried} Tell the user now, in a few lines: what is being "
+                "retried, how many times, what you tried, and what you need from them; then wait for their answer "
+                "instead of trying again. If you have a PushNotification tool, also send them a one-line "
+                "notification. If another session started you and is waiting on your result, tell it too.")
 
 
 def owner_line(alarm):
@@ -577,7 +619,8 @@ def owner_line(alarm):
     else:
         w = f"`{clip(alarm['key'][5:] if alarm['key'].startswith('file:') else alarm['key'], 60)}` failed {n} times"
     return (f"loopguard: this session is going in circles: {w}"
-            + (f"; another session hit the same loop on {also['at'][:10]}" if also else "")
+            + (f"; another session hit it on {also['at'][:10]} and never got past it" if also and also.get("stuck")
+               else "")
             + ". It has been told to stop and tell you.")
 
 
@@ -672,26 +715,36 @@ def github_repo(cwd):
 
 
 def registry_path():
-    """The agent registry's clone, the way agentops finds it; None when there is none."""
+    """The agent registry's clone, the way agentops finds it (its registry_path and private_clone); None when there
+    is none. A cloud session works in agentops' own clone of the configured registry, once agentops has made it."""
     p = os.environ.get("AGENTOPS_REGISTRY")
     if p:
         return p if os.path.isdir(p) else None
     ahome = os.environ.get("AGENTOPS_HOME") or os.path.join(os.path.expanduser("~"), ".agentops")
-    if os.environ.get("CLAUDE_CODE_REMOTE") and os.path.isdir(os.path.join(ahome, "registry", ".git")):
-        return os.path.join(ahome, "registry")
     try:
         with open(os.path.join(ahome, "config.json"), encoding="utf-8") as f:
             p = json.load(f).get("registry")
     except (OSError, ValueError, AttributeError):
         return None
-    return p if p and os.path.isdir(p) else None
+    if not p:
+        return None
+    clone = os.path.join(ahome, "registry")
+    if os.environ.get("CLAUDE_CODE_REMOTE") and os.path.isdir(os.path.join(clone, ".git")):
+        return clone
+    return p if os.path.isdir(p) else None
 
 
-def earlier_loop(reg, sig, repo, session, days=CROSS_SESSION_DAYS):
-    """The newest loop.detected or loop.escalated with this signature and repo from another session in the last
-    days, or None. Reads the clone's own events and the remote's newest ones: agentops pulls only at session start,
-    so a fetch here is what sees sessions running now. The fetch goes to a ref of loopguard's own
-    (refs/loopguard/latest) and writes no FETCH_HEAD, so it touches nothing agentops works with."""
+def err_sig(alarm):
+    """The loop's error, hashed: two sessions' loops can be compared without keeping the error itself."""
+    return short_hash(alarm.get("err"), 16) if alarm.get("err") else ""
+
+
+def earlier_loops(reg, sig, repo, session, days=CROSS_SESSION_DAYS):
+    """Other sessions' loops with this signature and repo in the last days, newest first: for each session, its
+    newest loop.detected or loop.escalated ({"at", "event", "session", "err_sig"}), and "cleared": whether a
+    loop.cleared from that session came after it. Reads the clone's own events and the remote's newest ones:
+    agentops pulls only at session start, so a fetch here is what sees sessions running now. The fetch goes to a ref
+    of loopguard's own (refs/loopguard/latest) and writes no FETCH_HEAD, so it touches nothing agentops works with."""
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days))
     stamp = since.strftime("%Y%m%dT%H%M%S")
     months = sorted({(since + dt.timedelta(days=d)).strftime("%Y/%m") for d in range(days + 1)})
@@ -699,14 +752,20 @@ def earlier_loop(reg, sig, repo, session, days=CROSS_SESSION_DAYS):
     def git(*args, timeout=10):
         return subprocess.run(["git", "-C", reg, *args], capture_output=True, text=True, timeout=timeout)
 
-    seen, found = set(), []
+    seen, found, cleared = set(), {}, {}
 
     def consider(name, ev):
         seen.add(name)
         d = ev.get("data") if isinstance(ev, dict) else None
-        if (isinstance(d, dict) and ev.get("type") in ("loop.detected", "loop.escalated") and d.get("sig") == sig
-                and d.get("repo") == repo and ev.get("session") != session):
-            found.append(ev)
+        if not (isinstance(d, dict) and d.get("sig") == sig and d.get("repo") == repo
+                and ev.get("session") and ev.get("session") != session):
+            return
+        at, who = str(ev.get("at") or ""), ev["session"]
+        if ev.get("type") in ("loop.detected", "loop.escalated"):
+            if at >= found.get(who, {}).get("at", ""):
+                found[who] = {"at": at, "event": ev.get("id"), "session": who, "err_sig": d.get("err_sig") or ""}
+        elif ev.get("type") == "loop.cleared":
+            cleared[who] = max(cleared.get(who, ""), at)
 
     for m in months:
         for p in glob.glob(os.path.join(reg, "events", *m.split("/"), "*.json")):
@@ -744,7 +803,17 @@ def earlier_loop(reg, sig, repo, session, days=CROSS_SESSION_DAYS):
                     pass
     except (OSError, subprocess.SubprocessError) as e:
         log(f"registry read: {type(e).__name__}: {e}")
-    return max(found, key=lambda e: e.get("at") or "") if found else None
+    out = [dict(f, cleared=who in cleared and cleared[who] >= f["at"]) for who, f in found.items()]
+    return sorted(out, key=lambda f: f["at"], reverse=True)
+
+
+def other_session(found, err):
+    """Which of the other sessions' loops to tell about: one that hit the same error and never got past it ("stuck":
+    likely something only the user can give, such as access or a host), else the newest. None when there is none."""
+    for f in found:
+        if err and f["err_sig"] == err and not f["cleared"]:
+            return dict(f, stuck=True, same_error=True)
+    return dict(found[0], stuck=False, same_error=bool(err) and found[0]["err_sig"] == err) if found else None
 
 
 # ---------------------------------------------------------------- the hook
@@ -819,15 +888,16 @@ def handle(event, home=None):
     alarm = result["alarm"]
     if not alarm:
         return None
-    if alarm["level"] == 1 and repo:
+    if alarm["level"] == 1 and repo:  # the first note says whether another session hit the same loop
         reg = registry_path()
-        earlier = earlier_loop(reg, signature(alarm), repo, sid) if reg else None
-        if earlier:
-            alarm["level"] = 2
-            alarm["also"] = {"at": earlier.get("at") or "", "event": earlier.get("id")}
-            append(path, {"k": "mark", "loop": alarm["loop"], "level": 2, "id": uuid.uuid4().hex[:12]})
+        also = other_session(earlier_loops(reg, signature(alarm), repo, sid), err_sig(alarm)) if reg else None
+        if also:
+            alarm["also"] = also
+            if also["stuck"]:  # same error, never got past it: retrying here won't help either
+                alarm["level"] = 2
+                append(path, {"k": "mark", "loop": alarm["loop"], "level": 2, "id": uuid.uuid4().hex[:12]})
     data = {"kind": alarm["kind"], "level": alarm["level"], "count": alarm["count"], "sig": signature(alarm),
-            "label": label(alarm), "repo": repo}
+            "err_sig": err_sig(alarm), "label": label(alarm), "repo": repo}
     if alarm.get("also"):
         data["also"] = alarm["also"]["event"]
     record("loop.escalated" if alarm["level"] == 2 else "loop.detected", data, sid)
@@ -892,7 +962,7 @@ def transcript_events(path):
                         continue
                     text = result_text(b.get("content"))
                     ev = {"session_id": e.get("sessionId") or sid, "cwd": e.get("cwd") or "", "tool_name": use[0],
-                          "tool_input": use[1]}
+                          "tool_input": use[1], "at": str(e.get("timestamp") or "")}
                     if b.get("is_error"):
                         if text.lstrip().startswith(SKIP_RESULTS) or "hook error:" in text[:200]:
                             continue
@@ -915,25 +985,60 @@ def transcripts(paths):
             yield p
 
 
+def other_sessions(detections, clears, days=CROSS_SESSION_DAYS):
+    """What the first notes would have said about other sessions' loops, the way the hook reads the registry: for
+    each level-1 note, the same loop (same signature) in another session of the same project in the days before it.
+    detections: [{"at", "session", "project", "sig", "err_sig", "level"}]; clears: [{"at", "session", "project",
+    "sig"}]. -> {index of a detection: other_session(...)} for the notes that would mention one."""
+    out = {}
+
+    def before(at):
+        try:
+            t = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            return ""
+        return (t - dt.timedelta(days=days)).isoformat().replace("+00:00", "Z")
+    for i, d in enumerate(detections):
+        if d["level"] != 1 or not d["at"]:
+            continue
+        since, newest = before(d["at"]), {}
+        for o in detections:
+            if (o["sig"] == d["sig"] and o["project"] == d["project"] and o["session"] != d["session"]
+                    and since <= o["at"] < d["at"] and o["at"] >= newest.get(o["session"], {}).get("at", "")):
+                newest[o["session"]] = o
+        found = [{"at": o["at"], "session": who, "err_sig": o["err_sig"],
+                  "cleared": any(c["session"] == who and c["sig"] == d["sig"] and c["project"] == d["project"]
+                                 and o["at"] <= c["at"] < d["at"] for c in clears)}
+                 for who, o in newest.items()]
+        also = other_session(sorted(found, key=lambda f: f["at"], reverse=True), d["err_sig"])
+        if also:
+            out[i] = also
+    return out
+
+
 def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
     """Run the detector over transcripts at each warn threshold. Per threshold: the notes it would give (by kind and
-    level), and how each first note turned out: passed on the next try (the note likely wasn't needed), passed
-    later, or never passed in that session."""
+    level), how each first note turned out (passed on the next try: the note likely wasn't needed; passed later; or
+    never passed in that session), and how many first notes would mention the same loop in another session of the
+    same project, and stop at once because that session hit the same error and never got past it. A project here is
+    the session's working folder: the hook goes by the GitHub repo, which a transcript doesn't record."""
     files = list(transcripts(paths))
     steps_by_file, calls = [], 0
     for p in files:
-        steps = []
+        steps, project = [], None
         for ev in transcript_events(p):
             calls += 1
+            project = project or ev.get("cwd") or os.path.dirname(p)
             s = step_of(ev, home)
             if s:
+                s["at"] = ev.get("at") or ""
                 steps.append(s)
-        steps_by_file.append((p, steps))
+        steps_by_file.append((p, project, steps))
     out = {"transcripts": len(files), "tool_calls": calls, "by_warn": {}}
     for w in warns:
         esc = escalate if escalate and escalate > w else w + 2
-        notes, outcome, listed = Counter(), Counter(), []
-        for p, steps in steps_by_file:
+        notes, outcome, listed, detections, clears = Counter(), Counter(), [], [], []
+        for p, project, steps in steps_by_file:
             det = Detector(w, esc)
             open_notes = {}   # loop id -> failures after its first note
             for s in steps:
@@ -942,6 +1047,8 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
                     lid = f"{c['kind']}|{c['key']}"
                     if lid in open_notes:
                         outcome["next try" if open_notes.pop(lid) == 0 else "later"] += 1
+                    clears.append({"at": s["at"], "session": p, "project": project,
+                                   "sig": signature({"kind": c["kind"], "key": c["key"]})})
                 if s.get("k") == "fail":
                     for lid in list(open_notes):
                         if lid.split("|", 1)[1] in (s["key"], s.get("err")):
@@ -953,8 +1060,16 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
                         open_notes.setdefault(a["loop"], 0)
                     listed.append({"transcript": os.path.basename(p), "kind": a["kind"], "level": a["level"],
                                    "count": a["count"], "label": label(a)})
+                    detections.append({"at": s["at"], "session": p, "project": project, "sig": signature(a),
+                                       "err_sig": err_sig(a), "level": a["level"]})
             outcome["never passed"] += len([x for x in open_notes if not x.startswith("edit|")])
-        out["by_warn"][w] = {"escalate": esc, "notes": dict(notes), "outcome": dict(outcome), "list": listed}
+        also = other_sessions(detections, clears)
+        for i, a in also.items():
+            listed[i]["other_session"] = "stop at once" if a["stuck"] else "mention"
+        others = {"mention": sum(1 for a in also.values() if not a["stuck"]),
+                  "stop at once": sum(1 for a in also.values() if a["stuck"])}
+        out["by_warn"][w] = {"escalate": esc, "notes": dict(notes), "outcome": dict(outcome),
+                             "other_sessions": others, "list": listed}
     return out
 
 
@@ -975,11 +1090,13 @@ def cmd_replay(a):
         oc = r["outcome"]
         print(f"- warn at {w}, escalate at {r['escalate']}{'  (current)' if w == warn else ''}: "
               f"{n1} notes, {n2} escalations ({kinds}); passed on the next try {oc.get('next try', 0)}, "
-              f"later {oc.get('later', 0)}, never {oc.get('never passed', 0)}")
+              f"later {oc.get('later', 0)}, never {oc.get('never passed', 0)}; another session's loop mentioned "
+              f"{r['other_sessions']['mention']}, a stop at once {r['other_sessions']['stop at once']}")
     if a.list:
         print(f"\nThe notes at warn {warn} (labels masked):")
         for x in res["by_warn"].get(warn, {}).get("list", []):
-            print(f"- {x['transcript'][:12]} {x['kind']} level {x['level']} after {x['count']}: {x['label']}")
+            print(f"- {x['transcript'][:12]} {x['kind']} level {x['level']} after {x['count']}: {x['label']}"
+                  + (f" (another session: {x['other_session']})" if x.get("other_session") else ""))
 
 
 def main():
