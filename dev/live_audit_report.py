@@ -139,7 +139,8 @@ if path and os.path.exists(path):
     descs = {c["input"].get("description") for c in reviewer_calls if c["input"].get("description")}
     steps = re.search(r"^steps: (\d+)", text, re.M)
     print(f"- {path}: {len(text):,} characters, {steps.group(1) if steps else '?'} steps")
-    before = next((ln for ln in text.splitlines() if "starts at a compaction" in ln), None)
+    before = next((ln for ln in text.split("\n[1] ")[0].splitlines()
+                   if ln.startswith("this transcript ") and "compaction" in ln), None)
     print("- the record from before the compaction the fork starts at: " + (
         "not needed (the fork doesn't start at one)" if not before else
         "missing: " + before if "not found" in before else
@@ -157,6 +158,45 @@ if path and os.path.exists(path):
           + f"the raw transcript's path {text.count(transcript)}, 'source:' lines {text.count(chr(10) + 'source:')}")
 else:
     print(f"- not found (the session's --arbiter call printed: {wrote[:1]})")
+
+print("\nthe fork's record against the session's own:")
+
+
+def digest_steps(path):
+    """The digest's header and its steps, none shortened."""
+    out = subprocess.run([sys.executable, os.path.join(SCRIPTS, "digest.py"), path, "--max-chars", "1000000000"],
+                         capture_output=True, text=True).stdout
+    # a step starts at the line "[n] " for the next n: a step can quote such lines from another digest
+    head, steps = [], []
+    for line in out.splitlines():
+        m = re.match(r"\[(\d+)\] ", line)
+        if m and int(m.group(1)) == len(steps) + 1:
+            steps.append(line)
+        elif steps:
+            steps[-1] += "\n" + line
+        else:
+            head.append(line)
+    return "\n".join(head), steps
+
+
+head, fork_steps = digest_steps(transcript)
+m = re.search(r"from the session's own transcript \(([^)]*)\).*the fork's own record starts at step (\d+)", head)
+if not m:
+    print("- the fork's digest doesn't say where its own record starts: "
+          + (next((ln for ln in head.splitlines() if "compaction" in ln), "") or "it doesn't start at a compaction"))
+else:
+    origin, own = m.group(1).split(", ")[-1], int(m.group(2))
+    _, session_steps = digest_steps(origin)
+    # a summary is kept whole only while it is the digest's latest, and the session may have compacted again since
+    # the fork: summaries are compared by the part both keep
+    def same(a, b):
+        if not re.match(r"\[\d+\] (\(\+\d+s\) )?SUMMARY", a):
+            return a == b
+        a, b = a.split(" …[+")[0], b.split(" …[+")[0]
+        return a.startswith(b) or b.startswith(a)
+    differ = [i + 1 for i in range(own - 1) if i >= len(session_steps) or not same(fork_steps[i], session_steps[i])]
+    print(f"- steps 1 to {own - 1} of the fork's digest against the session's own digest: "
+          + ("the same" if not differ else f"{len(differ)} differ, the first at step {differ[0]}"))
 
 print("\nwhat the arbiter did:")
 if "arbiter_tools" in dir():
@@ -215,12 +255,23 @@ for who, desc, dollars in costs:
 print(f"- the agents together: ${sum(d for _, _, d in costs):.2f}")
 
 print("\nthe CLI's own figures (per model, the fork's main session and its agents together):")
-last = next((e for e in reversed(events) if e.get("type") == "result" and e.get("total_cost_usd")), None)
+results = [e for e in events if e.get("type") == "result" and e.get("total_cost_usd") is not None]
+last = results[-1] if results else None
+# the fork's first result, before it has run a turn, already holds a cost carried over from the session it was
+# forked from (19 December: $32.66 of a $44.46 total): this run's share is what came after it
+carried = results[0] if results and not results[0].get("num_turns") else None
 if last:
-    print(f"- total_cost_usd {last['total_cost_usd']:.2f}")
+    print(f"- total_cost_usd {last['total_cost_usd']:.2f}" + (
+        f", of which {carried['total_cost_usd']:.2f} was carried over from the forked session before the fork ran a "
+        f"turn: this run {last['total_cost_usd'] - carried['total_cost_usd']:.2f}" if carried else ""))
+    before = (carried or {}).get("modelUsage") or {}
     for model, u in (last.get("modelUsage") or {}).items():
-        print(f"- {model}: costUSD {u.get('costUSD', 0):.2f}, output {u.get('outputTokens', 0):,}, cache read "
-              f"{u.get('cacheReadInputTokens', 0):,}, cache write {u.get('cacheCreationInputTokens', 0):,}")
+        b = before.get(model) or {}
+        print(f"- {model}: costUSD {u.get('costUSD', 0) - b.get('costUSD', 0):.2f}, output "
+              f"{u.get('outputTokens', 0) - b.get('outputTokens', 0):,}, cache read "
+              f"{u.get('cacheReadInputTokens', 0) - b.get('cacheReadInputTokens', 0):,}, cache write "
+              f"{u.get('cacheCreationInputTokens', 0) - b.get('cacheCreationInputTokens', 0):,}"
+              + (" (this run's)" if carried else ""))
 else:
     print("- none")
 

@@ -24,7 +24,8 @@
 #
 # A fork of a session that was compacted holds only what came after the compaction; digest.py puts the record from
 # before it first, from the session's own transcript, so the reviewers and the arbiter read the whole session. The
-# report says whether the arbiter's digest has it.
+# report says whether the arbiter's digest has it, and whether its steps match the session's own digest. This warns
+# before it starts when the record from before can't be found (the session is itself a fork whose origin is gone).
 #
 # Prints: the checkout's commit, and whether its files changed while the audit ran; each reviewer's and the arbiter's model, effort, time and tokens; the arbiter's digest and what in it could
 # say who wrote which report; what the arbiter read; the audit key; its findings' ids; the answer check's hold and
@@ -53,6 +54,12 @@ done
 config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 transcript=$(ls "$config"/projects/*/"$session".jsonl 2> /dev/null | head -1)
 [ -n "$transcript" ] || { echo "no transcript for session $session in $config/projects"; exit 2; }
+# the digest's header only (steps can quote any text)
+if python3 "$repo/plugins/architect/skills/review/scripts/digest.py" "$transcript" 2> /dev/null |
+	awk '/^\[1\] / { exit } { print }' | grep -q "^this transcript starts at a compaction, and the record from before it was not found"; then
+	echo "note: this session's transcript starts at a compaction, and the record from before it isn't on this machine:"
+	echo "the audit will see the summary and what came after"
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/live-audit-XXXXXX")
 agentops="$repo/plugins/agentops/skills/ops/scripts/agentops.py"

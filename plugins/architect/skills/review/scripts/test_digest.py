@@ -166,6 +166,48 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("EVENT: This session is being continued", out)
         self.assertNotIn("starts at a compaction", out)
 
+    def test_only_the_latest_summary_is_kept_whole_when_the_record_is_there(self):
+        # the session's own transcript keeps the record a summary repeats: the third real audit's digest spent 60k
+        # characters on three summaries while real steps were cut to 200 (R1.S1)
+        def summary(t, end):
+            return {"type": "user", "timestamp": t, "isCompactSummary": True, "message": {"role": "user", "content":
+                    "This session is being continued from a previous conversation. " + "words " * 1000 + end}}
+        self.add_lines([summary("2026-01-01T00:00:30Z", "FIRST SUMMARY'S END"),
+                        {"type": "assistant", "timestamp": "2026-01-01T00:00:40Z",
+                         "message": {"role": "assistant", "content": "more work"}},
+                        summary("2026-01-01T00:00:50Z", "LATEST SUMMARY'S END")])
+        out = self.run_digest().stdout
+        self.assertNotIn("FIRST SUMMARY'S END", out)
+        self.assertIn("LATEST SUMMARY'S END", out)
+
+    def test_a_reviewer_does_not_see_the_other_reviewers_report(self):
+        # the third real audit (19 December): a reviewer built its digest again after the other had reported; the
+        # other's report was in it, whole, as an earlier review, and the digest numbered the review 2 (R1.C4)
+        other = "## Verdict\nOn track. THE OTHER REVIEWER'S FINDINGS"
+        deep = self.call("t2", "2026-01-01T00:05:00Z", "m2")
+        deep["message"]["content"] += self.call("t3", "2026-01-01T00:05:00Z", "m2")["message"]["content"]
+        before = [self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                  self.result("t1", "a1", "2026-01-01T00:03:00Z", "## Verdict\nAn earlier review. STILL SHOWN"),
+                  deep, self.result("t2", "a2", "2026-01-01T00:08:00Z", other)]
+        failed = {"type": "user", "timestamp": "2026-01-01T00:08:30Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t3", "is_error": True, "content": "agent failed"}]}}
+        for case, more, number, hidden in (("while t3 runs", [], 2, True),
+                                           ("once both reported", [self.result("t3", "a3", "2026-01-01T00:08:30Z",
+                                                                               other)], 3, False),
+                                           ("t3 failed", [failed], 3, False)):
+            with self.subTest(case):
+                self.setUp()
+                self.add_lines(before + more)
+                out = self.run_digest().stdout
+                self.assertIn("STILL SHOWN", out)
+                self.assertIn(f"this review is number {number} in this session", out)
+                if hidden:
+                    self.assertNotIn("THE OTHER REVIEWER'S FINDINGS", out)
+                    self.assertIn("REVIEW: another reviewer's report in this same review (hidden", out)
+                    self.assertIn("earlier architect reviews in this session: 1", out)
+                else:
+                    self.assertIn("THE OTHER REVIEWER'S FINDINGS", out)
+
     def test_a_first_review_is_number_one(self):
         self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
 
@@ -755,7 +797,7 @@ class ForkedSessionTest(unittest.TestCase):
                                self.say("assistant", "KEPT ACROSS THE COMPACTION", 9, "k1"),
                                self.say("assistant", "AFTER THE COMPACTION", 11, "p1"),
                                self.say("user", "THE FORK'S OWN REQUEST", 30, "f1"),
-                               self.say("assistant", "FORK WORKS", 31, "f2"), *more])
+                               self.say("assistant", "FORK WORKS", 31, "f2", effort="high"), *more])
 
     def digest(self, sid, *args):
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=sid)
@@ -779,9 +821,16 @@ class ForkedSessionTest(unittest.TestCase):
         summary = next(n for n, s in steps.items() if s.startswith("SUMMARY"))
         self.assertIn("SUMMARY (the app compacted the session here: the steps above are its record before this "
                       "point", steps[summary])
-        self.assertIn(f"steps 1 to {summary - 1} are the record before it, from the transcript of the session it "
-                      f"came from ({os.path.join(self.proj, self.ORIGIN + '.jsonl')}); its own record starts at "
-                      f"step {summary}", out)
+        # the third real audit (R1.C1): what the session did after the compaction, up to the fork, is copied into
+        # the fork; the fork's own record starts at its first line the session doesn't have
+        fork = next(n for n, s in steps.items() if s == "USER: THE FORK'S OWN REQUEST")
+        self.assertIn(f"this transcript is a fork, made after a compaction: steps 1 to {summary - 1} are the "
+                      "session's record before the compaction, from the session's own transcript "
+                      f"({os.path.join(self.proj, self.ORIGIN + '.jsonl')}); steps {summary} to {fork - 1} are its "
+                      f"record after the compaction, which the fork copied; the fork's own record starts at step "
+                      f"{fork}", out)
+        # the fork's replies, on another effort than the session's, are not the session's
+        self.assertRegex(out, r"at high effort \(1 replies, from step \d+, in the fork's own record\)")
         # the message the compaction kept is in both transcripts: it shows once, before the summary, as it does in
         # the session's own digest
         kept = [n for n, s in steps.items() if "KEPT ACROSS THE COMPACTION" in s]
@@ -827,6 +876,18 @@ class ForkedSessionTest(unittest.TestCase):
                               f"it came from session {self.ORIGIN}, whose transcript is not here", out)
                 self.assertNotIn("THE OWNER'S BRIEF", out)
                 self.assertIn("THE FORK'S OWN REQUEST", out)
+
+    def test_a_fork_line_with_an_odd_uuid_is_kept(self):
+        # a uuid that isn't a string (an older or damaged line) once raised TypeError when the origin was found (R1.T6)
+        self.origin()
+        self.fork(more=[{"type": "user", "uuid": ["x"], "timestamp": "2026-01-01T00:32:00Z",
+                         "message": {"role": "user", "content": "ODD UUID"}},
+                        {"type": "user", "uuid": {"k": 1}, "timestamp": "2026-01-01T00:33:00Z",
+                         "message": {"role": "user", "content": "ODDER UUID"}}])
+        out = self.digest(self.FORK)
+        self.assertIn("THE OWNER'S BRIEF", out)
+        self.assertIn("ODD UUID", out)
+        self.assertIn("ODDER UUID", out)
 
     def test_the_arbiter_gets_the_whole_record_without_transcript_paths(self):
         self.origin()
@@ -977,8 +1038,17 @@ class EarlierRunFindingsTest(unittest.TestCase):
         summary = "This session is being continued from a previous conversation that ran out of context. SUMMARY"
         self.add_lines([self.entry("user", "2026-01-01T00:02:00Z", summary, isCompactSummary=True),
                         self.entry("user", "2026-01-01T00:03:00Z", [{"type": "text",
-                                   "text": "[Request interrupted by user for tool use]"}])])
+                                   "text": "[Request interrupted by user for tool use]"}]),
+                        # a skill's text and a hook's note (the third real audit, R1.U1): marked isMeta, or not
+                        self.entry("user", "2026-01-01T00:04:00Z", "Base directory for this skill: /x\n" + "s" * 900,
+                                   isMeta=True),
+                        self.entry("user", "2026-01-01T00:05:00Z", "Stop hook feedback: answer the findings"),
+                        self.entry("user", "2026-01-01T00:06:00Z", "AN APP PROMPT", isMeta=True)])
         out = self.run_digest().stdout
+        self.assertIn("EVENT: Base directory for this skill: /x", out)
+        self.assertNotIn("s" * 700, out)
+        self.assertIn("EVENT: Stop hook feedback: answer the findings", out)
+        self.assertIn("EVENT: AN APP PROMPT", out)
         self.assertNotIn("USER: This session is being continued", out)
         self.assertNotIn("USER: [Request interrupted", out)
         # the summary is its own kind of step since the second real audit (R1.C2), still not the user's words

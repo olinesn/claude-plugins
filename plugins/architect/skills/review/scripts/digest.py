@@ -16,9 +16,9 @@ numbers are stable, so the architect can cite them as evidence ("step 42").
 USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
 runaway message.
 
-A session forked (--fork-session) or resumed after a compaction has a transcript that starts at the compaction. The
-digest puts the record from before it first, from the transcript of the session it came from (named by the fork's
-derived-from line), and says where the fork's own record starts.
+A session forked (--fork-session) after a compaction has a transcript that starts at the compaction. The digest puts
+the record from before it first, from the transcript of the session it came from (named by the fork's derived-from
+line), and says which steps are the session's and where the fork's own record starts.
 
 An audit (/architect:review audit) is deep's two reviewers (and an outside opinion, where this machine runs one),
 then an arbiter that judges their reports. All are one review, with one number. --arbiter writes the digest the
@@ -64,7 +64,7 @@ def ts(s):
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
-# A session forked (--fork-session) or resumed after a compaction gets a transcript that starts at that compaction:
+# A session forked (--fork-session) after a compaction gets a transcript that starts at that compaction:
 # the record from before it stays in the transcript of the session it came from, which a derived-from line names.
 # That record, up to the same compaction's boundary line (the same uuid in both), comes first, so a review of the
 # fork reads the whole session, as a review of the session itself would.
@@ -97,7 +97,7 @@ def opening_compaction(lines):
 
 
 def origin_ids(lines, path):
-    """The sessions a transcript names as the ones it came from (fork, compact, resume), in the order named."""
+    """The sessions a transcript names as the ones it came from (by fork or compaction), in the order named."""
     own, ids = os.path.basename(path)[:-len(".jsonl")], []
     for line in lines:
         e = entry(line) if '"derived-from"' in line else None
@@ -132,16 +132,23 @@ def boundary_at(lines, start):
     return None
 
 
+def uuid_of(line):
+    u = (entry(line) or {}).get("uuid")
+    return u if isinstance(u, str) else None
+
+
 def stitched(path, lines=None, seen=()):
     """The transcript's lines with the record from before its opening compaction put first, when it starts at one.
-    Returns (lines, where its own lines start, the earlier transcripts used (oldest first), and None, or, when the
-    record before the compaction was not found, the sessions it names). The messages the app keeps across a compaction are in both the origin, before
-    the boundary, and the fork, after its summary: the fork's copies are left out, so each shows once, as it does
-    in the session's own transcript."""
+    Returns (lines, where the transcript's own lines start, where the fork's own record starts, the earlier
+    transcripts used (oldest first), and None, or, when the record before the compaction was not found, the sessions
+    it names). A fork holds copies of what the session did after the compaction, up to the fork, with the same
+    uuids: its own record starts at its first line the session's transcript doesn't have. The messages the app keeps
+    across a compaction are in both, before the boundary in the origin and after the summary in the fork: the
+    fork's copies are left out, so each shows once, as it does in the session's own transcript."""
     lines = read_lines(path) if lines is None else lines
     start = opening_compaction(lines)
     if start is None or len(seen) > 8:
-        return lines, 0, [], None
+        return lines, 0, None, [], None
     ids = origin_ids(lines, path)
     for sid in ids:
         for origin in origin_files(sid, path):
@@ -154,11 +161,15 @@ def stitched(path, lines=None, seen=()):
             cut = boundary_at(olines, start)
             if cut is None:
                 continue
-            earlier, _, sources, missing = stitched(origin, olines[:cut], seen + (path,))
-            kept = {e.get("uuid") for e in map(entry, earlier) if e and isinstance(e.get("uuid"), str)}
-            own = [line for line in lines if not (kept and (entry(line) or {}).get("uuid") in kept)]
-            return earlier + own, len(earlier), sources + [origin], missing
-    return lines, 0, [], ids
+            earlier, _, _, sources, missing = stitched(origin, olines[:cut], seen + (path,))
+            kept = {u for u in map(uuid_of, earlier) if u}
+            known = kept | {u for u in map(uuid_of, olines[cut:]) if u}
+            own = [(line, u) for line, u in zip(lines, map(uuid_of, lines)) if u not in kept]
+            fork = next((i for i, (_, u) in enumerate(own) if u and u not in known), None)
+            own = [line for line, _ in own]
+            return (earlier + own, len(earlier), None if fork is None else len(earlier) + fork,
+                    sources + [origin], missing)
+    return lines, 0, None, [], ids
 
 
 def clip(s, n):
@@ -208,11 +219,13 @@ def fmt_input(name, inp):
 
 # Turns the harness writes as user messages: a background task finished, another agent reported back.
 # They are events, not the person: not their words, and not time spent waiting on them.
-# The app also writes some user messages itself: the summary that continues a compacted session, and the note
-# that the person interrupted a request (their action, not their words).
+# The app also writes some user messages itself: the summary that continues a compacted session, the note that the
+# person interrupted a request (their action, not their words), a skill's text (the person's command is its own
+# message), a hook's note, and its own prompts. It marks most with isMeta; these starts are for those it doesn't.
 EVENT_STARTS = ("<task-notification>", "<agent-message", "Another Claude session sent a message",
                 "[SYSTEM NOTIFICATION", "<local-command-caveat>",
-                "This session is being continued from a previous conversation", "[Request interrupted by user")
+                "This session is being continued from a previous conversation", "[Request interrupted by user",
+                "Base directory for this skill:", "Stop hook feedback:", "[Your previous response had no visible output")
 
 
 def is_event(text):
@@ -280,12 +293,16 @@ def is_review_relay(text):
     return "Verdict" in text and "Executor response" in text
 
 
-def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
+SUMMARY_AFTER_RECORD = ("SUMMARY (the app compacted the session here: the steps above are its record before this "
+                        "point; from here the session worked from this summary, written by its own model)")
+
+
+def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     """Return a list of steps: (gap_seconds, kind, text).
     kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay), BRIEF
     (a subagent's brief, in its own transcript), SUMMARY (a compaction's summary).
-    lines: the transcript's lines, when stitched() put an earlier record first; own_from: where its own begin, whose
-    first step is kept in stats["own_step"]."""
+    lines: the transcript's lines, when stitched() put an earlier record first; marks: {line index: name}, the step
+    each named line starts at, kept in stats[name]."""
     steps, names, prev, replies = [], {}, None, set()
     # earlier reviews: which assistant reply started each architect call (a deep review starts two in one
     # reply, and they are one review), the call still waiting for its report under its agent id, the ids whose
@@ -302,7 +319,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
         who = "the outside opinion" if call["kind"] == "outside" else call["kind"]
         steps.append((dt, "REVIEW", f"REVIEW ({who}'s report): {clip(text, REVIEW_CHARS)}"))
         reports.append({"step": len(steps), "group": call["group"], "kind": call["kind"], "aid": call["aid"],
-                        "text": text})
+                        "tid": call["tid"], "text": text})
         reported.add(call["aid"])
 
     def handback(dt, text):
@@ -322,8 +339,8 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
     # a line cut mid-character (the app was still writing it) is replaced, not fatal
     with open(path, encoding="utf-8", errors="replace") as f:
         for i, line in enumerate(f if lines is None else lines):
-            if own_from and i == own_from:
-                stats["own_step"] = len(steps) + 1
+            if marks and i in marks:
+                stats[marks[i]] = len(steps) + 1
             try:
                 e = json.loads(line)
             except Exception:
@@ -379,7 +396,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
                     compacted = e.get("isCompactSummary") or txt.startswith(EVENT_STARTS[5])
                     who = ("AGENT" if e["type"] == "assistant" else
                            "SUMMARY" if compacted else
-                           "EVENT" if is_event(txt) else
+                           "EVENT" if is_event(txt) or e.get("isMeta") is True else
                            "BRIEF" if e.get("isSidechain") else "USER")
                     if who == "EVENT" and handback(dt, txt):
                         pass
@@ -390,9 +407,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
                         # it is missing, it is all that's left of the start, the person's brief included
                         n = {"USER": REVIEW_CHARS, "AGENT": 2500, "EVENT": 600, "BRIEF": 4000,
                              "SUMMARY": 2 * REVIEW_CHARS}[who]
-                        summary = ("SUMMARY (the app compacted the session here: the steps above are its record "
-                                   "before this point; from here the session worked from this summary, written by "
-                                   "its own model)" if steps else
+                        summary = (SUMMARY_AFTER_RECORD if steps else
                                    "SUMMARY (the app compacted the session: its record before this point is only "
                                    "this summary, written by the session's own model)")
                         label = {"BRIEF": "BRIEF (to the subagent)", "SUMMARY": summary}.get(who, who)
@@ -431,6 +446,8 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
                                 c["group"] == call["group"] and c["kind"] == "architect" for c in review_calls.values()):
                             call["group"] = last_group[0]
                     review = tool in ("Agent:architect", "Agent:arbiter") and not err
+                    if err and tid in review_calls:
+                        review_calls[tid]["failed"] = True  # no report will come
                     if review:
                         meta = as_dict(e.get("toolUseResult"))
                         aid = as_key(meta.get("agentId")) or tid
@@ -512,12 +529,15 @@ def subagent_files(path, earlier=(), tool_ids=()):
 
 
 def model_summary(st):
-    """'claude-opus-5-5 at medium (152 replies)', with the step where each later pair first appears."""
+    """'claude-opus-5-5 at medium (152 replies)', with the step where each later pair first appears, and, in a fork,
+    which pairs first appear in the fork's own record (they are not the session's)."""
     pairs = st.get("models") or {}
     first = st.get("model_first") or {}
+    fork = st.get("fork_step")
     parts = []
     for (model, effort), n in sorted(pairs.items(), key=lambda kv: first.get(kv[0], 0)):
         where = f", from step {first[(model, effort)]}" if len(pairs) > 1 else ""
+        where += ", in the fork's own record" if fork and first.get((model, effort), 0) >= fork else ""
         parts.append(f"{model} at {effort} effort ({n} replies{where})")
     return "; ".join(parts) or "not recorded"
 
@@ -632,8 +652,9 @@ def main():
     path = a.transcript or find_transcript()
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
-    lines, own_from, earlier, missing = stitched(path)
-    steps = parse(path, a.result_chars, stats, sidechain_ok=False, lines=lines if earlier else None, own_from=own_from)
+    lines, own_from, fork_from, earlier, missing = stitched(path)
+    marks = {i: name for i, name in ((own_from, "own_step"), (fork_from, "fork_step")) if earlier and i is not None}
+    steps = parse(path, a.result_chars, stats, sidechain_ok=False, lines=lines if earlier else None, marks=marks)
     main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
@@ -644,6 +665,19 @@ def main():
         print(audit_key(calls, reports, order, sub_files))
         return
     group, judged, hidden = None, [], {}
+    # a reviewer reading the session while its own call still waits for its report: the review it is part of is
+    # the current one, and a report another reviewer of the same review has already handed in is hidden, since the
+    # reviewers of one review work on their own (a deep review's two, an audit's two)
+    newest = max((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
+                 key=lambda c: c["call_step"], default={}).get("group")
+    have = {r["tid"] for r in reports}
+    pending = [c for c in calls.values() if c["group"] == newest and c["kind"] == "architect"
+               and c["tid"] not in have and not c.get("failed")]
+    if pending and not a.arbiter:
+        for r in reports:
+            if r["group"] == newest:
+                steps[r["step"] - 1] = (steps[r["step"] - 1][0], "REVIEW", "REVIEW: another reviewer's report in "
+                                        "this same review (hidden: the reviewers of one review work on their own)")
     if a.arbiter:
         group, judged = latest_audit(calls, reports)
         # the audit is blind: the reviewers' calls (whose input names the model), their agent ids (which tie a
@@ -678,6 +712,13 @@ def main():
                 continue
             steps.append((0, "EVENT", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
             steps += parse(sf, a.result_chars, stats, sidechain_ok=True)
+    # where the record before a compaction is in the digest, its summary repeats it: all but the latest (what the
+    # session works from now) are shortened. Where the record is missing, the summary is all there is of the start
+    summaries = [i for i, (_, k, s) in enumerate(steps) if k == "SUMMARY"]
+    for i in summaries[:-1]:
+        d, k, s = steps[i]
+        if s.startswith(SUMMARY_AFTER_RECORD):
+            steps[i] = (d, k, clip(s, len(SUMMARY_AFTER_RECORD) + 2500))
     steps, shortened = fit(steps, a.max_chars)
 
     tools, calls = stats["tools"], stats["calls"]
@@ -688,12 +729,20 @@ def main():
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
-    own = stats.get("own_step")
+    own, fork = stats.get("own_step"), stats.get("fork_step")
     if earlier and own:
         # the arbiter isn't pointed at raw transcripts
-        out.append(f"this transcript starts at a compaction (it is a fork, or a session resumed after one): steps 1 "
-                   f"to {own - 1} are the record before it, from the transcript of the session it came from"
-                   + ("" if a.arbiter else f" ({', '.join(earlier)})") + f"; its own record starts at step {own}")
+        line = (f"this transcript is a fork, made after a compaction: steps 1 to {own - 1} are the session's record "
+                "before the compaction, from the session's own transcript" +
+                ("" if a.arbiter else f" ({', '.join(earlier)})"))
+        if fork:
+            if fork > own:
+                line += f"; steps {own} to {fork - 1} are its record after the compaction, which the fork copied"
+            line += (f"; the fork's own record starts at step {fork}: its first request is from whoever made the "
+                     "fork, which may not be the session's user")
+        else:
+            line += f"; steps {own} on are its record after the compaction, which the fork copied"
+        out.append(line)
     elif missing is not None:
         where = (f"it came from session {', '.join(missing)}, whose transcript is not here or does not reach that "
                  "compaction" if missing else "it names no session it came from")
@@ -720,7 +769,8 @@ def main():
     # audit's arbiter joins its reviewers'). Only where no report was found (an older background run) fall back to
     # the relays: a later message can quote both "Verdict" and "Executor response" without being a relay, so they
     # over-count
-    number = order.index(group) + 1 if a.arbiter and group in order else len(order or relays) + 1
+    current = group if a.arbiter else newest if pending else None
+    number = order.index(current) + 1 if current in order else len(order or relays) + 1
     earlier = number - 1
     shown = [r for r in reports if order.index(r["group"]) < earlier] if order else []
     if earlier:
