@@ -1076,9 +1076,14 @@ class AgentOps(unittest.TestCase):
         self.assertIn("ok   review 2 shown", out)
         self.assertEqual(code, 0, out)
         self.assertTrue(out.rstrip().endswith("PASS"), out)
-        # the one-liner alone still answers nothing: a closing message that never answered stays a failure
-        code, out = self.stop_hook_session(reviews, answers=[], reprompt=True, sid="fresh-3")
-        self.assertIn("FAIL review 1 shown", out)
+
+    def test_fresh_check_still_fails_a_closing_reply_that_answers_nothing_before_a_hook_reprompt(self):
+        # reading past the re-prompt mustn't turn the one-line summary, or a reply without ids, into answers
+        reviews = [{"ids": ["R1.C1", "R1.S1"]}, {"ids": ["R2.S1"], "followup": ["R1.C1", "R1.S1"]}]
+        code, out = self.stop_hook_session(reviews, answers=[], reprompt=True)
+        self.assertIn("FAIL review 1 shown: report handed back; the reply points to its card; never answered "
+                      "R1.C1, R1.S1", out)
+        self.assertEqual(code, 1, out)
 
     def test_fresh_check_pairs_a_stop_hook_record_with_its_report_when_an_architect_call_failed(self):
         # three architect calls for two records: each record goes with the call whose report holds its finding ids
