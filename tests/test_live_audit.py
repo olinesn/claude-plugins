@@ -86,6 +86,16 @@ class Guard(unittest.TestCase):
             self.assertIn("this audit may only read", reason)
             self.assertIn("The reading commands it allows: basename, cat", reason)  # so a reviewer can adapt
 
+    def test_a_checkout_in_a_temp_folder_is_still_not_written(self):
+        # dev/trial-merge.sh's worktree is under /tmp: writes into the audited checkout were allowed there, as temp files
+        repo = tempfile.mkdtemp()
+        os.environ["LIVE_AUDIT_REPO"] = repo
+        self.assertEqual(guard.decide({"tool_name": "Write", "tool_input": {
+            "file_path": os.path.join(repo, "README.md")}})[0], "deny")
+        self.assertEqual(self.bash(f"python3 {DIGEST} --out {repo}/README.md")[0], "deny")
+        self.assertEqual(guard.decide({"tool_name": "Write", "tool_input": {
+            "file_path": repo + "-review.json"}})[0], "allow")
+
     def test_files_are_written_only_in_a_temp_folder(self):
         tmp = os.path.join(tempfile.gettempdir(), "architect-review-1.json")
         self.assertEqual(guard.decide({"tool_name": "Write", "tool_input": {"file_path": tmp}})[0], "allow")
