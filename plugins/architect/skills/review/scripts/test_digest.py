@@ -168,11 +168,23 @@ class DigestTest(unittest.TestCase):
         self.assertIn("total $0.29", cost[0])
         self.assertNotIn("<synthetic>", cost[0])
         self.assertIn("prompt size per call (main session; input, cache writes and cache reads): first call 20.1k "
-                      "tokens, median 150k, largest 151k; 2 of 3 calls over 100k", out)
+                      "tokens, median 150k, largest 151k; 2 of 3 calls over 100k (Haiku 5.5's higher price tier)", out)
         # 100k reads at $0.20 and 1k out at $20: $0.04, all of it a reviewer's
         self.assertIn("subagents' cost at list prices: $0.04 for 1 of 3 subagents, $0.04 of it the architect's "
                       "reviewers", out)
         self.assertIn("$0.04 at list prices; prompts: first call 100k tokens", out)
+        self.assertIn("reviewers (each subagent's own is on its line below); with the main session's, $0.33 in all",
+                      out)
+        self.assertNotIn("lower bound", out)
+        # a fast-mode or US-only call costs more than the table's prices: the cost says it is a lower bound
+        lines.append(reply("2026-01-01T00:56:00Z", "m5", "claude-opus-5-5",
+                           {"input_tokens": 10, "output_tokens": 10, "speed": "fast", "inference_geo": "global"}))
+        lines.append(reply("2026-01-01T00:57:00Z", "m6", "claude-opus-5-5",
+                           {"input_tokens": 10, "output_tokens": 10, "speed": "standard", "inference_geo": "us"}))
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 7, time.time() + 7))
+        self.assertIn("2 calls ran in fast mode or US-only inference, which cost more: priced here at standard "
+                      "rates, so the cost is a lower bound", self.run_digest().stdout)
 
     def test_earlier_reviews_kept_whole_and_listed(self):
         # The next review checks what became of each finding, so the architect's report and the executor's

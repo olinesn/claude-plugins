@@ -60,7 +60,7 @@ Report this first, under "Since the last review". Keep it to the items that were
 - Building things the goal does not need: extra features, early abstraction, polish the user did not ask for.
 - A missing reusable piece: if this task will recur in the user's tool-building, what script, template or check would make the next run fast?
 
-- **Large prompts:** calls that start above about 100k tokens (the digest's prompt-size line). Say what fills them: a long CLAUDE.md or memory file (check their sizes), a large file read early, a long brief. Every call re-reads it, so say what trimming it would save.
+- **Large prompts:** a session whose first call is above about 100k tokens (the digest's prompt-size line; later calls grow with the work, so judge the first). The app's own system prompt and tools take a large part of it (about 90k in a cloud session on 19 December 2026), so say what sits above that: a long CLAUDE.md or memory file (check their sizes), a large file read early, a long brief. Every call re-reads it, so say what trimming it would save.
 
 For each one, estimate what it saves: steps, minutes, or "removes a class of rework". Skip savings too small to matter.
 

@@ -259,6 +259,9 @@ def parse(path, result_chars, stats, sidechain_ok):
                     pair = (as_text(message.get("model")) or "?", as_text(e.get("effort")) or "?")
                     seen = stats.setdefault("usage", {}).setdefault(reply, [pair, [0] * 5])
                     seen[1] = [max(x, y) for x, y in zip(seen[1], tokens_of(usage))]
+                    # fast mode and US-only inference cost more than the table's standard prices
+                    if as_text(usage.get("speed")) not in ("", "standard") or as_text(usage.get("inference_geo")) == "us":
+                        stats.setdefault("dearer", set()).add(reply)
             t = ts(e.get("timestamp", ""))
             if t:
                 stats["first"] = stats["first"] or t
@@ -485,7 +488,11 @@ def usage_summary(st):
         median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
         over = sum(p > LARGE_PROMPT for p in prompts)
         size = (f"first call {kilo(prompts[0])} tokens, median {kilo(median)}, largest {kilo(ordered[-1])}; "
-                f"{over} of {len(prompts)} calls over {kilo(LARGE_PROMPT)}")
+                f"{over} of {len(prompts)} calls over {kilo(LARGE_PROMPT)} (Haiku 5.5's higher price tier)")
+    dearer = len(st.get("dearer") or ())
+    if dearer and lines:
+        lines.append(f"{dearer} calls ran in fast mode or US-only inference, which cost more: priced here at standard "
+                     "rates, so the cost is a lower bound")
     return lines, (total if priced and lines else None), size
 
 
@@ -689,9 +696,10 @@ def main():
     if any(c is not None for _, c in spent):
         known = [(sf, c) for sf, c in spent if c is not None]
         reviews = sum(c for sf, c in known if is_reviewer(sf))
+        both = f"; with the main session's, ${total + sum(c for _, c in known):.2f} in all" if total is not None else ""
         out.append(f"subagents' cost at list prices: ${sum(c for _, c in known):.2f} for {len(known)} of "
                    f"{len(spent)} subagents, ${reviews:.2f} of it the architect's reviewers (each subagent's own "
-                   "is on its line below)")
+                   f"is on its line below){both}")
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")
