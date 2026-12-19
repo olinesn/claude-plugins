@@ -16,6 +16,10 @@ numbers are stable, so the architect can cite them as evidence ("step 42").
 USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
 runaway message.
 
+A session forked (--fork-session) or resumed after a compaction has a transcript that starts at the compaction. The
+digest puts the record from before it first, from the transcript of the session it came from (named by the fork's
+derived-from line), and says where the fork's own record starts.
+
 An audit (/architect:review audit) is deep's two reviewers (and an outside opinion, where this machine runs one),
 then an arbiter that judges their reports. All are one review, with one number. --arbiter writes the digest the
 arbiter reads, to a temp file named arbiter-digest-*.md unless --out names one (the arbiter has no shell, so the
@@ -58,6 +62,103 @@ def ts(s):
         return None
     # a time without a zone is taken as UTC, like the app's own times, so the two can be compared
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+# A session forked (--fork-session) or resumed after a compaction gets a transcript that starts at that compaction:
+# the record from before it stays in the transcript of the session it came from, which a derived-from line names.
+# That record, up to the same compaction's boundary line (the same uuid in both), comes first, so a review of the
+# fork reads the whole session, as a review of the session itself would.
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def read_lines(path):
+    # a line cut mid-character (the app was still writing it) is replaced, not fatal
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.readlines()
+
+
+def entry(line):
+    try:
+        e = json.loads(line)
+    except Exception:
+        return None
+    return e if isinstance(e, dict) else None
+
+
+def opening_compaction(lines):
+    """The compaction boundary a transcript starts at, when no message comes before it; else None."""
+    for line in lines:
+        e = entry(line) or {}
+        if e.get("subtype") == "compact_boundary":
+            return e
+        if e.get("type") in ("user", "assistant"):
+            return None
+    return None
+
+
+def origin_ids(lines, path):
+    """The sessions a transcript names as the ones it came from (fork, compact, resume), in the order named."""
+    own, ids = os.path.basename(path)[:-len(".jsonl")], []
+    for line in lines:
+        e = entry(line) if '"derived-from"' in line else None
+        if not e or e.get("type") != "derived-from":
+            continue
+        for s in e.get("sessions") if isinstance(e.get("sessions"), list) else []:
+            sid = as_dict(s).get("id")
+            if (as_dict(s).get("type") == "claude_code_session" and isinstance(sid, str) and sid != own
+                    and SESSION_ID.fullmatch(sid) and sid not in ids):
+                ids.append(sid)
+    return ids
+
+
+def origin_files(sid, near):
+    """Session sid's transcript: in the same project folder as the fork first, then in any other."""
+    here = os.path.join(os.path.dirname(near), sid + ".jsonl")
+    if os.path.isfile(here):
+        return [here]
+    return sorted(glob.glob(f"{PROJECTS}/*/{sid}.jsonl"), key=os.path.getmtime, reverse=True)
+
+
+def boundary_at(lines, start):
+    """Where the compaction a fork starts at is in its origin's lines: the boundary line with the same uuid."""
+    uid = start.get("uuid")
+    if not isinstance(uid, str) or not uid:
+        return None
+    for i, line in enumerate(lines):
+        if uid in line:
+            e = entry(line) or {}
+            if e.get("uuid") == uid and e.get("subtype") == "compact_boundary":
+                return i
+    return None
+
+
+def stitched(path, lines=None, seen=()):
+    """The transcript's lines with the record from before its opening compaction put first, when it starts at one.
+    Returns (lines, where its own lines start, the earlier transcripts used (oldest first), and None, or, when the
+    record before the compaction was not found, the sessions it names). The messages the app keeps across a compaction are in both the origin, before
+    the boundary, and the fork, after its summary: the fork's copies are left out, so each shows once, as it does
+    in the session's own transcript."""
+    lines = read_lines(path) if lines is None else lines
+    start = opening_compaction(lines)
+    if start is None or len(seen) > 8:
+        return lines, 0, [], None
+    ids = origin_ids(lines, path)
+    for sid in ids:
+        for origin in origin_files(sid, path):
+            if origin == path or origin in seen:
+                continue
+            try:
+                olines = read_lines(origin)
+            except OSError:
+                continue
+            cut = boundary_at(olines, start)
+            if cut is None:
+                continue
+            earlier, _, sources, missing = stitched(origin, olines[:cut], seen + (path,))
+            kept = {e.get("uuid") for e in map(entry, earlier) if e and isinstance(e.get("uuid"), str)}
+            own = [line for line in lines if not (kept and (entry(line) or {}).get("uuid") in kept)]
+            return earlier + own, len(earlier), sources + [origin], missing
+    return lines, 0, [], ids
 
 
 def clip(s, n):
@@ -179,10 +280,12 @@ def is_review_relay(text):
     return "Verdict" in text and "Executor response" in text
 
 
-def parse(path, result_chars, stats, sidechain_ok):
+def parse(path, result_chars, stats, sidechain_ok, lines=None, own_from=0):
     """Return a list of steps: (gap_seconds, kind, text).
     kind: USER (the person), EVENT, AGENT, CALL, RESULT, REVIEW (an earlier architect report or its relay), BRIEF
-    (a subagent's brief, in its own transcript)."""
+    (a subagent's brief, in its own transcript), SUMMARY (a compaction's summary).
+    lines: the transcript's lines, when stitched() put an earlier record first; own_from: where its own begin, whose
+    first step is kept in stats["own_step"]."""
     steps, names, prev, replies = [], {}, None, set()
     # earlier reviews: which assistant reply started each architect call (a deep review starts two in one
     # reply, and they are one review), the call still waiting for its report under its agent id, the ids whose
@@ -218,7 +321,9 @@ def parse(path, result_chars, stats, sidechain_ok):
         return False
     # a line cut mid-character (the app was still writing it) is replaced, not fatal
     with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
+        for i, line in enumerate(f if lines is None else lines):
+            if own_from and i == own_from:
+                stats["own_step"] = len(steps) + 1
             try:
                 e = json.loads(line)
             except Exception:
@@ -281,12 +386,16 @@ def parse(path, result_chars, stats, sidechain_ok):
                     elif who == "AGENT" and is_review_relay(txt):
                         steps.append((dt, "REVIEW", f"REVIEW (executor's relay and response): {clip(txt, REVIEW_CHARS)}"))
                     else:
-                        # a compacted session's summary is all that's left of its start, the person's brief included
+                        # a compaction's summary is what the session worked from after it; where the record before
+                        # it is missing, it is all that's left of the start, the person's brief included
                         n = {"USER": REVIEW_CHARS, "AGENT": 2500, "EVENT": 600, "BRIEF": 4000,
                              "SUMMARY": 2 * REVIEW_CHARS}[who]
-                        label = {"BRIEF": "BRIEF (to the subagent)", "SUMMARY": "SUMMARY (the app compacted the "
-                                 "session: its record before this point is only this summary, written by the "
-                                 "session's own model)"}.get(who, who)
+                        summary = ("SUMMARY (the app compacted the session here: the steps above are its record "
+                                   "before this point; from here the session worked from this summary, written by "
+                                   "its own model)" if steps else
+                                   "SUMMARY (the app compacted the session: its record before this point is only "
+                                   "this summary, written by the session's own model)")
+                        label = {"BRIEF": "BRIEF (to the subagent)", "SUMMARY": summary}.get(who, who)
                         steps.append((dt, who, f"{label}: {clip(txt, n)}"))
                 elif kind == "tool_use":
                     name, inp, tid = as_text(b.get("name")) or "?", as_dict(b.get("input")), as_key(b.get("id"))
@@ -298,6 +407,7 @@ def parse(path, result_chars, stats, sidechain_ok):
                     elif kind == "arbiter" and last_group[0] is not None:
                         groups[tid] = last_group[0]
                     stats["tools"][name] += 1
+                    stats.setdefault("tool_ids", set()).add(tid)
                     sig = name + json.dumps(inp, sort_keys=True)
                     stats["calls"][sig] += 1
                     dup = "  [REPEAT of earlier identical call]" if stats["calls"][sig] > 1 else ""
@@ -388,13 +498,16 @@ def secrets(calls):
     return sorted(set(out), key=len, reverse=True)
 
 
-def subagent_files(path):
-    """The session's subagent transcripts, from every project folder it used, oldest first."""
-    sid = os.path.basename(path)[:-len(".jsonl")]
+def subagent_files(path, earlier=(), tool_ids=()):
+    """The session's subagent transcripts, from every project folder it used, oldest first; and, from the
+    transcripts its record was stitched from, those started by a call in that record (tool_ids)."""
     found = {}
-    for d in [path[:-len(".jsonl")]] + glob.glob(f"{PROJECTS}/*/{sid}"):
-        for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
-            found.setdefault(os.path.basename(sf), sf)
+    for p in [path, *earlier]:
+        sid = os.path.basename(p)[:-len(".jsonl")]
+        for d in [p[:-len(".jsonl")]] + glob.glob(f"{PROJECTS}/*/{sid}"):
+            for sf in glob.glob(os.path.join(d, "subagents", "*.jsonl")):
+                if p == path or subagent_meta(sf).get("toolUseId") in tool_ids:
+                    found.setdefault(os.path.basename(sf), sf)
     return sorted(found.values(), key=os.path.getmtime)
 
 
@@ -519,13 +632,14 @@ def main():
     path = a.transcript or find_transcript()
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
-    steps = parse(path, a.result_chars, stats, sidechain_ok=False)
+    lines, own_from, earlier, missing = stitched(path)
+    steps = parse(path, a.result_chars, stats, sidechain_ok=False, lines=lines if earlier else None, own_from=own_from)
     main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
     order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
-    sub_files = subagent_files(path)
+    sub_files = subagent_files(path, earlier, stats.get("tool_ids", ()))
     if a.audit_key:
         print(audit_key(calls, reports, order, sub_files))
         return
@@ -574,6 +688,17 @@ def main():
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
+    own = stats.get("own_step")
+    if earlier and own:
+        # the arbiter isn't pointed at raw transcripts
+        out.append(f"this transcript starts at a compaction (it is a fork, or a session resumed after one): steps 1 "
+                   f"to {own - 1} are the record before it, from the transcript of the session it came from"
+                   + ("" if a.arbiter else f" ({', '.join(earlier)})") + f"; its own record starts at step {own}")
+    elif missing is not None:
+        where = (f"it came from session {', '.join(missing)}, whose transcript is not here or does not reach that "
+                 "compaction" if missing else "it names no session it came from")
+        out.append(f"this transcript starts at a compaction, and the record from before it was not found ({where}): "
+                   "the session's start is only its summary")
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")

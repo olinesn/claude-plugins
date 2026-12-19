@@ -22,8 +22,9 @@
 # allow. The installed architect and agentops are turned off; AGENTOPS_HOME points at a throwaway registry whose
 # remote is a local bare repository, so the record goes nowhere real.
 #
-# A session that was compacted is audited from its summary on: the reviewers and the arbiter see the summary and what
-# came after, not the record before it. This says so before it starts.
+# A fork of a session that was compacted holds only what came after the compaction; digest.py puts the record from
+# before it first, from the session's own transcript, so the reviewers and the arbiter read the whole session. The
+# report says whether the arbiter's digest has it.
 #
 # Prints: the checkout's commit, and whether its files changed while the audit ran; each reviewer's and the arbiter's model, effort, time and tokens; the arbiter's digest and what in it could
 # say who wrote which report; what the arbiter read; the audit key; its findings' ids; the answer check's hold and
@@ -52,9 +53,6 @@ done
 config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 transcript=$(ls "$config"/projects/*/"$session".jsonl 2> /dev/null | head -1)
 [ -n "$transcript" ] || { echo "no transcript for session $session in $config/projects"; exit 2; }
-if grep -q '"isCompactSummary":true' "$transcript"; then
-	echo "note: this session was compacted, so the audit sees its summary and what came after, not the record before it"
-fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/live-audit-XXXXXX")
 agentops="$repo/plugins/agentops/skills/ops/scripts/agentops.py"

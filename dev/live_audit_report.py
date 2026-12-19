@@ -137,7 +137,13 @@ if path and os.path.exists(path):
                       and c["input"].get("subagent_type", "").endswith("architect")]
     aids = [a for a in usage_by_agent if usage_by_agent[a][0].endswith(":architect")]
     descs = {c["input"].get("description") for c in reviewer_calls if c["input"].get("description")}
-    print(f"- {path}: {len(text):,} characters")
+    steps = re.search(r"^steps: (\d+)", text, re.M)
+    print(f"- {path}: {len(text):,} characters, {steps.group(1) if steps else '?'} steps")
+    before = next((ln for ln in text.splitlines() if "starts at a compaction" in ln), None)
+    print("- the record from before the compaction the fork starts at: " + (
+        "not needed (the fork doesn't start at one)" if not before else
+        "missing: " + before if "not found" in before else
+        "put first, " + re.sub(r".*: (steps 1 to)", r"\1", before)))
     print(f"- {header[:160]}")
     print(f"- reports to judge: {', '.join(labels) or 'none'}")
     reports = re.split(r"\n\[\d+\] ", end)[0]
