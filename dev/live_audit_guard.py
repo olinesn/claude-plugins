@@ -152,7 +152,15 @@ def script_roots():
 
 
 def in_temp(path, cwd):
-    path = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+    return writable(os.path.realpath(os.path.join(cwd, os.path.expanduser(path))))
+
+
+def writable(path):
+    """A real path the audit may write: under a temp folder, and not in the audited checkout, which can itself be
+    under one (dev/trial-merge.sh's worktree is)."""
+    repo = os.environ.get("LIVE_AUDIT_REPO")
+    if repo and (path + os.sep).startswith(os.path.realpath(repo).rstrip(os.sep) + os.sep):
+        return False
     return any(path.startswith(r.rstrip(os.sep) + os.sep) for r in temp_roots())
 
 
@@ -244,7 +252,7 @@ def decide(call):
         return "allow", f"{MARK}: a reading command"
     if tool == "Write":
         path = os.path.realpath(os.path.expanduser(str(inp.get("file_path", ""))))
-        if any(path.startswith(r.rstrip(os.sep) + os.sep) for r in temp_roots()):
+        if writable(path):
             return "allow", f"{MARK}: a temp file"
         return "deny", f"{MARK}: this audit may write only temp files (the review's record), not {path}"
     if tool in ("Edit", "NotebookEdit", "MultiEdit"):

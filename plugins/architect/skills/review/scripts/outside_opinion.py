@@ -98,8 +98,10 @@ ROOM = 32768  # for the answer and, before it, a thinking model's reasoning, whi
 
 def context_for(prompt):
     """A context window that holds the prompt, the model's reasoning and its answer: about 3 characters a token for a
-    digest's mix of prose, code and paths, plus ROOM, rounded up to 8k steps. A digest is capped at 150,000
-    characters, so this stays near 90k tokens, inside the context of the models the README suggests."""
+    digest's mix of prose, code and paths, plus ROOM, rounded up to 8k steps. A digest aims at 150,000 characters,
+    near 90k tokens here, but a long session's stays over it (requests, reviews and the latest summary are kept
+    whole, and each other step keeps 200 characters): the third real audit's fork digested to about 280,000, near
+    125k tokens, still inside the 262k context of the model the README suggests."""
     need = len(prompt) // 3 + ROOM
     return -(-need // 8192) * 8192
 

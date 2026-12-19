@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression tests for digest.py. Run: python3 test_digest.py"""
-import base64, http.server, json, os, shlex, subprocess, sys, tempfile, threading, time, unittest
+import base64, http.server, json, os, re, shlex, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIGEST = os.path.join(HERE, "digest.py")
@@ -159,9 +159,54 @@ class DigestTest(unittest.TestCase):
         self.add_lines([{"type": "user", "timestamp": "2026-01-01T00:00:30Z", "isCompactSummary": True,
                          "message": {"role": "user", "content": summary}}])
         out = self.run_digest().stdout
-        self.assertIn("SUMMARY (the app compacted the session: its record before this point is only this summary", out)
+        # the session's own transcript keeps its record from before the compaction, and the label says so
+        self.assertIn("SUMMARY (the app compacted the session here: the steps above are its record before this "
+                      "point", out)
         self.assertIn("THE BRIEF'S LAST WORDS", out)
         self.assertNotIn("EVENT: This session is being continued", out)
+        self.assertNotIn("starts at a compaction", out)
+
+    def test_only_the_latest_summary_is_kept_whole_when_the_record_is_there(self):
+        # the session's own transcript keeps the record a summary repeats: the third real audit's digest spent 60k
+        # characters on three summaries while real steps were cut to 200 (R1.S1)
+        def summary(t, end):
+            return {"type": "user", "timestamp": t, "isCompactSummary": True, "message": {"role": "user", "content":
+                    "This session is being continued from a previous conversation. " + "words " * 1000 + end}}
+        self.add_lines([summary("2026-01-01T00:00:30Z", "FIRST SUMMARY'S END"),
+                        {"type": "assistant", "timestamp": "2026-01-01T00:00:40Z",
+                         "message": {"role": "assistant", "content": "more work"}},
+                        summary("2026-01-01T00:00:50Z", "LATEST SUMMARY'S END")])
+        out = self.run_digest().stdout
+        self.assertNotIn("FIRST SUMMARY'S END", out)
+        self.assertIn("LATEST SUMMARY'S END", out)
+
+    def test_a_reviewer_does_not_see_the_other_reviewers_report(self):
+        # the third real audit (19 December): a reviewer built its digest again after the other had reported; the
+        # other's report was in it, whole, as an earlier review, and the digest numbered the review 2 (R1.C4)
+        other = "## Verdict\nOn track. THE OTHER REVIEWER'S FINDINGS"
+        deep = self.call("t2", "2026-01-01T00:05:00Z", "m2")
+        deep["message"]["content"] += self.call("t3", "2026-01-01T00:05:00Z", "m2")["message"]["content"]
+        before = [self.call("t1", "2026-01-01T00:02:00Z", "m1"),
+                  self.result("t1", "a1", "2026-01-01T00:03:00Z", "## Verdict\nAn earlier review. STILL SHOWN"),
+                  deep, self.result("t2", "a2", "2026-01-01T00:08:00Z", other)]
+        failed = {"type": "user", "timestamp": "2026-01-01T00:08:30Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t3", "is_error": True, "content": "agent failed"}]}}
+        for case, more, number, hidden in (("while t3 runs", [], 2, True),
+                                           ("once both reported", [self.result("t3", "a3", "2026-01-01T00:08:30Z",
+                                                                               other)], 3, False),
+                                           ("t3 failed", [failed], 3, False)):
+            with self.subTest(case):
+                self.setUp()
+                self.add_lines(before + more)
+                out = self.run_digest().stdout
+                self.assertIn("STILL SHOWN", out)
+                self.assertIn(f"this review is number {number} in this session", out)
+                if hidden:
+                    self.assertNotIn("THE OTHER REVIEWER'S FINDINGS", out)
+                    self.assertIn("REVIEW: another reviewer's report in this same review (hidden", out)
+                    self.assertIn("earlier architect reviews in this session: 1", out)
+                else:
+                    self.assertIn("THE OTHER REVIEWER'S FINDINGS", out)
 
     def test_a_first_review_is_number_one(self):
         self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
@@ -687,6 +732,196 @@ class OutsideOpinionTest(unittest.TestCase):
         self.assertIn("command not found: no-such-reviewer-command", r.stdout)
 
 
+class ForkedSessionTest(unittest.TestCase):
+    """A session forked (claude --resume <id> --fork-session) after a compaction gets a transcript that starts at
+    that compaction: the second real audit (19 December, run by dev/live-audit.sh) reviewed only the summary and what
+    came after, 72 of the session's 657 steps (R1.C2, R1.Q1). The record from before stays in the transcript of the
+    session it came from, which the fork's derived-from line names; the digest puts it first."""
+    ORIGIN = "aaaaaaaa-0000-4000-8000-000000000001"
+    FORK = "bbbbbbbb-0000-4000-8000-000000000002"
+    FORK2 = "cccccccc-0000-4000-8000-000000000003"
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.proj = os.path.join(self.home, ".claude", "projects", "-work")
+
+    @staticmethod
+    def say(kind, text, minute, uid, **extra):
+        return dict({"type": kind, "uuid": uid, "timestamp": f"2026-01-01T00:{minute:02d}:00Z",
+                     "message": {"role": kind, "content": text}}, **extra)
+
+    @staticmethod
+    def boundary(uid, minute, parent):
+        return {"type": "system", "subtype": "compact_boundary", "uuid": uid, "parentUuid": None,
+                "logicalParentUuid": parent, "timestamp": f"2026-01-01T00:{minute:02d}:00Z",
+                "compactMetadata": {"trigger": "auto"}}
+
+    def summary(self, minute, uid, words):
+        return self.say("user", "This session is being continued from a previous conversation that ran out of "
+                        f"context. {words}", minute, uid, isCompactSummary=True)
+
+    @staticmethod
+    def derived(own, *ids):
+        return {"type": "derived-from", "v": 1, "sessionId": own, "sessions": [
+            {"type": "unknown", "id": None, "via": "launch"},
+            *({"type": "claude_code_session", "id": i, "via": via} for i in ids for via in ("compact", "fork"))]}
+
+    def write(self, sid, entries):
+        write(os.path.join(self.proj, f"{sid}.jsonl"), [json.dumps(e) for e in entries], time.time())
+
+    def origin(self, through_boundary=True):
+        """The session forked from: its record, a compaction (which keeps its last message), then more work, some of
+        it after the fork was made."""
+        call = {"type": "tool_use", "id": "t-early", "name": "Agent", "input": {"subagent_type": "general-purpose",
+                                                                               "description": "early agent"}}
+        late = {"type": "tool_use", "id": "t-late", "name": "Agent", "input": {"subagent_type": "general-purpose",
+                                                                              "description": "late agent"}}
+        before = [self.derived(self.ORIGIN), self.say("user", "THE OWNER'S BRIEF", 0, "u1"),
+                  self.say("assistant", [call], 1, "a1"), self.say("assistant", "EARLY WORK", 2, "a2"),
+                  self.say("assistant", "KEPT ACROSS THE COMPACTION", 9, "k1")]
+        after = [self.boundary("cb-1", 10, "k1"), self.summary(10, "s1", "SUMMARY OF THE START"),
+                 self.say("assistant", "AFTER THE COMPACTION", 11, "p1"),
+                 self.say("assistant", [late], 40, "o8"), self.say("assistant", "ORIGIN WENT ON AFTER THE FORK", 41, "o9")]
+        self.write(self.ORIGIN, before + (after if through_boundary else []))
+        for name, tid, minute in (("early", "t-early", 1), ("late", "t-late", 40)):
+            sub = os.path.join(self.proj, self.ORIGIN, "subagents", f"agent-{name}")
+            write(sub + ".jsonl", [json.dumps(self.say("user", f"{name} brief", minute, f"x-{name}",
+                                                       isSidechain=True))], time.time())
+            with open(sub + ".meta.json", "w") as f:
+                json.dump({"agentType": "general-purpose", "description": f"{name} agent", "toolUseId": tid}, f)
+
+    def fork(self, more=()):
+        """The fork: made after the compaction, it starts at it, with a copy of the message the compaction kept."""
+        self.write(self.FORK, [{"type": "mode", "mode": "normal"}, self.derived(self.FORK, self.ORIGIN),
+                               self.boundary("cb-1", 10, "k1"), self.summary(10, "s1", "SUMMARY OF THE START"),
+                               self.say("assistant", "KEPT ACROSS THE COMPACTION", 9, "k1"),
+                               self.say("assistant", "AFTER THE COMPACTION", 11, "p1"),
+                               self.say("user", "THE FORK'S OWN REQUEST", 30, "f1"),
+                               self.say("assistant", "FORK WORKS", 31, "f2", effort="high"), *more])
+
+    def digest(self, sid, *args):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=sid)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)
+        r = subprocess.run([sys.executable, DIGEST, *args], env=env, cwd=self.home, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def steps(self, out):
+        """Each step's text by its number, without the gap before it."""
+        return {int(n): re.sub(r"^\(\+\d+s\) ", "", s) for n, s in (
+            line[1:].split("] ", 1) for line in out.splitlines() if re.match(r"\[\d+\] ", line))}
+
+    def test_a_forks_digest_starts_with_the_record_from_before_its_compaction(self):
+        self.origin()
+        self.fork()
+        out = self.digest(self.FORK)
+        steps = self.steps(out)
+        self.assertEqual(steps[1], "USER: THE OWNER'S BRIEF")
+        summary = next(n for n, s in steps.items() if s.startswith("SUMMARY"))
+        self.assertIn("SUMMARY (the app compacted the session here: the steps above are its record before this "
+                      "point", steps[summary])
+        # the third real audit (R1.C1): what the session did after the compaction, up to the fork, is copied into
+        # the fork; the fork's own record starts at its first line the session doesn't have
+        fork = next(n for n, s in steps.items() if s == "USER: THE FORK'S OWN REQUEST")
+        self.assertIn(f"this transcript is a fork, made after a compaction: steps 1 to {summary - 1} are the "
+                      "session's record before the compaction, from the session's own transcript "
+                      f"({os.path.join(self.proj, self.ORIGIN + '.jsonl')}); steps {summary} to {fork - 1} are its "
+                      f"record after the compaction, which the fork copied; the fork's own record starts at step "
+                      f"{fork}", out)
+        # the fork's replies, on another effort than the session's, are not the session's
+        self.assertRegex(out, r"at high effort \(1 replies, from step \d+, in the fork's own record\)")
+        # the message the compaction kept is in both transcripts: it shows once, before the summary, as it does in
+        # the session's own digest
+        kept = [n for n, s in steps.items() if "KEPT ACROSS THE COMPACTION" in s]
+        self.assertEqual(len(kept), 1)
+        self.assertLess(kept[0], summary)
+        self.assertIn("THE FORK'S OWN REQUEST", out)
+        self.assertEqual(out.count("AFTER THE COMPACTION"), 1)
+        # what the origin did after the compaction is not the fork's
+        self.assertNotIn("ORIGIN WENT ON AFTER THE FORK", out)
+        self.assertIn("wall time: 31.0 min", out)
+        # the origin's subagents started in the record before the compaction are listed, not those started later
+        self.assertIn("early agent", out)
+        self.assertNotIn("late agent", out)
+
+    def test_the_session_itself_is_digested_as_before(self):
+        # the session's own transcript holds its whole record: nothing is put first, and the fork changes nothing
+        self.origin()
+        self.fork()
+        out = self.digest(self.ORIGIN)
+        self.assertEqual(self.steps(out)[1], "USER: THE OWNER'S BRIEF")
+        self.assertNotIn("starts at a compaction", out)
+        self.assertIn("ORIGIN WENT ON AFTER THE FORK", out)
+        self.assertNotIn("THE FORK'S OWN REQUEST", out)
+
+    def test_a_fork_whose_record_is_missing_says_so(self):
+        for case in ("origin gone", "origin cut before the compaction", "no origin named"):
+            with self.subTest(case):
+                self.setUp()
+                if case == "origin cut before the compaction":
+                    self.origin(through_boundary=False)
+                self.fork()
+                if case == "no origin named":
+                    path = os.path.join(self.proj, f"{self.FORK}.jsonl")
+                    with open(path) as f:
+                        lines = [line for line in f.read().splitlines() if "derived-from" not in line]
+                    write(path, lines, time.time())
+                out = self.digest(self.FORK)
+                steps = self.steps(out)
+                self.assertTrue(steps[1].startswith("SUMMARY (the app compacted the session: its record before this "
+                                                    "point is only this summary"), steps[1])
+                self.assertIn("the record from before it was not found", out)
+                self.assertIn("it names no session it came from" if case == "no origin named" else
+                              f"it came from session {self.ORIGIN}, whose transcript is not here", out)
+                self.assertNotIn("THE OWNER'S BRIEF", out)
+                self.assertIn("THE FORK'S OWN REQUEST", out)
+
+    def test_a_fork_line_with_an_odd_uuid_is_kept(self):
+        # a uuid that isn't a string (an older or damaged line) once raised TypeError when the origin was found (R1.T6)
+        self.origin()
+        self.fork(more=[{"type": "user", "uuid": ["x"], "timestamp": "2026-01-01T00:32:00Z",
+                         "message": {"role": "user", "content": "ODD UUID"}},
+                        {"type": "user", "uuid": {"k": 1}, "timestamp": "2026-01-01T00:33:00Z",
+                         "message": {"role": "user", "content": "ODDER UUID"}}])
+        out = self.digest(self.FORK)
+        self.assertIn("THE OWNER'S BRIEF", out)
+        self.assertIn("ODD UUID", out)
+        self.assertIn("ODDER UUID", out)
+
+    def test_the_arbiter_gets_the_whole_record_without_transcript_paths(self):
+        self.origin()
+        self.fork()
+        out = self.digest(self.FORK, "--arbiter")
+        path = out[len("wrote "):].split(" (")[0]
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        os.remove(path)
+        self.assertIn("THE OWNER'S BRIEF", text)
+        self.assertIn("steps 1 to", text)
+        self.assertNotIn(self.proj, text)
+
+    def test_a_fork_of_a_fork_reaches_back_to_the_start(self):
+        self.origin()
+        self.fork(more=[self.say("assistant", "KEPT AGAIN", 32, "f3"), self.boundary("cb-2", 33, "f3"),
+                        self.summary(33, "s2", "SUMMARY OF THE FORK")])
+        self.write(self.FORK2, [self.derived(self.FORK2, self.FORK), self.boundary("cb-2", 33, "f3"),
+                                self.summary(33, "s2", "SUMMARY OF THE FORK"),
+                                self.say("assistant", "KEPT AGAIN", 32, "f3"),
+                                self.say("user", "THE SECOND FORK'S REQUEST", 50, "g1")])
+        out = self.digest(self.FORK2)
+        steps = self.steps(out)
+        self.assertEqual(steps[1], "USER: THE OWNER'S BRIEF")
+        for words in ("THE FORK'S OWN REQUEST", "THE SECOND FORK'S REQUEST"):
+            self.assertIn(words, out)
+        self.assertEqual(out.count("KEPT AGAIN"), 1)
+        summaries = [s for s in steps.values() if s.startswith("SUMMARY")]
+        self.assertEqual(len(summaries), 2)
+        self.assertTrue(all("the steps above are its record" in s for s in summaries), summaries)
+        self.assertIn(f"({os.path.join(self.proj, self.ORIGIN + '.jsonl')}, "
+                      f"{os.path.join(self.proj, self.FORK + '.jsonl')})", out)
+
+
 class DamagedTranscriptTest(unittest.TestCase):
     """A line the digest can't use is skipped: one odd line never stops the review. Found by fuzzing the reader."""
     setUp = DigestTest.setUp
@@ -803,8 +1038,17 @@ class EarlierRunFindingsTest(unittest.TestCase):
         summary = "This session is being continued from a previous conversation that ran out of context. SUMMARY"
         self.add_lines([self.entry("user", "2026-01-01T00:02:00Z", summary, isCompactSummary=True),
                         self.entry("user", "2026-01-01T00:03:00Z", [{"type": "text",
-                                   "text": "[Request interrupted by user for tool use]"}])])
+                                   "text": "[Request interrupted by user for tool use]"}]),
+                        # a skill's text and a hook's note (the third real audit, R1.U1): marked isMeta, or not
+                        self.entry("user", "2026-01-01T00:04:00Z", "Base directory for this skill: /x\n" + "s" * 900,
+                                   isMeta=True),
+                        self.entry("user", "2026-01-01T00:05:00Z", "Stop hook feedback: answer the findings"),
+                        self.entry("user", "2026-01-01T00:06:00Z", "AN APP PROMPT", isMeta=True)])
         out = self.run_digest().stdout
+        self.assertIn("EVENT: Base directory for this skill: /x", out)
+        self.assertNotIn("s" * 700, out)
+        self.assertIn("EVENT: Stop hook feedback: answer the findings", out)
+        self.assertIn("EVENT: AN APP PROMPT", out)
         self.assertNotIn("USER: This session is being continued", out)
         self.assertNotIn("USER: [Request interrupted", out)
         # the summary is its own kind of step since the second real audit (R1.C2), still not the user's words
