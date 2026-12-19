@@ -324,6 +324,30 @@ def hide(text, words):
     return text
 
 
+NOTIFIED = re.compile(r"<result>(.*?)(?:</result>|\Z)", re.S)
+
+
+def report_body(text):
+    """A judged report without the task notification it arrived in: the notification's summary names the
+    reviewer's call (Agent "<its description>" finished) and its usage says how long it ran, either of which can say
+    which reviewer wrote it. A hand-back message's only attribute is its agent id, which hide() replaces."""
+    m = NOTIFIED.search(text) if "<task-notification>" in text[:400] else None
+    return m.group(1).strip() if m else text
+
+
+def secrets(calls):
+    """What would tie a judged report to its reviewer: each reviewer's agent id, and the description of its call
+    (the skill gives both the same one, but a session may not). A description shorter than 8 characters is hidden
+    only where it is quoted, as in a notification's summary or a call's input, so that hiding it can't blank out
+    ordinary words."""
+    out = [c["aid"] for c in calls if c["aid"]]
+    for c in calls:
+        d = str((c.get("input") or {}).get("description") or "").strip()
+        if d:
+            out.append(d if len(d) >= 8 else f'"{d}"')
+    return sorted(set(out), key=len, reverse=True)
+
+
 def subagent_files(path):
     """The session's subagent transcripts, from every project folder it used, oldest first."""
     sid = os.path.basename(path)[:-len(".jsonl")]
@@ -465,8 +489,19 @@ def main():
             d = steps[r["step"] - 1][0]
             steps[r["step"] - 1] = (d, "REVIEW", "REVIEW: a report this audit judges, shown at the end as Reviewer "
                                     "A or Reviewer B")
-        aids = [c["aid"] for c in hidden.values() if c["aid"]]
-        steps = [(d, k, hide(s, aids)) for d, k, s in steps]
+        # what the session wrote while its reviewers worked ("the second reviewer's report is in") can say which
+        # report came first, and so which is which: from the first reviewer's call to the arbiter's
+        starts = [c["call_step"] for c in hidden.values() if c["call_step"]]
+        ends = [c["call_step"] for c in calls.values()
+                if c["group"] == group and c["kind"] == "arbiter" and c["call_step"]]
+        if starts:
+            last = max(ends) if ends else len(steps) + 1
+            for i in range(min(starts), last - 1):
+                if steps[i][1] == "AGENT":
+                    steps[i] = (steps[i][0], "AGENT", "AGENT: (what the session wrote while its reviewers worked is "
+                                "hidden: it could say which report came first)")
+        words = secrets(hidden.values())
+        steps = [(d, k, hide(s, words)) for d, k, s in steps]
     if a.include_subagents:
         for sf in sub_files:
             if subagent_meta(sf).get("toolUseId") in hidden:
@@ -476,7 +511,10 @@ def main():
     steps, shortened = fit(steps, a.max_chars)
 
     tools, calls = stats["tools"], stats["calls"]
-    out = [f"# Session digest\nsource: {path}\nsteps: {len(steps)}  wall time: {wall/60:.1f} min  "
+    # the arbiter isn't pointed at the raw transcript, which holds the reviewers' calls with their models
+    source = "" if a.arbiter else f"source: {path}\n"
+    raw = "" if a.arbiter else "; the raw transcript has them in full"
+    out = [f"# Session digest\n{source}steps: {len(steps)}  wall time: {wall/60:.1f} min  "
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
@@ -534,17 +572,18 @@ def main():
     if shortened and size > a.max_chars:
         # requests, reviews and the last 40 steps are never shortened, so the steps can stay over the limit
         out.append(f"older steps were shortened, but the steps are still {size} chars, over the {a.max_chars} asked "
-                   "for: requests, reviews and the last 40 steps are kept whole; the raw transcript has everything")
+                   "for: requests, reviews and the last 40 steps are kept whole" +
+                   ("" if a.arbiter else "; the raw transcript has everything"))
     elif shortened:
-        out.append(f"older steps were shortened to fit {a.max_chars} chars; the raw transcript has them in full")
+        out.append(f"older steps were shortened to fit {a.max_chars} chars{raw}")
     out.append("note: the agent's private reasoning is not stored; judge decisions by visible actions and stated rationale.\n")
     for i, (d, _, s) in enumerate(steps, 1):
         out.append(f"[{i}] (+{d:.0f}s) {s}" if d >= 1 else f"[{i}] {s}")
     if judged:
         out.append("\n# Reports to judge\nIn an order no one chose; which model wrote which is hidden.")
-        aids = [c["aid"] for c in hidden.values() if c["aid"]]
+        words = secrets(hidden.values())
         for r in judged:
-            out.append(f"\n## Reviewer {r['label']}\n{hide(clip(r['text'], REVIEW_CHARS), aids)}")
+            out.append(f"\n## Reviewer {r['label']}\n{hide(clip(report_body(r['text']), REVIEW_CHARS), words)}")
     # a string clipped mid-emoji (a lone surrogate) can't be written as UTF-8: it becomes "?"
     text = ("\n".join(out) + "\n").encode("utf-8", "replace").decode("utf-8")
     if a.out:

@@ -365,6 +365,50 @@ class DigestTest(unittest.TestCase):
         self.assertIn(f"Reviewer A: model {a}, effort high", key)
         self.assertIn(f"Reviewer B: model {'opus' if a == 'fable' else 'fable'}, effort high", key)
 
+    def test_the_blind_holds_when_the_reports_arrive_as_task_notifications(self):
+        # the real audit run of 19 December: the reviewers ran in the background, each report came in a task
+        # notification whose summary named its call ("Audit deep review" finished) and whose usage gave its run
+        # time, and the session said "Second reviewer's report is in" between them (the arbiter's R1.C1)
+        def launched(tid, aid, t):
+            return {"type": "user", "timestamp": t, "toolUseResult": {"agentId": aid, "status": "async_launched"},
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                "content": f"Async agent launched successfully. agentId: {aid}"}]}}
+
+        def notified(tid, aid, desc, body, ms, t):
+            return {"type": "user", "timestamp": t, "message": {"role": "user", "content":
+                    f"<task-notification>\n<task-id>{aid}</task-id>\n<tool-use-id>{tid}</tool-use-id>\n"
+                    f"<status>completed</status>\n<summary>Agent \"{desc}\" finished</summary>\n<result>## Verdict\n"
+                    f"{body}</result>\n<usage><duration_ms>{ms}</duration_ms></usage>\n</task-notification>"}}
+
+        def said(text, t):
+            return {"type": "assistant", "timestamp": t, "message": {"role": "assistant", "content": text}}
+        pair = self.call("t1", "2026-01-01T00:02:00Z", "m1")
+        pair["message"]["content"][0]["input"].update(model="fable", effort="high", description="Audit deep review")
+        second = self.call("t2", "2026-01-01T00:02:00Z", "m1")["message"]["content"][0]
+        second["input"].update(model="opus", effort="high", description="Audit second opinion")
+        pair["message"]["content"].append(second)
+        self.add_lines([
+            pair, launched("t1", self.AID1, "2026-01-01T00:02:01Z"), launched("t2", self.AID2, "2026-01-01T00:02:02Z"),
+            said("Both reviewers started; waiting.", "2026-01-01T00:02:03Z"),
+            notified("t2", self.AID2, "Audit second opinion", "SECOND REPORT BODY", 201000, "2026-01-01T00:05:00Z"),
+            said("Second reviewer's report is in; waiting for the first.", "2026-01-01T00:05:01Z"),
+            notified("t1", self.AID1, "Audit deep review", "FIRST REPORT BODY", 349000, "2026-01-01T00:08:00Z"),
+            self.call("t3", "2026-01-01T00:08:05Z", "m-arbiter", agent="architect:arbiter")])
+        out = self.run_digest("--arbiter").stdout
+        self.assertIn("this review is number 1 in this session, an audit, and you are its arbiter", out)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertEqual((end.count("FIRST REPORT BODY"), end.count("SECOND REPORT BODY")), (1, 1))
+        # each report is its result alone: no summary naming the call, no run time, no task or tool-use id
+        for secret in ("Audit deep review", "Audit second opinion", "<summary>", "duration_ms", "349000", "201000",
+                       "fable", "opus", self.AID1, self.AID2, "Second reviewer"):
+            self.assertNotIn(secret, out)
+        self.assertIn("what the session wrote while its reviewers worked is hidden", timeline)
+        # and the digest doesn't point the arbiter at the raw transcript, which holds the calls
+        self.assertNotIn("source:", out)
+        self.assertNotIn(SID, out)
+        # the session's own digest still names the source
+        self.assertIn("source:", self.run_digest().stdout)
+
     def test_an_audit_after_another_review_takes_the_next_number(self):
         self.add_lines([self.call("t0", "2026-01-01T00:01:00Z", "m0"),
                         self.result("t0", "a0", "2026-01-01T00:01:30Z", "## Verdict\nQuick one.")] + self.audit())

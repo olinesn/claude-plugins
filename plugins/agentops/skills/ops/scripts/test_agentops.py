@@ -499,6 +499,14 @@ class AgentOps(unittest.TestCase):
         self.assertIn("grades[0].upheld is a string, should be a number", r.stderr)
         self.assertIn('"grades": [{"reviewer": "A", "model", "effort", "findings": n', r.stderr)  # the documented shape
         self.assertEqual(self.events(), [])
+        # counts that can't add up (the real audit's R1.T6): more upheld and overturned than findings, more unique
+        # and upheld than upheld, a count below 0
+        bad["grades"] = [dict(grade, upheld=4, overturned=1), dict(grade, unique_upheld=3), dict(grade, findings=-1)]
+        r = self.ops("event", "review.run", "--data", json.dumps(bad), check=False)
+        self.assertIn("grades[0] has upheld (4) + overturned (1) over its findings (4)", r.stderr)
+        self.assertIn("grades[1] has unique_upheld (3) over upheld (2)", r.stderr)
+        self.assertIn("grades[2] has a count below 0", r.stderr)
+        self.assertEqual(self.events(), [])
         # as the architect skill records an audit: the arbiter as reviewer, one grade per reviewer, a 0 is a count
         self.record_review(self.env, [f("R1.C1", "adopt", "pin the parser")], mode="audit",
                            reviewer={"model": "fable", "effort": "xhigh"},

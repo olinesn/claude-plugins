@@ -1113,11 +1113,33 @@ def field_problems(value, rule, path=""):
     return missing, wrong
 
 
+def grade_problems(data):
+    """An audit's grades whose counts can't add up: a finding is upheld, overturned or neither (unverifiable, or
+    left out), and only an upheld one can be unique and upheld. A miscount would go straight into the retro's
+    comparison of the reviewer models. Counts of the wrong type are field_problems' to name."""
+    out = []
+    grades = data.get("grades")
+    for i, g in enumerate(grades if isinstance(grades, list) else []):
+        n = {k: g.get(k) for k in GRADE_COUNTS} if isinstance(g, dict) else {}
+        if not n or not all(isinstance(v, int) and not isinstance(v, bool) for v in n.values()):
+            continue
+        if min(n.values()) < 0:
+            out.append(f"grades[{i}] has a count below 0")
+        if n["upheld"] + n["overturned"] > n["findings"]:
+            out.append(f"grades[{i}] has upheld ({n['upheld']}) + overturned ({n['overturned']}) over its findings "
+                       f"({n['findings']})")
+        if n["unique_upheld"] > n["upheld"]:
+            out.append(f"grades[{i}] has unique_upheld ({n['unique_upheld']}) over upheld ({n['upheld']})")
+    return out
+
+
 def event_problems(etype, data):
     """Why an event of this type and data can't be recorded: a message for the recorder, or None when it can."""
     if etype not in EVENT_FIELDS:
         return None
     missing, wrong = field_problems(data, EVENT_FIELDS[etype])
+    if etype == "review.run":
+        wrong += grade_problems(data)
     if not missing and not wrong:
         return None
     return (f"agentops: {etype} not recorded."

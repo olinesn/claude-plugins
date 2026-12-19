@@ -31,7 +31,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
    Focus: <the focus, or "general review">
    ```
 
-   In an audit, the two reviewers get exactly deep's brief, `Mode: deep`. Do not add your assessment, a summary, your plan's reasons or findings you expect. The architect builds the digest and takes the user's goal from the transcript itself. If the architect reports that it could not find the transcript, run it again with `Transcript: ~/.claude/projects/<cwd-slug>/<session-id>.jsonl` added to the brief.
+   In an audit, the two reviewers get exactly deep's brief, `Mode: deep`, and both calls the same description, `Audit reviewer`: a description that says which is which reaches the arbiter in each report's notification (the digest hides it too). Do not add your assessment, a summary, your plan's reasons or findings you expect. The architect builds the digest and takes the user's goal from the transcript itself. If the architect reports that it could not find the transcript, run it again with `Transcript: ~/.claude/projects/<cwd-slug>/<session-id>.jsonl` added to the brief.
 
    - **If the result says the report "was delivered to you as a message",** the report is not in the result: it arrives as a separate hand-back message from that agent (`<agent-message from="…">`), often while you are still in this turn. That message is the report: read it there. The app shows it to the user in full as a "Report from subagent" card. "Delivered" is not done: step 5 still applies.
    - **If it comes back as started in the background anyway,** wait for its report: do no other work on the task and change no files until the report arrives, then go on.
