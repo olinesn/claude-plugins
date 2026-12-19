@@ -17,6 +17,11 @@ A report arrives as a hand-back, a task notification or an Agent call's result, 
 tool's output. A command that only mentions a recording command records nothing and isn't held: a commit message, an
 `echo`, a grep pattern, or a here-document written to a script nothing in the command runs.
 
+An audit (/architect:review audit) has three reports: deep's two reviewers', then the arbiter's, which is the one list
+the session answers. Its record (mode "audit") holds the arbiter's findings only, and their ids are the same strings
+as the reviewers' own (R3.C1 in each report), so for an audit the session's words count from the arbiter's report on:
+an answer to a reviewer's R3.C1 written before it is not an answer to the arbiter's.
+
 Before refusing it looks again for a few seconds, since the app can write the transcript a moment after the hook
 starts. It lets the command through whenever it can't tell: no record it can read, no findings, no transcript, or no
 report in it.
@@ -29,6 +34,13 @@ import base64, binascii, glob, hashlib, json, os, re, shlex, subprocess, sys, ti
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
 AGENT_TOOLS = ("Agent", "Task")
+FROM = re.compile(r'<agent-message from="([^"]+)"|<task-id>([^<]+)</task-id>')  # the agent a hand-back is from
+
+
+def is_arbiter(block):
+    """An Agent call that starts an audit's arbiter ("architect:arbiter", or "arbiter" without the plugin prefix)."""
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    return str(inp.get("subagent_type", "")).split(":")[-1] == "arbiter"
 
 
 def strings(x):
@@ -489,6 +501,10 @@ def inline_record(command):
     return None
 
 
+def is_audit(record):
+    return isinstance(record, dict) and record.get("mode") == "audit"
+
+
 def ids_of(record):
     return [f["id"] for f in record.get("findings") or [] if isinstance(f, dict) and isinstance(f.get("id"), str)]
 
@@ -574,9 +590,10 @@ def delivered(entry):
             and isinstance(b.get("text"), str)] if isinstance(content, list) else []
 
 
-def unanswered(ids, transcript, last=""):
+def unanswered(ids, transcript, last="", audit=False):
     """The ids the session hasn't named in its own words since the review's report arrived, `last` (the turn's
-    closing message) included; None if it can't tell."""
+    closing message) included; None if it can't tell. For an audit, the report is the arbiter's; where no arbiter's
+    report names an id, the first report that does, as for any review."""
     entries = []
     for line in open(transcript, encoding="utf-8", errors="replace"):
         try:
@@ -585,6 +602,15 @@ def unanswered(ids, transcript, last=""):
             continue
         if isinstance(e, dict) and not e.get("isSidechain") and not e.get("isCompactSummary"):
             entries.append(e)
+    # the arbiter's calls, and its agent ids, which a hand-back names; a hand-back can arrive before its call's result
+    arbiter_calls, arbiters = set(), set()
+    for e in entries if audit else []:
+        for b in (e.get("message") or {}).get("content") or []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in AGENT_TOOLS and is_arbiter(b):
+                arbiter_calls.add(b.get("id"))
+            elif isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in arbiter_calls \
+                    and isinstance(e.get("toolUseResult"), dict):
+                arbiters.add(e["toolUseResult"].get("agentId"))
     agent_calls = set()
     start = None
     for i, e in enumerate(entries):
@@ -595,14 +621,18 @@ def unanswered(ids, transcript, last=""):
                                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in AGENT_TOOLS)
             continue
         # where a report can arrive: an Agent call's result, or a hand-back or task notification
-        texts = [s for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"
-                 and b.get("tool_use_id") in agent_calls for s in strings(b.get("content"))]
-        texts += [s for s in delivered(e) if REPORT.search(s)]
+        results = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"
+                   and b.get("tool_use_id") in (arbiter_calls if audit else agent_calls)]
+        texts = [s for b in results for s in strings(b.get("content"))]
+        for s in delivered(e):
+            sender = FROM.search(s[:400])
+            if REPORT.search(s) and (not audit or (sender and (sender.group(1) or sender.group(2).strip()) in arbiters)):
+                texts.append(s)
         if any(named(fid, s) for s in texts for fid in ids):
             start = i  # the first place this review's ids show up: its report
             break
     if start is None:
-        return None
+        return unanswered(ids, transcript, last) if audit else None
     text = "\n".join([said(e) for e in entries[start:] if e.get("type") == "assistant"] + [last or ""])
     return [fid for fid in ids if not named(fid, text)]
 
@@ -619,7 +649,8 @@ def check(event, tries=4, pause=1.0):
     for attempt in range(tries):
         # The app can write the transcript a moment after the hook starts: text the session wrote just before
         # this command, in the same message, may not be there yet. Look again before refusing.
-        missing = [fid for ids, _ in records for fid in (unanswered(ids, transcript) or [])]
+        missing = [fid for ids, record in records for fid in (unanswered(ids, transcript, audit=is_audit(record))
+                                                               or [])]
         if not missing:
             if session:  # it is recorded now: a copy saved when it was held earlier must not be recorded again
                 for ids, _ in records:
@@ -684,7 +715,8 @@ def stop(event, tries=4, pause=1.0):
             continue
         left = None
         for attempt in range(tries):  # the closing message can reach the transcript a moment late
-            left = unanswered(ids, transcript, last) if transcript and os.path.exists(transcript) else None
+            left = unanswered(ids, transcript, last, is_audit(record)) if transcript and os.path.exists(transcript) \
+                else None
             if not left or attempt + 1 == tries:
                 break
             time.sleep(pause)

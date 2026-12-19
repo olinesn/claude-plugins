@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression tests for digest.py. Run: python3 test_digest.py"""
-import base64, json, os, shlex, subprocess, sys, tempfile, time, unittest
+import base64, http.server, json, os, shlex, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIGEST = os.path.join(HERE, "digest.py")
@@ -37,13 +37,27 @@ class DigestTest(unittest.TestCase):
         write(f"{proj}/-b/{SID}/subagents/agent-y.jsonl",
               [msg("user", "SUBAGENT Y BRIEF", "2026-01-01T00:32:00Z", True)], now)
 
-    def run_digest(self, *args):
+    def run_digest(self, *args, **env_extra):
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
         env.pop("CLAUDE_CONFIG_DIR", None)  # the test machine's own setting would hide the fixtures
+        env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)
+        env.update(env_extra)
         r = subprocess.run([sys.executable, DIGEST, *args], env=env, cwd=self.home,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
+
+    def arbiter_digest(self):
+        """The arbiter's digest: --arbiter writes it to a temp file named arbiter-digest-*.md, never to stdout, and
+        says where."""
+        out = self.run_digest("--arbiter").stdout
+        self.assertTrue(out.startswith("wrote "), out[:200])
+        path = out[len("wrote "):].split(" (")[0]
+        self.assertTrue(os.path.basename(path).startswith("arbiter-digest-") and path.endswith(".md"), path)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        os.remove(path)
+        return text
 
     def test_picks_newest_transcript_and_warns(self):
         r = self.run_digest()
@@ -136,6 +150,18 @@ class DigestTest(unittest.TestCase):
         self.assertIn("LAST RESPONSE LINE", out)
         self.assertIn("earlier architect reviews in this session: 1", out)
         self.assertIn("this review is number 2 in this session", out)
+
+    def test_a_compacted_sessions_summary_is_kept_whole(self):
+        # the second real audit forked a session that had been compacted: the summary holds the person's brief,
+        # and the digest cut it to 600 characters, so neither reviewer nor arbiter could see the goal (R1.C2)
+        summary = ("This session is being continued from a previous conversation that ran out of context. Summary:\n"
+                   "1. Primary Request and Intent: " + "the owner's words, " * 400 + "THE BRIEF'S LAST WORDS")
+        self.add_lines([{"type": "user", "timestamp": "2026-01-01T00:00:30Z", "isCompactSummary": True,
+                         "message": {"role": "user", "content": summary}}])
+        out = self.run_digest().stdout
+        self.assertIn("SUMMARY (the app compacted the session: its record before this point is only this summary", out)
+        self.assertIn("THE BRIEF'S LAST WORDS", out)
+        self.assertNotIn("EVENT: This session is being continued", out)
 
     def test_a_first_review_is_number_one(self):
         self.assertIn("this review is number 1 in this session", self.run_digest().stdout)
@@ -311,19 +337,317 @@ class DigestTest(unittest.TestCase):
         self.assertIn("earlier architect reviews in this session: 1", out)
         self.assertIn("this review is number 2 in this session", out)
 
+    # --- audits: deep's two reviewers, then an arbiter that starts in a later reply (R6.C2)
+
+    def audit(self, arbiter_report=None, first="m1"):
+        """An audit's transcript entries: the two reviewers started in one reply (Fable, then Opus, as the skill
+        starts them), their reports handed back, then the arbiter in a later reply, still running unless
+        arbiter_report is given."""
+        pair = self.call("t1", "2026-01-01T00:02:00Z", first)
+        pair["message"]["content"][0]["input"].update(model="fable", effort="high", description="Audit: deep review")
+        second = self.call("t2", "2026-01-01T00:02:00Z", first)["message"]["content"][0]
+        second["input"].update(model="opus", effort="high", description="Audit: second opinion")
+        pair["message"]["content"].append(second)
+        lines = [pair, self.result("t1", self.AID1, "2026-01-01T00:06:00Z"),
+                 self.result("t2", self.AID2, "2026-01-01T00:06:01Z"),
+                 self.handback_msg(self.AID1, "## Verdict\nFIRST REPORT BODY\n**R1.C1** one", "2026-01-01T00:06:02Z"),
+                 self.handback_msg(self.AID2, "## Verdict\nSECOND REPORT BODY\n**R1.C1** other", "2026-01-01T00:06:03Z"),
+                 self.call("t3", "2026-01-01T00:07:00Z", "m-arbiter", agent="architect:arbiter")]
+        if arbiter_report:
+            lines += [self.result("t3", "a3", "2026-01-01T00:12:00Z", arbiter_report),
+                      {"type": "assistant", "timestamp": "2026-01-01T00:13:00Z", "message": {"role": "assistant",
+                       "content": arbiter_report + "\n**Executor response**\n- R1.C1: adopt"}}]
+        return lines
+
+    def test_an_audit_is_one_review_and_the_next_follows_up_its_arbiter(self):
+        self.add_lines(self.audit("## Verdict\nARBITER REPORT\n**R1.C1** [important · checked] kept (A:C1, B:C1)"))
+        out = self.run_digest().stdout
+        self.assertIn("REVIEW (arbiter's report): ## Verdict", out)
+        self.assertEqual(out.count("REVIEW (architect's report)"), 2)
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session", out)
+        step = next(line for line in out.splitlines() if "REVIEW (arbiter's report)" in line).split("]")[0][1:]
+        self.assertIn(f"review 1 was an audit: follow up its arbiter's findings (report at step {step}), not those "
+                      "of the reviewers it judged", out)
+
+    def test_the_arbiter_reads_its_own_review_number_and_the_reports_blind(self):
+        self.add_lines(self.audit())
+        out = self.arbiter_digest()
+        self.assertIn("this review is number 1 in this session, an audit, and you are its arbiter", out)
+        self.assertNotIn("earlier architect reviews", out)
+        # the reports move to the end, once each, as Reviewer A and Reviewer B
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertNotIn("REPORT BODY", timeline)
+        self.assertEqual((end.count("FIRST REPORT BODY"), end.count("SECOND REPORT BODY")), (1, 1))
+        self.assertLess(end.index("## Reviewer A"), end.index("## Reviewer B"))
+        # nothing says which model wrote which: not the calls' input, not the agent ids that tie a call to its report
+        for secret in ("fable", "opus", "Audit: deep review", "Audit: second opinion", self.AID1, self.AID2):
+            self.assertNotIn(secret, out)
+        # the same order on every run
+        self.assertEqual(self.arbiter_digest(), out)
+        # and the session's key says which was which, in that order
+        key = self.run_digest("--audit-key").stdout
+        a = "fable" if end.index("FIRST REPORT BODY") < end.index("## Reviewer B") else "opus"
+        self.assertIn(f"Reviewer A: model {a}, effort high", key)
+        self.assertIn(f"Reviewer B: model {'opus' if a == 'fable' else 'fable'}, effort high", key)
+
+    def test_the_blind_holds_when_the_reports_arrive_as_task_notifications(self):
+        # the real audit run of 19 December: the reviewers ran in the background, each report came in a task
+        # notification whose summary named its call ("Audit deep review" finished) and whose usage gave its run
+        # time, and the session said "Second reviewer's report is in" between them (the arbiter's R1.C1)
+        def launched(tid, aid, t):
+            return {"type": "user", "timestamp": t, "toolUseResult": {"agentId": aid, "status": "async_launched"},
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                "content": f"Async agent launched successfully. agentId: {aid}"}]}}
+
+        def notified(tid, aid, desc, body, ms, t):
+            return {"type": "user", "timestamp": t, "message": {"role": "user", "content":
+                    f"<task-notification>\n<task-id>{aid}</task-id>\n<tool-use-id>{tid}</tool-use-id>\n"
+                    f"<status>completed</status>\n<summary>Agent \"{desc}\" finished</summary>\n<result>## Verdict\n"
+                    f"{body}</result>\n<usage><duration_ms>{ms}</duration_ms></usage>\n</task-notification>"}}
+
+        def said(text, t):
+            return {"type": "assistant", "timestamp": t, "message": {"role": "assistant", "content": text}}
+        pair = self.call("t1", "2026-01-01T00:02:00Z", "m1")
+        pair["message"]["content"][0]["input"].update(model="fable", effort="high", description="Audit deep review")
+        second = self.call("t2", "2026-01-01T00:02:00Z", "m1")["message"]["content"][0]
+        second["input"].update(model="opus", effort="high", description="Audit second opinion")
+        pair["message"]["content"].append(second)
+        self.add_lines([
+            pair, launched("t1", self.AID1, "2026-01-01T00:02:01Z"), launched("t2", self.AID2, "2026-01-01T00:02:02Z"),
+            said("Both reviewers started; waiting.", "2026-01-01T00:02:03Z"),
+            notified("t2", self.AID2, "Audit second opinion", "SECOND REPORT BODY", 201000, "2026-01-01T00:05:00Z"),
+            said("Second reviewer's report is in; waiting for the first.", "2026-01-01T00:05:01Z"),
+            notified("t1", self.AID1, "Audit deep review", "FIRST REPORT BODY", 349000, "2026-01-01T00:08:00Z"),
+            self.call("t3", "2026-01-01T00:08:05Z", "m-arbiter", agent="architect:arbiter")])
+        out = self.arbiter_digest()
+        self.assertIn("this review is number 1 in this session, an audit, and you are its arbiter", out)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertEqual((end.count("FIRST REPORT BODY"), end.count("SECOND REPORT BODY")), (1, 1))
+        # each report is its result alone: no summary naming the call, no run time, no task or tool-use id
+        for secret in ("Audit deep review", "Audit second opinion", "<summary>", "duration_ms", "349000", "201000",
+                       "fable", "opus", self.AID1, self.AID2, "Second reviewer"):
+            self.assertNotIn(secret, out)
+        self.assertIn("what the session wrote while its reviewers worked is hidden", timeline)
+        # and the digest doesn't point the arbiter at the raw transcript, which holds the calls
+        self.assertNotIn("source:", out)
+        self.assertNotIn(SID, out)
+        # the session's own digest still names the source
+        self.assertIn("source:", self.run_digest().stdout)
+
+    def test_the_blind_holds_when_the_reviewers_ran_in_the_foreground(self):
+        # the second real audit, 19 December: the skill now runs both reviewers in the foreground, and each result
+        # ended with its agent id and a usage footer, run time and tool calls, which tell a slow reviewer from a
+        # quick one (the arbiter's R1.C3)
+        def finished(tid, aid, body, tokens, uses, ms, t):
+            text = (f"## Verdict\n{body}\n**R1.C1** [minor · checked] x\nagentId: {aid} (use SendMessage with to: "
+                    f"'{aid}', summary: '<5-10 word recap>' to continue this agent)\n<usage>subagent_tokens: {tokens}\n"
+                    f"tool_uses: {uses}\nduration_ms: {ms}</usage>")
+            return {"type": "user", "timestamp": t, "toolUseResult": {"agentId": aid, "status": "completed"},
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                                             "content": [{"type": "text", "text": text}]}]}}
+        pair = self.call("t1", "2026-01-01T00:02:00Z", "m1")
+        pair["message"]["content"][0]["input"].update(model="fable", effort="high", description="Audit reviewer")
+        second = self.call("t2", "2026-01-01T00:02:00Z", "m1")["message"]["content"][0]
+        second["input"].update(model="opus", effort="high", description="Audit reviewer")
+        pair["message"]["content"].append(second)
+        self.add_lines([
+            pair, finished("t1", self.AID1, "FIRST REPORT BODY", 218962, 42, 496009, "2026-01-01T00:10:00Z"),
+            finished("t2", self.AID2, "SECOND REPORT BODY", 96032, 32, 265505, "2026-01-01T00:10:01Z"),
+            self.call("t3", "2026-01-01T00:10:05Z", "m-arbiter", agent="architect:arbiter")])
+        out = self.arbiter_digest()
+        _, _, end = out.partition("# Reports to judge")
+        self.assertEqual((end.count("FIRST REPORT BODY"), end.count("SECOND REPORT BODY")), (1, 1))
+        self.assertEqual(end.count("**R1.C1** [minor · checked] x"), 2)  # each report whole up to its footer
+        for secret in ("<usage>", "subagent_tokens", "tool_uses", "duration_ms", "218962", "496009", "265505",
+                       "agentId", "SendMessage", self.AID1, self.AID2, "fable", "opus"):
+            self.assertNotIn(secret, out)
+
+    def test_an_audits_outside_opinion_is_a_third_blind_report(self):
+        # where this machine runs an outside opinion, the skill starts it in the same reply as the two reviewers,
+        # with --mode audit; the arbiter judges and grades its report with theirs, blind
+        lines = self.audit()
+        outside = {"type": "tool_use", "id": "t9", "name": "Bash", "input": {
+            "command": 'python3 /p/scripts/outside_opinion.py --mode audit --focus "general review"',
+            "description": "Ask the outside reviewer", "timeout": 600000}}
+        lines[0]["message"]["content"].append(outside)
+        lines.insert(1, {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t9",
+             "content": "## Verdict\nOUTSIDE REPORT BODY\n**R1.C1** [minor · inferred] a third view"}]}})
+        self.add_lines(lines)
+        out = self.arbiter_digest()
+        self.assertIn("this review is number 1 in this session, an audit, and you are its arbiter", out)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertEqual([end.count(b) for b in ("FIRST REPORT BODY", "SECOND REPORT BODY", "OUTSIDE REPORT BODY")],
+                         [1, 1, 1])
+        self.assertIn("## Reviewer C", end)
+        self.assertEqual(timeline.count("one of this audit's reviewers (its model"), 3)
+        for secret in ("outside_opinion", "Ask the outside reviewer", "fable", "opus"):
+            self.assertNotIn(secret, out)
+        # the session's key names it, to grade it with that name and "outside" as its effort
+        key = self.run_digest("--audit-key", ARCHITECT_OUTSIDE_REVIEWER="ollama:gpt-oss:120b").stdout
+        self.assertIn("the outside opinion, gpt-oss:120b", key)
+        self.assertEqual(key.count("Reviewer "), 3)
+        # a session's own digest shows it as the outside opinion's report, in the same review
+        plain = self.run_digest().stdout
+        self.assertIn("REVIEW (the outside opinion's report)", plain)
+        self.assertIn("this review is number 2 in this session", plain)
+
+    def test_an_outside_opinion_that_is_off_or_in_deep_mode_is_no_report(self):
+        for command, answer in (("outside_opinion.py --mode audit", "off"),
+                                ("outside_opinion.py --mode audit", "outside opinion: no answer within 570 s"),
+                                ("outside_opinion.py --mode deep", "## Verdict\nDEEP OUTSIDE")):
+            lines = self.audit()
+            lines[0]["message"]["content"].append({"type": "tool_use", "id": "t9", "name": "Bash",
+                                                   "input": {"command": "python3 " + command}})
+            lines.insert(1, {"type": "user", "timestamp": "2026-01-01T00:05:00Z", "message": {"role": "user",
+                             "content": [{"type": "tool_result", "tool_use_id": "t9", "content": answer}]}})
+            self.add_lines(lines)
+            end = self.arbiter_digest().partition("# Reports to judge")[2]
+            self.assertNotIn("## Reviewer C", end, command + answer)
+            self.assertEqual(self.run_digest().stdout.count("the outside opinion's report"), 0)
+
+    def test_an_audit_after_another_review_takes_the_next_number(self):
+        self.add_lines([self.call("t0", "2026-01-01T00:01:00Z", "m0"),
+                        self.result("t0", "a0", "2026-01-01T00:01:30Z", "## Verdict\nQuick one.")] + self.audit())
+        out = self.arbiter_digest()
+        self.assertIn("earlier architect reviews in this session: 1", out)
+        self.assertIn("this review is number 2 in this session, an audit, and you are its arbiter: number your own "
+                      "findings R2.C1", out)
+        self.assertIn("Quick one.", out.partition("# Reports to judge")[0])  # an earlier review stays in the timeline
+
+    def test_the_reviewers_letters_are_not_fixed_by_the_order_they_started_in(self):
+        sys.path.insert(0, HERE)
+        import digest
+        firsts = set()
+        for g in range(12):
+            reports = [{"group": f"msg_{g}", "kind": "architect", "aid": a, "step": i, "text": ""}
+                       for i, a in enumerate((self.AID1, self.AID2), 1)]
+            calls = {"t3": {"kind": "arbiter", "group": f"msg_{g}", "aid": "t3"}}
+            firsts.add(digest.latest_audit(calls, reports)[1][0]["aid"])
+        self.assertEqual(firsts, {self.AID1, self.AID2})
+
 
 
 class OutsideOpinionTest(unittest.TestCase):
     """The outside opinion is off unless the machine names a command; when on, the command gets rubric and digest."""
     setUp = DigestTest.setUp
 
-    def run_outside(self, env_extra=None):
+    def run_outside(self, env_extra=None, *args):
         env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID)
         env.pop("ARCHITECT_OUTSIDE_REVIEWER", None)  # the test machine's own setting must not leak in
         env.pop("CLAUDE_CONFIG_DIR", None)
+        env.pop("OLLAMA_HOST", None)
         env.update(env_extra or {})
-        return subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--focus", "the plan"],
+        return subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--focus", "the plan", *args],
                               env=env, cwd=self.home, capture_output=True, text=True)
+
+    def stand_in_server(self, answer, delay=0, cut=False):
+        """A local model server's stand-in: it answers Ollama's /api/chat and the OpenAI chat API's
+        /v1/chat/completions, and keeps what it was sent. cut: it stopped at the context's end, as a model whose
+        reasoning filled the context does."""
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, body))
+                time.sleep(delay)
+                if self.path == "/api/chat":
+                    reply = {"model": body["model"], "message": {"role": "assistant", "content": answer}, "done": True,
+                             "done_reason": "length" if cut else "stop"}
+                else:
+                    reply = {"choices": [{"message": {"role": "assistant", "content": answer},
+                                          "finish_reason": "length" if cut else "stop"}]}
+                data = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass  # the client gave up first
+
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}", seen
+
+    def test_a_local_ollama_model_gets_a_context_that_fits_the_prompt(self):
+        url, seen = self.stand_in_server("<think>weighing it up</think>\n## Verdict\nR1.O1 a local finding")
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"ollama:gpt-oss:120b {url}"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "## Verdict\nR1.O1 a local finding")  # its reasoning left out
+        path, body = seen[0]
+        self.assertEqual((path, body["model"], body["stream"]), ("/api/chat", "gpt-oss:120b", False))
+        # a prompt that still doesn't fit fails loudly, instead of Ollama cutting its middle without a word
+        self.assertEqual((body.get("truncate"), body.get("shift")), (False, False))
+        prompt = body["messages"][0]["content"]
+        self.assertIn("You are the **architect**", prompt)
+        self.assertIn("LATER REQUEST", prompt)
+        # Ollama's default context is far shorter than a digest, and it cuts a longer prompt without a word
+        ctx = body["options"]["num_ctx"]
+        self.assertGreaterEqual(ctx, len(prompt) // 3 + 32768)  # with room to think before it answers
+        self.assertEqual(ctx % 8192, 0)
+
+    def test_a_model_that_runs_out_of_room_says_so(self):
+        # a thinking model can fill the context with its reasoning and stop before it writes a word of the report
+        for setting in ("ollama:qwen3.6:35b {url}", "server:{url}/v1"):
+            url, _ = self.stand_in_server("<think>on and on</think>", cut=True)
+            r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": setting.format(url=url)})
+            self.assertEqual(r.returncode, 1, setting)
+            self.assertRegex(r.stdout, r"^outside opinion: the model ran out of room before it answered", setting)
+        # one cut off partway through its report keeps what it wrote, marked
+        url, _ = self.stand_in_server("## Verdict\nR1.O1 half a find", cut=True)
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"ollama:m {url}"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(r.stdout.startswith("## Verdict\nR1.O1 half a find\n\n(the outside opinion's answer was cut off"))
+
+    def test_ollama_on_another_machine_by_its_host(self):
+        url, seen = self.stand_in_server("R1.O1 from the other machine")
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "ollama:qwen3:32b",
+                              "OLLAMA_HOST": url.replace("http://", "")})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "R1.O1 from the other machine"), r.stderr)
+        self.assertEqual(seen[0][1]["model"], "qwen3:32b")
+
+    def test_a_server_speaking_the_openai_chat_api(self):
+        # llama.cpp's llama-server, LM Studio or mlx_lm.server: the context is set where the server starts
+        url, seen = self.stand_in_server("R1.O1 from llama-server")
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"server:{url}/v1 local-model"})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "R1.O1 from llama-server"), r.stderr)
+        path, body = seen[0]
+        self.assertEqual((path, body["model"]), ("/v1/chat/completions", "local-model"))
+        self.assertIn("LATER REQUEST", body["messages"][0]["content"])
+
+    def test_a_server_that_is_down_or_slow_says_so(self):
+        url, _ = self.stand_in_server("too late", delay=3)
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"ollama:m {url}"}, "--timeout", "1")
+        self.assertEqual((r.returncode, r.stdout.strip()), (1, "outside opinion: no answer within 1 s"))
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "server:http://127.0.0.1:9/v1"})
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stdout, r"^outside opinion: can't reach the server at http://127.0.0.1:9/v1 .*is it running")
+
+    def test_an_audit_asks_for_the_architects_ids_and_sections(self):
+        cmd, seen = self.fake_reviewer("## Verdict\nR1.C1 an outside finding")
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": cmd}, "--mode", "audit")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prompt = open(seen).read()
+        self.assertIn("Mode: audit", prompt)
+        self.assertIn("(R<n>.C1, R<n>.S1 and so on)", prompt)
+        self.assertIn("## The model guide", prompt)
+        self.assertNotIn('Leave out "Model and effort"', prompt)  # deep mode's instruction
+
+    def test_its_name_is_the_model_or_the_command(self):
+        for setting, name in (("ollama:gpt-oss:120b", "gpt-oss:120b"), ("server:http://127.0.0.1:8080/v1 qwen3", "qwen3"),
+                              ("server:http://127.0.0.1:8080/v1", "local server"),
+                              ("/usr/local/bin/othercli --stdin", "othercli")):
+            r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": setting}, "--name")
+            self.assertEqual(r.stdout.strip(), name, setting)
+        self.assertEqual(self.run_outside({}, "--name").stdout.strip(), "off")
 
     def fake_reviewer(self, answer="R1.O1 an outside finding"):
         seen = os.path.join(self.home, "prompt-seen.txt")
@@ -483,7 +807,8 @@ class EarlierRunFindingsTest(unittest.TestCase):
         out = self.run_digest().stdout
         self.assertNotIn("USER: This session is being continued", out)
         self.assertNotIn("USER: [Request interrupted", out)
-        self.assertIn("EVENT: This session is being continued", out)
+        # the summary is its own kind of step since the second real audit (R1.C2), still not the user's words
+        self.assertIn("SUMMARY (the app compacted the session", out)
         self.assertIn("EVENT: [Request interrupted by user for tool use]", out)
 
     def test_a_subagents_brief_is_not_the_user(self):

@@ -1,6 +1,6 @@
 ---
 name: fresh-check
-description: Check, with no person involved, that a fresh cloud session runs the plugins as released. It starts a fresh cloud session that does a small task and runs two quick architect reviews, then checks the registry. Each review must be recorded, numbered 1 and 2, shown to the user with every finding answered by its id, and run on the mode's model and effort, with the newest plugin versions installed. Use when the user says /agentops:fresh-check, after a batch of merges that bump plugin versions (once new cloud sessions install them), or when asked to test the plugins in a fresh session.
+description: Check, with no person involved, that a fresh cloud session runs the plugins as released. It starts a fresh cloud session that does a small task and runs two quick architect reviews (or, with the argument "audit", two audits), then checks the registry. Each review must be recorded, numbered 1 and 2, shown to the user with every finding answered by its id, and run on the mode's model and effort, with the newest plugin versions installed. Use when the user says /agentops:fresh-check, after a batch of merges that bump plugin versions (once new cloud sessions install them), or when asked to test the plugins in a fresh session.
 ---
 
 # Fresh-session check
@@ -71,6 +71,15 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    A FAIL is a finding for whoever maintains the plugin: give the evidence (event ids, the digest's step numbers, the reply's words). Don't fix it in the session that ran the check.
 
+## Checking audits
+
+With the argument `audit` (`/agentops:fresh-check audit`), the same steps check `/architect:review audit` instead:
+- **Step 2:** in the prompt, write `audit` where it says `quick`, both times; title the session `Fresh-session check (automated): two architect audits`.
+- **Step 4:** add `--mode audit` to the `agentops fresh-check` command.
+- **Cost:** each audit runs deep's two reviewers and an arbiter on Fable at Extra, so this run costs several times the quick one (not measured yet). Run it after a change to audits, not after every merge.
+
+On top of the checks below, an audit's record must be the arbiter's (Fable at xhigh) and carry a grade for each reviewer (and at most one more, with effort `outside`, where an outside opinion ran), each audit must start one reviewer on Fable at high, one on Opus at high and one arbiter, and "shown and answered" is judged on the arbiter's report and its ids.
+
 ## What it checks
 
 | Check | What fails it | The bug it catches |
@@ -78,6 +87,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 | Two `review.run` records for the session | Fewer or more | A review that wasn't recorded |
 | Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1 | The next review numbered 1 again |
 | Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.18, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
+| Audits only: grades and agents | The record has no grade for each reviewer setting, or an audit didn't start one reviewer on Fable at high, one on Opus at high and one arbiter on Fable at xhigh | An audit whose reviewer grades never reach the retro, or that ran on the wrong models |
 | Shown and answered | After the report arrived, neither the reply before the next review's start nor the turn's closing message points to the report card (or pastes the report) and answers each finding id | A report recorded without being shown; findings not answered by id |
 | Recorded after the relay | **warn**: recorded before the reply that answers it (the review skill says to record last) | The order the review skill asks for |
 | Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch | A cached container's stale plugins |
