@@ -893,13 +893,15 @@ class AgentOps(unittest.TestCase):
             steps += ["CALL Bash: edit the script for the next part", "RESULT: ok"]
         return self.run_fresh_check(sid, steps, reviews, plugins)
 
-    def stop_hook_session(self, reviews, answers=None, clip_at=None, extra_call=False, sid="fresh-2"):
+    def stop_hook_session(self, reviews, answers=None, clip_at=None, extra_call=False, reprompt=False, sid="fresh-2"):
         """A fresh session whose reviews the architect's Stop hook recorded at the turn's end (architect 0.1.21 on),
         shaped like trace d48607db's digest (fresh-session check of 18 December): the session's recording command
         is held, nothing it writes mid-turn reaches the digest beyond the opening line, and the turn ends with a
         WrapUp call and a closing message that points to the cards and answers each finding by id. answers: the
         ids the closing message answers (all, by default); clip_at: cut it there, as the digest does at 1,500
-        characters; extra_call: an architect call that failed before review 1, so calls and records don't pair."""
+        characters; extra_call: an architect call that failed before review 1, so calls and records don't pair;
+        reprompt: after the closing message, the in-lab Stop hook asks once, the session writes nothing, the app asks
+        for visible output and the session ends on a one-line summary (trace 9e14e18b, 18 December 4:34 PM)."""
         env = dict(self.env, CLAUDE_CODE_SESSION_ID=sid)
         steps = ["USER: Write a small script and a test, then run /architect:review quick. Then add an option, "
                  "and run /architect:review quick again. Ref: fsc-test-1"]
@@ -938,6 +940,13 @@ class AgentOps(unittest.TestCase):
         steps += ['CALL WrapUp: {"recap": "Done; both reviews ran."}',
                   "RESULT: Recorded. Write your closing message now, as the last thing you say this turn.",
                   f"AGENT: {closing}"]
+        if reprompt:
+            steps += ["USER: Stop hook feedback:\nYour last message reads like a wrap-up: check for open in-lab "
+                      "steps. If none does, add nothing. Then stop, without writing anything more.",
+                      "USER: [Your previous response had no visible output. Please continue and produce a "
+                      "user-visible response.]",
+                      "AGENT: Everything you asked for is finished: the script and test are done, both quick reviews "
+                      "ran, and all tests pass."]
         subs = [{"agent_type": "architect:architect", "model": "sonnet", "effort": "medium",
                  "description": "Architect quick review" + (f" {k}" if k > 1 else ""),
                  "ran_on": [["claude-sonnet-5-5", "medium", 4]]} for k in range(1, len(reviews) + 1)]
@@ -1055,6 +1064,27 @@ class AgentOps(unittest.TestCase):
                       "digest after answers by id", out)
         self.assertEqual(code, 0, out)
 
+    def test_fresh_check_counts_the_whole_closing_reply_when_a_hook_reprompt_ends_the_turn_on_a_one_liner(self):
+        # 18 December 4:34 PM (trace 9e14e18b): the closing message pointed to both cards and answered every id, cut
+        # by the digest after R1.S1; then the in-lab Stop hook asked once, the app asked for visible output, and the
+        # turn ended on a one-line summary. Only that line was read as the closing message, so review 1 failed.
+        reviews = [{"ids": ["R1.C1", "R1.S1", "R1.T1", "R1.T2"]},
+                   {"ids": ["R2.S1", "R2.T1"], "followup": ["R1.C1", "R1.S1", "R1.T1", "R1.T2"]}]
+        code, out = self.stop_hook_session(reviews, clip_at=232, reprompt=True)
+        self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.C1, R1.S1; "
+                      "R1.T1, R1.T2 cut off in the digest after answers by id", out)
+        self.assertIn("ok   review 2 shown", out)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.rstrip().endswith("PASS"), out)
+
+    def test_fresh_check_still_fails_a_closing_reply_that_answers_nothing_before_a_hook_reprompt(self):
+        # reading past the re-prompt mustn't turn the one-line summary, or a reply without ids, into answers
+        reviews = [{"ids": ["R1.C1", "R1.S1"]}, {"ids": ["R2.S1"], "followup": ["R1.C1", "R1.S1"]}]
+        code, out = self.stop_hook_session(reviews, answers=[], reprompt=True)
+        self.assertIn("FAIL review 1 shown: report handed back; the reply points to its card; never answered "
+                      "R1.C1, R1.S1", out)
+        self.assertEqual(code, 1, out)
+
     def test_fresh_check_pairs_a_stop_hook_record_with_its_report_when_an_architect_call_failed(self):
         # three architect calls for two records: each record goes with the call whose report holds its finding ids
         code, out = self.stop_hook_session([{"ids": ["R1.S1"]}, {"ids": ["R2.C1"], "followup": ["R1.S1"]}],
@@ -1087,6 +1117,23 @@ class AgentOps(unittest.TestCase):
         runs = {e["id"]: e["session"] for e in (json.load(open(f)) for f in
                 glob.glob(os.path.join(self.reg, "events", "*", "*", "*.json"))) if e["type"] == "review.run"}
         self.assertEqual(sorted(runs[m] for m in marked), ["fresh-1", "fresh-1"])
+
+    def test_fresh_check_prefers_the_check_prompt_over_a_brief_that_quotes_the_marker_first(self):
+        # 18 December: a session briefed to rerun the check had "--marker fsc-…" in its first message, and was updated
+        # later than the fresh session, so a rerun picked it: "0 review.run record(s)", FAIL
+        brief = {"id": "briefed-1", "kind": "session", "host": "local"}
+        path = os.path.join(self.tmp, "briefed.txt")
+        open(path, "w").write("[1] USER: Fix the check, then rerun it: agentops fresh-check --marker fsc-test-1\n"
+                              "[2] AGENT: On it.\n")
+        brief["digest"] = self.ops("put", path).stdout.strip()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        brief["updated"] = brief["started"] = stamp
+        tdir = os.path.join(self.reg, "traces", stamp[:4], stamp[5:7])
+        os.makedirs(tdir, exist_ok=True)
+        json.dump(brief, open(os.path.join(tdir, "briefed-1.json"), "w"))
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.S1"], "followup": ["R1.T1"]}])
+        self.assertIn("fresh-session check: session fresh-1", out)
+        self.assertEqual(code, 0, out)
 
     def test_fresh_check_waits_for_the_trace(self):
         r = self.ops("fresh-check", "--marker", "never-pushed", "--no-pull", check=False)

@@ -88,7 +88,8 @@ A review with no findings carries no number in its record, so with no findings a
 How "shown" finds each review:
 - **A record the session wrote** (its recording command printed the event id): the architect call before that output.
 - **A record the architect's Stop hook wrote at the turn's end** (architect 0.1.21 on): nothing in the trace prints its id. It goes with the k-th architect call when there is one call per record. Otherwise it goes with the one call whose report, or the held-record note after it, names the record's finding ids. With neither, the line is `??`.
-- **The turn's closing message** counts as part of the reply to every review of that turn. The app keeps words written beside a command only as a short status update, so the closing message is where a full answer reaches the user.
+- **The turn's closing message** counts as part of the reply to every review of that turn. The app keeps words written beside a command only as a short status update, so the closing message is where a full answer reaches the user. It is every message the turn ends with: a Stop hook's re-prompt or the app's ask for visible output can add a one-line summary after the full answer, and the check reads back past it.
+- **Which session:** the one whose first message holds the marker, and of those, one whose first message has `Ref: <marker>`, as the check's prompt does. A session briefed to rerun the check can quote the marker in its first message too.
 - **Ids past the digest's cut:** the trace keeps 1,500 characters of each message. A reply cut there after it began answering by id (or after an Executor response) counts the ids past the cut as answered, and says so ("cut off in the digest"). Step 5 says how to confirm them.
 
 ## Why it works this way
