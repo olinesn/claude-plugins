@@ -17,7 +17,7 @@ After each command, edit, web fetch or MCP call, a hook adds one line to the ses
 | Loop | What it sees | Ends when |
 |---|---|---|
 | **The same check keeps failing** | The same command fails again and again since it last passed. Set-up (`cd`, variables), output trimming (`\| tail`, `\| grep`), redirections and flags (`-x`, `-q`) don't make another command. | That command passes. |
-| **The same error keeps coming back** | The same error line ends several failures, even from different commands. pytest's `FAILED` lines, the last exception, or the last `error:` line, with numbers and temporary paths masked. | A command that gave the error passes. |
+| **The same error keeps coming back** | The same error line ends several failures within 30 tool calls, even from different commands. pytest's `FAILED` lines, the last exception, or the last `error:` line, with numbers and temporary paths masked. | A command that gave the error passes, or the error doesn't come back within 30 tool calls. |
 | **Undo, then redo** | The same edit is made again after it was undone (A → B, back to A, then B again), counted by how many times it was made. | Never: the notes say it once per level. |
 | **A tool keeps failing** | An edit, fetch or MCP call fails again and again on the same file or target. | The same call works. |
 
@@ -31,6 +31,8 @@ What it leaves alone:
 A failing test piped into a trimmer (`pytest | tail -20`) reaches hooks as a success: the Bash tool reports the last command's exit code. So for a piped command, or one ending `|| true` or `; echo $?`, the output decides: a test runner's failure summary (pytest, unittest, jest, vitest, go, cargo, mocha), a Python traceback, or an `error:` line is a failure; a pass summary is a pass; anything else counts as neither.
 
 A retry that changes the command a little (another `-k` filter, another test) is another command. The same-error rule is what catches that loop.
+
+Every count needs a way to end when the session moves on, or work spread over hours adds up to a loop. A failing command's count ends when that command passes. The same error from different commands has no such command, so only its hits within the last 30 tool calls count: the same missing module three times in an afternoon of other work is no loop. The tests put the same error far apart to check it.
 
 ## What it does
 
@@ -77,9 +79,10 @@ To choose them from your own sessions, replay your past transcripts. It reads th
 ```bash
 python3 plugins/loopguard/scripts/loopguard.py replay            # every transcript under ~/.claude/projects
 python3 plugins/loopguard/scripts/loopguard.py replay --list      # also each note, with masked labels
+python3 plugins/loopguard/scripts/loopguard.py replay --stops     # also each stop, with its date and folder, to look at yourself
 ```
 
-For warn thresholds 2 to 6 it prints how many notes and stops each would have given, by kind. It also says how each loop behind a first note ended: passed on the next try (that note likely wasn't needed), passed later, or never passed in that session; and how many first notes would have mentioned the same loop in another session of the same project in the 14 days before, and how many would have stopped at once. A project there is the session's working folder: transcripts don't record the GitHub repo the hook goes by.
+For warn thresholds 2 to 6 it prints how many notes and stops each would have given, by kind. It also says how each loop behind a first note ended: passed on the next try (that note likely wasn't needed), passed later, or never passed in that session; and how many first notes would have mentioned the same loop in another session of the same project in the 14 days before, and how many would have stopped at once. A project there is the session's working folder: transcripts don't record the GitHub repo the hook goes by. At the current thresholds it also tries the same-error rule with a window of 15, 30 and 60 tool calls and with none, so one run shows what the window changes. On a terminal it says how far it has read every 5 seconds.
 
 Run it under the rig lock, as for architect's `compare_holds.py`: it reads every transcript.
 

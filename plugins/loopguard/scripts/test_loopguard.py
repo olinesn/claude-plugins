@@ -88,6 +88,19 @@ class Steps(unittest.TestCase):
         self.assertEqual((s["k"], s["key"]), ("fail", "pytest tests/test_calc.py"))
         self.assertIn("ZeroDivisionError", s["err"])
 
+    def test_a_crash_whose_traceback_line_was_trimmed_is_a_failure(self):
+        # seen live on 20 December: Python 3.13's traceback is 4 lines, so `| tail -3` drops "Traceback (...)"
+        out = ('  File "<string>", line 1, in <module>\n    import yaml\n'
+               "ModuleNotFoundError: No module named 'yaml'\n")
+        s = L.step_of(bash("python3 app.py 2>&1 | tail -3", stdout=out), HOME)
+        self.assertEqual((s["k"], s["err"]), ("fail", "ModuleNotFoundError: No module named 'yaml'"))
+        exc = "requests.exceptions.ConnectionError: HTTPSConnectionPool(host='h', port=443)"
+        self.assertEqual(L.step_of(bash("python3 fetch.py | tail -1", stdout=exc), HOME)["k"], "fail")
+        for fine in ("ValueError: bad row 3 (skipped)\n12 passed in 0.2s", "Saved ErrorReport.txt",
+                     "    raise ValueError: nothing\nall good"):
+            self.assertNotEqual((L.step_of(bash("python3 run.py | tail -5", stdout=fine), HOME) or {}).get("k"),
+                                "fail", fine)
+
     def test_a_trimmed_run_that_says_nothing_is_neither_pass_nor_fail(self):
         self.assertIsNone(L.step_of(bash("pytest tests | head -3", stdout="....\n...."), HOME))
         self.assertEqual(L.step_of(bash("pytest tests | tail -1", stdout="12 passed in 1.0s"), HOME)["k"], "pass")
@@ -152,6 +165,37 @@ class Transcripts(unittest.TestCase):
 
     def test_the_same_error_from_different_commands(self):
         self.assertEqual(alarms("same_error.jsonl")[0], [(1, "error", 3)])
+
+    def test_the_same_error_far_apart_is_no_loop(self):
+        # the same error from different commands, with 40 unrelated passing commands between each: no note; three
+        # within the window: a note; and once every earlier one is out of the window, a new streak gets its own note
+        err = "ModuleNotFoundError: No module named 'yaml'"
+
+        def run(det, gaps):
+            out = []
+            for n, gap in enumerate(gaps):
+                for j in range(gap):
+                    det.feed({"k": "pass", "kind": "command", "key": f"pytest tests/t{j}.py"})
+                r = det.feed({"k": "fail", "kind": "command", "key": f"python script{n}.py", "err": err})
+                out.append(r["alarm"] and (r["alarm"]["kind"], r["alarm"]["level"], r["alarm"]["count"]))
+            return out
+        self.assertEqual(run(L.Detector(3, 5), [0, 40, 40]), [None, None, None])
+        self.assertEqual(run(L.Detector(3, 5, window=None), [0, 40, 40]), [None, None, ("error", 1, 3)])
+        self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 40, 5, 5]),
+                         [None, None, ("error", 1, 3), None, None, ("error", 1, 3)])
+        self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 5, 5]), [None, None, ("error", 1, 3), None, ("error", 2, 5)])
+
+    def test_replay_compares_error_windows_and_lists_the_stops(self):
+        res = L.replay([DATA], warns=(3,), escalate=5, home=HOME, windows_at=3)
+        self.assertEqual(set(res["windows"]), {"15", "30", "60", "none"})
+        self.assertEqual(res["windows"]["30"], {"notes": 3, "error notes": 1, "stops": 2})
+        r = subprocess.run([sys.executable, SCRIPT, "replay", DATA, "--stops"], capture_output=True, text=True,
+                           timeout=60, env=dict(os.environ, LOOPGUARD_WARN="", LOOPGUARD_ESCALATE=""))
+        self.assertIn("- within 30 (current): 3 notes (1 same error), 2 stops (0 same error)", r.stdout)
+        self.assertIn("- with no limit: 3 notes", r.stdout)
+        stops = r.stdout.split("The stops at warn 3, escalate 5")[1].strip().splitlines()[1:]
+        self.assertEqual(sorted(x.split(": ", 1)[1] for x in stops),
+                         ["command, 5 times: pytest tests/test_calc.py", "edit, 5 times: settings.py"])
 
     def test_replay_counts_each_threshold(self):
         res = L.replay([DATA], escalate=5, home=HOME)

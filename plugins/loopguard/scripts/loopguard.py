@@ -27,6 +27,7 @@ from collections import Counter
 
 HOME = os.environ.get("LOOPGUARD_HOME") or os.path.join(os.path.expanduser("~"), ".loopguard")
 WARN, ESCALATE = 3, 5
+ERROR_WINDOW = 30         # tool calls: the same error counts as a loop only when it comes back within these
 CROSS_SESSION_DAYS = 14
 FETCH_TIMEOUT = 8          # s: the registry fetch at a loop's first note (the hook's own limit is 30 s)
 KEEP_SESSION_FILES_DAYS = 7
@@ -255,6 +256,7 @@ PASS_MARKS = re.compile("|".join((
     r"\b\d+ passed\b", r"^OK(\s*\(.*\))?\s*$", r"^Tests?:\s+\d+ passed", r"^ok\s+\S", r"test result: ok",
     r"^\s*\d+ passing\s*$", r"^PASS\b", r"^All checks passed!?$",
 )), re.M)
+CRASH_LINE = re.compile(r"^(?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception)(?::\s.*)?$")  # an uncaught exception, ending the output
 STATUS_ECHO = re.compile(r"^\s*(?:exit(?:[ _]?code)?|rc|status|returncode|code)\s*[=:]?\s*(-?\d+)\s*$", re.I | re.M)
 
 
@@ -264,6 +266,9 @@ def output_verdict(out, parsed):
     if all(ws[0] in TRIMMERS or ws[0] in ANSWERS for ws in parsed["programs"]):
         return None
     if FAIL_MARKS.search(out):
+        return "fail"
+    last = next((ln.rstrip() for ln in reversed(out.splitlines()) if ln.strip()), "")
+    if CRASH_LINE.match(last):  # `python x.py 2>&1 | tail -3` can cut off the "Traceback" line, never the last one
         return "fail"
     m = STATUS_ECHO.findall(out) if parsed["echoes_status"] else []
     if m and m[-1] != "0":
@@ -396,8 +401,8 @@ class Detector:
     """Feeds on steps, in order; says when a loop reaches the warn or the escalate threshold, once per level.
     A pass of a command ends its streak, and that of every error it produced."""
 
-    def __init__(self, warn=WARN, escalate=ESCALATE):
-        self.warn, self.escalate = warn, escalate
+    def __init__(self, warn=WARN, escalate=ESCALATE, window=ERROR_WINDOW):
+        self.warn, self.escalate, self.window = warn, escalate, window
         self.steps = []
         self.fails = {}      # key -> [step index] failures since it last passed
         self.errs = {}       # error -> [(step index, key)]
@@ -432,7 +437,14 @@ class Detector:
         streak.append(i)
         err = step.get("err")
         if err and step.get("kind") == "command":  # a tool's error is kept only to compare with other sessions
-            self.errs.setdefault(err, []).append((i, key))
+            hits = self.errs.setdefault(err, [])
+            if self.window:  # only the hits of the last `window` tool calls: the same error far apart is no loop
+                kept = [h for h in hits if h[0] > i - self.window]
+                if not kept and hits:  # every earlier hit is out of the window: a new streak, which may be noted
+                    self.level.pop(f"error|{err}", None)
+                    self.noted.discard(f"error|{err}")
+                hits[:] = kept
+            hits.append((i, key))
         n = len(streak)
         e = self.errs.get(err) or []
         loops = [(self.lvl(n), "command" if step.get("kind") == "command" else "tool", key, n, streak[0])]
@@ -1026,7 +1038,8 @@ def other_sessions(detections, clears, days=CROSS_SESSION_DAYS):
     return out
 
 
-def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None):
+def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None, windows_at=None,
+           windows=(15, ERROR_WINDOW, 60, None)):
     """Run the detector over transcripts at each warn threshold. Per threshold: the notes it would give (by kind and
     level), how each first note turned out (passed on the next try: the note likely wasn't needed; passed later; or
     never passed in that session), and how many first notes would mention the same loop in another session of the
@@ -1071,7 +1084,8 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None
                     if a["level"] == 1 or a["loop"] not in open_notes:
                         open_notes.setdefault(a["loop"], 0)
                     listed.append({"transcript": os.path.basename(p), "kind": a["kind"], "level": a["level"],
-                                   "count": a["count"], "label": label(a)})
+                                   "count": a["count"], "label": label(a), "at": s["at"][:16],
+                                   "folder": os.path.basename(str(project).rstrip("/\\"))})
                     detections.append({"at": s["at"], "session": p, "project": project, "sig": signature(a),
                                        "err_sig": err_sig(a), "level": a["level"]})
             outcome["never passed"] += len([x for x in open_notes if not x.startswith("edit|")])
@@ -1082,6 +1096,20 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None
                   "stop at once": sum(1 for a in also.values() if a["stuck"])}
         out["by_warn"][w] = {"escalate": esc, "notes": dict(notes), "outcome": dict(outcome),
                              "other_sessions": others, "list": listed}
+    if windows_at:  # the same-error rule with other windows, at one warn threshold
+        esc = escalate if escalate and escalate > windows_at else windows_at + 2
+        out["windows"] = {}
+        for win in windows:
+            c = Counter()
+            for _p, _project, steps in steps_by_file:
+                det = Detector(windows_at, esc, window=win)
+                for s in steps:
+                    a = det.feed(s)["alarm"]
+                    if a:
+                        c["notes" if a["level"] == 1 else "stops"] += 1
+                        if a["kind"] == "error":
+                            c["error notes" if a["level"] == 1 else "error stops"] += 1
+            out["windows"][str(win) if win else "none"] = dict(c)
     return out
 
 
@@ -1094,7 +1122,7 @@ def cmd_replay(a):
         if sys.stderr.isatty() and time.time() - shown[0] > 5:
             shown[0] = time.time()
             print(f"loopguard replay: read {n} of {total} transcripts…", file=sys.stderr, flush=True)
-    res = replay(paths, escalate=a.escalate or esc, progress=progress)
+    res = replay(paths, escalate=a.escalate or esc, progress=progress, windows_at=warn)
     if a.json:
         print(json.dumps(res, indent=2))
         return
@@ -1110,6 +1138,19 @@ def cmd_replay(a):
               f"{n1} notes, {n2} escalations ({kinds}); passed on the next try {oc.get('next try', 0)}, "
               f"later {oc.get('later', 0)}, never {oc.get('never passed', 0)}; another session's loop mentioned "
               f"{r['other_sessions']['mention']}, a stop at once {r['other_sessions']['stop at once']}")
+    print(f"The same-error rule at warn {warn}, by how many tool calls apart the same error may come back and "
+          "still count (first notes and stops in all, and how many of them are the same error):")
+    for win, c in res.get("windows", {}).items():
+        print(f"- {'with no limit' if win == 'none' else f'within {win}'}{' (current)' if win == str(ERROR_WINDOW) else ''}: "
+              f"{c.get('notes', 0)} notes "
+              f"({c.get('error notes', 0)} same error), {c.get('stops', 0)} stops ({c.get('error stops', 0)} same error)")
+    if a.stops:
+        print(f"\nThe stops at warn {warn}, escalate {res['by_warn'].get(warn, {}).get('escalate')}, for you to look at "
+              "here (labels masked; folders and dates are your own, so keep them out of anything you share):")
+        for x in res["by_warn"].get(warn, {}).get("list", []):
+            if x["level"] == 2:
+                print(f"- {x['at'] or '?'} {x['folder']} {x['transcript'][:8]}: {x['kind']}, {x['count']} times: "
+                      f"{x['label']}")
     if a.list:
         print(f"\nThe notes at warn {warn} (labels masked):")
         for x in res["by_warn"].get(warn, {}).get("list", []):
@@ -1126,6 +1167,8 @@ def main():
     p.add_argument("paths", nargs="*", help="transcripts (.jsonl) or folders of them (default: ~/.claude/projects)")
     p.add_argument("--escalate", type=int, help="escalate threshold to try (default: LOOPGUARD_ESCALATE, or 5)")
     p.add_argument("--list", action="store_true", help="also list each note at the current threshold, masked")
+    p.add_argument("--stops", action="store_true",
+                   help="also list each stop at the current thresholds, with its date and folder, to look at yourself")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_replay)
     a = ap.parse_args()
