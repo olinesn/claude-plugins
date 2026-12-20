@@ -11,7 +11,8 @@ $CLAUDE_CONFIG_DIR, or ~/.claude when that is not set.
 If the session id is set but no file matches, it exits rather than guess.
 
 Output: a header with stats (wall time, tool-call counts, errors, repeated
-calls, slowest gaps, earlier architect reviews) followed by numbered steps. Step
+calls, slowest gaps, earlier architect reviews, tokens and list-price cost per model and effort, prompt sizes,
+the subagents' cost) followed by numbered steps. Step
 numbers are stable, so the architect can cite them as evidence ("step 42").
 USER steps and earlier architect reviews (REVIEW) are never shortened, beyond a 20,000-character guard against a
 runaway message.
@@ -30,6 +31,19 @@ from datetime import datetime, timezone
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# API list prices, dollars per million tokens: input, cache write (5-minute), cache write (1-hour), cache read, output.
+# Source: https://platform.claude.com/docs/en/about-claude/pricing (US-only inference, batch and fast mode left out).
+# Haiku 5.5 is priced by prompt length: a call whose prompt (input, cache writes and cache reads together) is over
+# 100,000 tokens pays its second row for the whole call. Update the date when you check the page again.
+PRICES_CHECKED = "19 December 2026"
+PRICES = {
+    "claude-fable-5-2": [(None, (8, 10, 16, 0.20, 40))],
+    "claude-opus-5-5": [(None, (4, 5, 8, 0.20, 20))],
+    "claude-sonnet-5-5": [(None, (2, 2.5, 4, 0.10, 10))],
+    "claude-haiku-5-5": [(100_000, (0.10, 0.125, 0.20, 0.01, 0.50)), (None, (0.50, 0.625, 1, 0.05, 2.50))],
+}
+LARGE_PROMPT = 100_000  # the rubric flags a session whose calls start above this
 
 
 def find_transcript():
@@ -238,6 +252,16 @@ def parse(path, result_chars, stats, sidechain_ok):
                     pair = (as_text(message.get("model")) or "?", as_text(e.get("effort")) or "?")
                     stats.setdefault("models", Counter())[pair] += 1
                     stats.setdefault("model_first", {}).setdefault(pair, len(steps) + 1)
+                # its tokens: every line of a reply repeats the reply's usage, which can still grow while it is
+                # written, so each count keeps its largest value
+                usage = as_dict(message.get("usage"))
+                if usage and reply is not None:
+                    pair = (as_text(message.get("model")) or "?", as_text(e.get("effort")) or "?")
+                    seen = stats.setdefault("usage", {}).setdefault(reply, [pair, [0] * 5])
+                    seen[1] = [max(x, y) for x, y in zip(seen[1], tokens_of(usage))]
+                    # fast mode and US-only inference cost more than the table's standard prices
+                    if as_text(usage.get("speed")) not in ("", "standard") or as_text(usage.get("inference_geo")) == "us":
+                        stats.setdefault("dearer", set()).add(reply)
             t = ts(e.get("timestamp", ""))
             if t:
                 stats["first"] = stats["first"] or t
@@ -398,6 +422,80 @@ def subagent_files(path):
     return sorted(found.values(), key=os.path.getmtime)
 
 
+def count(x):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 else 0
+
+
+def tokens_of(usage):
+    """[input, cache write 5-minute, cache write 1-hour, cache read, output] from one reply's usage."""
+    write, split = count(usage.get("cache_creation_input_tokens")), as_dict(usage.get("cache_creation"))
+    hour = min(count(split.get("ephemeral_1h_input_tokens")), write)
+    return [count(usage.get("input_tokens")), write - hour, hour, count(usage.get("cache_read_input_tokens")),
+            count(usage.get("output_tokens"))]
+
+
+def prices_for(model):
+    """The price rows for a model id ("claude-opus-5-5", "claude-opus-5-5[1m]", a dated id), or None."""
+    for name, rows in PRICES.items():
+        if model.startswith(name):
+            return rows
+    return None
+
+
+def cost_of(model, t):
+    """A call's list-price cost in dollars, or None for a model the table doesn't price."""
+    rows = prices_for(model)
+    if rows is None:
+        return None
+    prompt = sum(t[:4])
+    price = next(p for limit, p in rows if limit is None or prompt <= limit)
+    return sum(n * p for n, p in zip(t, price)) / 1e6
+
+
+def kilo(n):
+    return (f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e5 else f"{n / 1e3:.1f}k" if n >= 1e3
+            else str(int(n)))
+
+
+def usage_summary(st):
+    """(one line per model and effort with its tokens and cost, the total cost, the prompt-size line). The cost is
+    None when no call had tokens or some tokens belong to a model without a price."""
+    calls = list((st.get("usage") or {}).values())
+    by_pair, total, priced = {}, 0.0, True
+    for pair, t in calls:
+        row = by_pair.setdefault(pair, [0, [0] * 5, 0.0, True])
+        row[0] += 1
+        row[1] = [x + y for x, y in zip(row[1], t)]
+        c = cost_of(pair[0], t)
+        if c is None:
+            if any(t):
+                row[3] = priced = False
+        else:
+            row[2] += c
+            total += c
+    lines = []
+    for (model, effort), (n, t, c, ok) in by_pair.items():
+        if not any(t):
+            continue
+        money = f"${c:.2f}" if ok else "no list price for this model"
+        lines.append(f"{model} at {effort}: {n} calls; input {kilo(t[0])}, cache write {kilo(t[1] + t[2])} "
+                     f"(1-hour {kilo(t[2])}), cache read {kilo(t[3])}, output {kilo(t[4])} tokens; {money}")
+    prompts = [sum(t[:4]) for _, t in calls if sum(t[:4])]
+    size = ""
+    if prompts:
+        ordered = sorted(prompts)
+        mid = len(ordered) // 2
+        median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+        over = sum(p > LARGE_PROMPT for p in prompts)
+        size = (f"first call {kilo(prompts[0])} tokens, median {kilo(median)}, largest {kilo(ordered[-1])}; "
+                f"{over} of {len(prompts)} calls over {kilo(LARGE_PROMPT)} (Haiku 5.5's higher price tier)")
+    dearer = len(st.get("dearer") or ())
+    if dearer and lines:
+        lines.append(f"{dearer} calls ran in fast mode or US-only inference, which cost more: priced here at standard "
+                     "rates, so the cost is a lower bound")
+    return lines, (total if priced and lines else None), size
+
+
 def model_summary(st):
     """'claude-opus-5-5 at medium (152 replies)', with the step where each later pair first appears."""
     pairs = st.get("models") or {}
@@ -417,10 +515,19 @@ def subagent_meta(sf):
         return {}
 
 
+SUBAGENT_STATS = {}
+
+
 def subagent_stats(sf):
-    st = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
-    parse(sf, 0, st, sidechain_ok=True)
-    return st
+    if sf not in SUBAGENT_STATS:
+        st = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
+        parse(sf, 0, st, sidechain_ok=True)
+        SUBAGENT_STATS[sf] = st
+    return SUBAGENT_STATS[sf]
+
+
+def is_reviewer(sf):
+    return as_text(subagent_meta(sf).get("agentType")).split(":")[-1] in ("architect", "arbiter")
 
 
 def subagent_line(sf, hidden=()):
@@ -431,9 +538,12 @@ def subagent_line(sf, hidden=()):
         return f"- {meta.get('agentType', '?')}: one of this audit's reviewers (hidden: the audit is blind)"
     st = subagent_stats(sf)
     wall = (st["last"] - st["first"]).total_seconds() if st["first"] else 0
+    _, cost, size = usage_summary(st)
+    spent = (f"; {'$%.2f' % cost} at list prices" if cost is not None else "") + \
+        (f"; prompts: {size}" if size else "")
     return (f"- {meta.get('agentType', '?')}: {meta.get('description', os.path.basename(sf))}: "
             f"{wall/60:.1f} min, {sum(st['tools'].values())} tool calls, {st['errors']} errors; "
-            f"{model_summary(st)}")
+            f"{model_summary(st)}{spent}")
 
 
 def latest_audit(calls, reports):
@@ -521,6 +631,7 @@ def main():
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
     steps = parse(path, a.result_chars, stats, sidechain_ok=False)
     main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
+    main_usage = usage_summary(stats)
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
     order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
@@ -574,6 +685,21 @@ def main():
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
+    usage_lines, total, size = main_usage
+    if usage_lines:
+        out.append(f"tokens and cost (main session; API list prices checked {PRICES_CHECKED}, from "
+                   "platform.claude.com's pricing page; a subscription pays in usage limits instead): " +
+                   "; ".join(usage_lines) + (f"; total ${total:.2f}" if total is not None else ""))
+    if size:
+        out.append(f"prompt size per call (main session; input, cache writes and cache reads): {size}")
+    spent = [(sf, usage_summary(subagent_stats(sf))[1]) for sf in sub_files]
+    if any(c is not None for _, c in spent):
+        known = [(sf, c) for sf, c in spent if c is not None]
+        reviews = sum(c for sf, c in known if is_reviewer(sf))
+        both = f"; with the main session's, ${total + sum(c for _, c in known):.2f} in all" if total is not None else ""
+        out.append(f"subagents' cost at list prices: ${sum(c for _, c in known):.2f} for {len(known)} of "
+                   f"{len(spent)} subagents, ${reviews:.2f} of it the architect's reviewers (each subagent's own "
+                   f"is on its line below){both}")
     reps = sum(v - 1 for v in calls.values() if v > 1)
     if reps:
         out.append(f"repeated identical calls: {reps}")
