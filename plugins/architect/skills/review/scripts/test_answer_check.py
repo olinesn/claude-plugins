@@ -146,6 +146,13 @@ class AnswerCheck(unittest.TestCase):
             self.assertNotIn("None of this command ran", self.hook(started() + [hand_back(REPORT), says("Recording.")],
                                                                     command=command))
 
+    def test_done_items_listed_on_one_line_count(self):
+        # the skill lets done items share one line ("Done: R1.C1, R1.S1."): each id there is an answer
+        self.assertIsNone(self.hook(started() + [hand_back(REPORT),
+                                                 says("## Executor response\nDone: R1.C1, R1.S1.\n- R1.T1: decline.")]))
+        held = self.hook(started() + [hand_back(REPORT), says("Done: R1.C1,R1.S1")])
+        self.assertIn("findings R1.T1 have", held)
+
     def test_a_longer_id_does_not_answer_a_shorter_one(self):
         held = self.hook(started() + [hand_back(REPORT), says("R1.C10 adopt. R1.S1 adopt. R1.T1 adopt. XR1.C1")])
         self.assertIn("findings R1.C1 have", held)
