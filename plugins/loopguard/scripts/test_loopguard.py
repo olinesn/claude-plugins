@@ -164,6 +164,11 @@ class Transcripts(unittest.TestCase):
         self.assertTrue(all("yaml" not in x["label"] for x in at3["list"]))
 
 
+    def test_replay_says_how_far_it_has_read(self):
+        seen = []
+        L.replay([DATA], warns=(3,), home=HOME, progress=lambda n, total: seen.append((n, total)))
+        self.assertEqual(seen, [(n, 6) for n in range(6)])
+
     def test_replay_counts_what_first_notes_would_say_about_other_sessions(self):
         # the same two sessions again a day later in the same project: the loop that got past it is mentioned;
         # the missing module, never got past, stops at once

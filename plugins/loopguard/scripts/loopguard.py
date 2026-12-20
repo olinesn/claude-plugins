@@ -22,7 +22,7 @@ LOOPGUARD_ESCALATE (default 5), LOOPGUARD_OFF=1 to turn it off.
 
 Standard library only; Python 3.9 or later; macOS, Linux and Windows (Git Bash).
 """
-import argparse, datetime as dt, glob, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time, uuid
+import argparse, bisect, datetime as dt, glob, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time, uuid
 from collections import Counter
 
 HOME = os.environ.get("LOOPGUARD_HOME") or os.path.join(os.path.expanduser("~"), ".loopguard")
@@ -989,8 +989,15 @@ def other_sessions(detections, clears, days=CROSS_SESSION_DAYS):
     """What the first notes would have said about other sessions' loops, the way the hook reads the registry: for
     each level-1 note, the same loop (same signature) in another session of the same project in the days before it.
     detections: [{"at", "session", "project", "sig", "err_sig", "level"}]; clears: [{"at", "session", "project",
-    "sig"}]. -> {index of a detection: other_session(...)} for the notes that would mention one."""
-    out = {}
+    "sig"}]. -> {index of a detection: other_session(...)} for the notes that would mention one. Each note looks
+    only at the notes and clears of its own project and loop, so thousands of sessions take seconds."""
+    out, same, cleared_at = {}, {}, {}
+    for i, d in enumerate(detections):
+        same.setdefault((d["project"], d["sig"]), []).append(i)
+    for c in clears:
+        cleared_at.setdefault((c["project"], c["sig"], c["session"]), []).append(c["at"])
+    for times in cleared_at.values():
+        times.sort()
 
     def before(at):
         try:
@@ -1002,21 +1009,24 @@ def other_sessions(detections, clears, days=CROSS_SESSION_DAYS):
         if d["level"] != 1 or not d["at"]:
             continue
         since, newest = before(d["at"]), {}
-        for o in detections:
-            if (o["sig"] == d["sig"] and o["project"] == d["project"] and o["session"] != d["session"]
-                    and since <= o["at"] < d["at"] and o["at"] >= newest.get(o["session"], {}).get("at", "")):
+        for j in same[(d["project"], d["sig"])]:
+            o = detections[j]
+            if (o["session"] != d["session"] and since <= o["at"] < d["at"]
+                    and o["at"] >= newest.get(o["session"], {}).get("at", "")):
                 newest[o["session"]] = o
-        found = [{"at": o["at"], "session": who, "err_sig": o["err_sig"],
-                  "cleared": any(c["session"] == who and c["sig"] == d["sig"] and c["project"] == d["project"]
-                                 and o["at"] <= c["at"] < d["at"] for c in clears)}
-                 for who, o in newest.items()]
+        found = []
+        for who, o in newest.items():
+            times = cleared_at.get((d["project"], d["sig"], who), [])
+            k = bisect.bisect_left(times, o["at"])  # a clear at or after that note, and before this one
+            found.append({"at": o["at"], "session": who, "err_sig": o["err_sig"],
+                          "cleared": k < len(times) and times[k] < d["at"]})
         also = other_session(sorted(found, key=lambda f: f["at"], reverse=True), d["err_sig"])
         if also:
             out[i] = also
     return out
 
 
-def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
+def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None):
     """Run the detector over transcripts at each warn threshold. Per threshold: the notes it would give (by kind and
     level), how each first note turned out (passed on the next try: the note likely wasn't needed; passed later; or
     never passed in that session), and how many first notes would mention the same loop in another session of the
@@ -1024,7 +1034,9 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
     the session's working folder: the hook goes by the GitHub repo, which a transcript doesn't record."""
     files = list(transcripts(paths))
     steps_by_file, calls = [], 0
-    for p in files:
+    for n, p in enumerate(files):
+        if progress:
+            progress(n, len(files))
         steps, project = [], None
         for ev in transcript_events(p):
             calls += 1
@@ -1076,7 +1088,13 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None):
 def cmd_replay(a):
     warn, esc = thresholds()
     paths = a.paths or [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
-    res = replay(paths, escalate=a.escalate or esc)
+    shown = [time.time()]
+
+    def progress(n, total):  # on the terminal only, every few seconds, so a long read doesn't look stuck
+        if sys.stderr.isatty() and time.time() - shown[0] > 5:
+            shown[0] = time.time()
+            print(f"loopguard replay: read {n} of {total} transcripts…", file=sys.stderr, flush=True)
+    res = replay(paths, escalate=a.escalate or esc, progress=progress)
     if a.json:
         print(json.dumps(res, indent=2))
         return
