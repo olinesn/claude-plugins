@@ -1161,5 +1161,188 @@ class EarlierRunFindingsTest(unittest.TestCase):
         self.assertRegex(out, r"still \d+ chars, over the 5000 asked for")
 
 
+PLUGINS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
+LOOPS = os.path.join(PLUGINS, "architect", "skills", "retro", "scripts", "loops.py")
+LOOPGUARD_DIR = os.path.join(PLUGINS, "loopguard", "scripts")
+AGENTOPS = os.path.join(PLUGINS, "agentops", "skills", "ops", "scripts", "agentops.py")
+SESSION_START = os.path.join(PLUGINS, "architect", "hooks", "session-start.md")
+
+
+def import_path(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class RetroLoopsTest(unittest.TestCase):
+    """The retro's reader of loopguard's loop.* events (skills/retro/scripts/loops.py)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.reg = os.path.join(self.tmp, "registry")
+        os.makedirs(self.reg)
+        self.loops = import_path("retro_loops", LOOPS)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, True)
+
+    def event(self, etype, at, session, **data):
+        eid = at.replace("-", "").replace(":", "").replace(".", "").rstrip("Z") + "-" + etype[5:9] + session
+        d = os.path.join(self.reg, "events", at[:4], at[5:7])
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, eid + ".json"), "w") as f:
+            json.dump({"id": eid, "type": etype, "at": at, "session": session, "run": None, "data": data}, f)
+        return eid
+
+    def report(self, days=7, reviews=None):
+        now = __import__("datetime").datetime(2026, 12, 21, 12, 0, tzinfo=__import__("datetime").timezone.utc)
+        return self.loops.report(self.reg, days, reviews, now=now)  # simulated time: the period ends at a set noon
+
+    def test_real_loopguard_records_read_back(self):
+        """loopguard's real hook (handle, record) and agentops' real `event` command write the registry; the
+        retro's reader and agentops' real `reviews` read it."""
+        sys.path.insert(0, LOOPGUARD_DIR)
+        try:
+            import loopguard as L
+        finally:
+            sys.path.remove(LOOPGUARD_DIR)
+        from unittest import mock
+        proj = os.path.join(self.tmp, "proj")
+        os.makedirs(proj)
+        subprocess.run(["git", "init", "-q", proj], check=True)
+        subprocess.run(["git", "-C", proj, "remote", "add", "origin", "https://github.com/acme/widgets.git"],
+                       check=True)
+        env = {"AGENTOPS_REGISTRY": self.reg, "AGENTOPS_HOME": os.path.join(self.tmp, "ao"),
+               "LOOPGUARD_AGENTOPS": AGENTOPS, "LOOPGUARD_WARN": "", "LOOPGUARD_ESCALATE": "", "LOOPGUARD_OFF": "",
+               "CLAUDE_CODE_REMOTE": ""}
+        fail = ("Exit code 1\n.F\nFAILED tests/test_calc.py::test_divide - ZeroDivisionError: division by zero\n"
+                "1 failed, 1 passed in 0.02s")
+        push_fail = "Exit code 1\nfatal: unable to access remote: Could not resolve host"
+
+        def bash(sid, command, error=None, stdout=""):
+            ev = {"session_id": sid, "cwd": proj, "tool_name": "Bash", "tool_input": {"command": command}}
+            if error:
+                ev.update(hook_event_name="PostToolUseFailure", error=error)
+            else:
+                ev.update(hook_event_name="PostToolUse",
+                          tool_response={"stdout": stdout, "stderr": "", "interrupted": False})
+            return L.handle(ev)
+
+        def edit(sid, n):  # a fix that doesn't work between test runs
+            L.handle({"session_id": sid, "cwd": proj, "hook_event_name": "PostToolUse", "tool_name": "Edit",
+                      "tool_input": {"file_path": proj + "/src/calc.py", "old_string": f"try {n}",
+                                     "new_string": f"try {n + 1}"}})
+
+        test = "python3 -m pytest tests/test_calc.py -q"
+        with mock.patch.dict(os.environ, env), mock.patch.object(L, "HOME", os.path.join(self.tmp, "lg")):
+            for n in range(3):  # s1: noted at the 3rd failure, then the test passes
+                if n:
+                    edit("s1", n)
+                bash("s1", test, fail)
+            bash("s1", test, stdout="3 passed")
+            for n in range(5):  # s2: the same loop, noted at the 3rd and stopped at the 5th
+                if n:
+                    edit("s2", n)
+                bash("s2", test, fail)
+            for _ in range(3):  # s3: another loop, never past it
+                bash("s3", "git push origin fix", push_fail)
+        # a review in s2, recorded the way the review skill does, and read back by agentops' real `reviews`
+        rec = os.path.join(self.tmp, "review.json")
+        with open(rec, "w") as f:
+            json.dump({"architect": "0.1.31", "mode": "standard", "reviewer": {"model": "opus", "effort": "high"},
+                       "findings": [{"id": "R1.C1", "kind": "correction", "severity": "important",
+                                     "confidence": "checked", "claim": "the fix guesses at the divisor",
+                                     "verdict": "adopt"}]}, f)
+        aenv = dict(os.environ, AGENTOPS_REGISTRY=self.reg, AGENTOPS_HOME=os.path.join(self.tmp, "ao"),
+                    CLAUDE_CODE_SESSION_ID="s2", CLAUDE_CODE_REMOTE="")
+        r = subprocess.run([sys.executable, AGENTOPS, "event", "review.run", "--data-file", rec], env=aenv,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run([sys.executable, AGENTOPS, "reviews", "--days", "7", "--json"], env=aenv,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        reviews = os.path.join(self.tmp, "reviews.json")
+        with open(reviews, "w") as f:
+            f.write(r.stdout)
+
+        r = subprocess.run([sys.executable, LOOPS, "--days", "7", "--reviews", reviews, "--registry", self.reg],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        raw = self.loops.load_events(self.reg, "")
+        self.assertEqual(sorted({e["type"] for e in raw}), ["loop.cleared", "loop.detected", "loop.escalated"])
+        s = out["summary"]
+        self.assertEqual((s["loops"], s["sessions"], s["escalated"], s["cleared"], s["open"]), (3, 3, 1, 1, 1))
+        self.assertEqual(s["by_repo"], {"acme/widgets": 3})
+        self.assertEqual(sum(s["by_kind"].values()), 3)
+        by = {lp["session"]: lp for lp in out["loops"]}
+        self.assertTrue(by["s1"]["cleared"])
+        self.assertEqual(by["s1"]["label"], "pytest tests/test_calc.py")
+        self.assertTrue(by["s2"]["escalated"])
+        self.assertEqual((by["s2"]["notes"], by["s2"]["level"], by["s2"]["count"]), (2, 2, 5))
+        self.assertEqual(by["s2"]["also"], [by["s1"]["events"][0]])  # loopguard named s1's loop in s2's note
+        self.assertFalse(by["s3"]["cleared"] or by["s3"]["escalated"])
+        self.assertEqual([x["id"] for x in by["s2"]["reviews"][0]["findings"]], ["R1.C1"])
+        self.assertTrue(by["s2"]["reviewed_after"])
+        self.assertEqual((by["s1"]["reviews"], s["reviewed_after"]), ([], 1))
+        self.assertEqual([(x["sessions"], x["repos"], x["escalated"], x["cleared"]) for x in out["recurring"]],
+                         [(["s1", "s2"], ["acme/widgets"], 1, 1)])
+
+    def test_any_kind_is_counted(self):
+        # loopguard v2 adds kinds; an unknown one is counted under its own name, and missing fields don't break it
+        self.event("loop.detected", "2026-12-20T10:00:00.000000Z", "a", kind="ci-wait", level=1, count=3,
+                   sig="s-ci", label="gh pr checks", repo="acme/widgets")
+        self.event("loop.detected", "2026-12-20T11:00:00.000000Z", "b", kind="tool")
+        self.event("review.run", "2026-12-20T11:30:00.000000Z", "b", mode="quick")
+        out = self.report()
+        self.assertEqual(out["summary"]["by_kind"], {"ci-wait": 1, "tool": 1})
+        self.assertEqual(out["summary"]["by_repo"], {"acme/widgets": 1, "unknown": 1})
+        self.assertEqual(out["summary"]["open"], 2)
+
+    def test_a_clear_counts_only_after_the_last_note(self):
+        self.event("loop.detected", "2026-12-20T10:00:00.000000Z", "a", kind="command", sig="x", level=1, count=3)
+        self.event("loop.cleared", "2026-12-20T10:05:00.000000Z", "a", kind="command", sig="x", attempts=4)
+        self.event("loop.detected", "2026-12-20T10:10:00.000000Z", "a", kind="command", sig="x", level=1, count=3)
+        self.event("loop.cleared", "2026-12-20T10:00:00.000000Z", "b", kind="command", sig="x", attempts=1)
+        out = self.report()
+        (lp,) = out["loops"]
+        self.assertEqual((lp["notes"], lp["cleared"]), (2, False))  # noted again after the clear: not cleared
+        self.assertEqual(out["recurring"], [])  # b only cleared, it never looped in the period
+
+    def test_the_period_and_no_registry(self):
+        self.event("loop.detected", "2026-12-10T10:00:00.000000Z", "old", kind="edit", sig="e")
+        self.event("loop.escalated", "2026-12-20T10:00:00.000000Z", "new", kind="edit", sig="e", level=2)
+        self.assertEqual([lp["session"] for lp in self.report(days=7)["loops"]], ["new"])
+        self.assertEqual(len(self.report(days=30)["loops"]), 2)
+        self.assertEqual(self.report(days=30)["summary"]["recurring"], 1)
+        empty = self.loops.report(None, 7)
+        self.assertEqual((empty["registry"], empty["summary"]["loops"]), (None, 0))
+        env = dict(os.environ, AGENTOPS_REGISTRY=os.path.join(self.tmp, "missing"))
+        r = subprocess.run([sys.executable, LOOPS], env=env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, json.loads(r.stdout)["registry"]), (0, None))
+
+
+class SessionStartTextTest(unittest.TestCase):
+    def test_names_loopguards_note_as_a_point_to_offer_a_review(self):
+        with open(SESSION_START, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("/architect:review", text)
+        self.assertIn("going around the same problem two or three times, or when a loopguard note says you are in "
+                      "a loop", text)
+        self.assertLess(len(text), 600)  # it is in every session's context
+        # the words the session sees from loopguard: its note starts "loopguard:" and says it is a loop
+        sys.path.insert(0, LOOPGUARD_DIR)
+        try:
+            import loopguard as L
+        finally:
+            sys.path.remove(LOOPGUARD_DIR)
+        note = L.note({"kind": "command", "level": 1, "count": 3, "key": "pytest tests/test_calc.py", "err": None,
+                       "label": None, "commands": ["pytest tests/test_calc.py"], "loop": "command|x", "tried": {}})
+        self.assertTrue(note.startswith("loopguard: this looks like a loop"), note[:80])
+
+
 if __name__ == "__main__":
     unittest.main()
