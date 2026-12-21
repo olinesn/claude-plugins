@@ -36,6 +36,7 @@
 - Give each helper agent or session one plugin, not one step of a task that touches several: two helpers in one plugin collide on its version and its shared files.
 - Name the owner of every file more than one helper touches (`tests/conftest.py`, `canaries.json`) in each brief; the others leave it alone.
 - A helper that starts a cloud session reads that session's events itself (`list_events`); tell the session not to `send_message` its parent, since those messages reach the coordinator, not the helper.
+- With a shared notes folder, a helper re-reads it just before its final report, and again before each push to its pull request after that, for notes that name its pull request or its plugin. It acts on each one, or says in the report why not. On 21 December the agentops session left a note for #84 at 12:36 PM, after #84's session had last read the folder at 12:20 PM; only an architect review found it.
 
 ## After a merge
 
