@@ -240,6 +240,15 @@ class CI(unittest.TestCase):
         self.assertEqual(prs("gh pr checks https://github.com/acme/widgets/pull/7"), [("7", "acme/widgets")])
         self.assertEqual(prs("gh pr checks --json name,state -q '.[]' 12"), [("12", None)])
         self.assertEqual(prs("gh pr view 9 --json body"), [])
+        self.assertEqual(prs('for n in 508 509; do gh pr checks $n --repo acme/widgets; done'), [(None, "acme/widgets")])
+
+    def test_one_check_failing_on_several_pull_requests_in_one_command_is_no_loop(self):
+        # seen on 29 November: `for n in 508 509 510; do gh pr checks $n ...` showed Python 3.9 failing on each
+        det = L.Detector(3, 5)
+        for runs in ((1, 2, 3), (4, 5, 6), (7, 8, 9)):
+            text = "".join(f"py39\tfail\t1m\thttps://github.com/acme/widgets/actions/runs/{r}/job/{r}0\t\n" for r in runs)
+            a = det.feed(L.step_of(bash("for n in 508 509 510; do gh pr checks $n; done", stdout=text), HOME))["alarm"]
+            self.assertIsNone(a)
 
     def test_gh_pr_checks_is_judged_by_its_checks_not_its_exit_code(self):
         fail_rows = "tests\tfail\t1m\thttps://github.com/acme/widgets/actions/runs/5/job/50\t\n"

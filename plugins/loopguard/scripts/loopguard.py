@@ -442,10 +442,13 @@ def check_rows(text):
 
 
 def checked_prs(programs):
-    """The pull requests a command's `gh pr checks` look at: their numbers ("current" for the branch's own), each
-    with the repo named by --repo, if any. A URL counts by its number."""
+    """The pull requests a command's `gh pr checks` look at: their numbers ("current" for the branch's own, None
+    when it can't be told, as for `gh pr checks $n`), each with the repo named by --repo, if any. A URL counts by
+    its number."""
     out = []
     for ws in programs:
+        while ws and ws[0] in ("do", "then", "else", "{", "(", "!"):  # `for n in ...; do gh pr checks $n; done`
+            ws = ws[1:]
         if ws[:3] != ["gh", "pr", "checks"]:
             continue
         pr, repo, rest = "current", None, ws[3:]
@@ -464,6 +467,8 @@ def checked_prs(programs):
                 if m:
                     pr = m.group(1) or m.group(3)
                     repo = repo or m.group(2)
+                else:  # `gh pr checks $n` in a loop over several, or a branch name: no number to go by
+                    pr = None
             i += 1
         out.append({"pr": pr, "repo": repo})
     return out
@@ -479,7 +484,7 @@ def ci_info(cmd, parsed, text, resp):
     info = {}
     if rows:
         info["checks"] = rows
-    if len({p["pr"] for p in prs}) == 1:
+    if len({p["pr"] for p in prs}) == 1 and prs[0]["pr"]:
         info["pr"] = prs[0]["pr"]
         targets = [t.strip("'\"") for t in re.findall(r"(?:^|[^\d&<>])>>?\s*([^\s;&|<>]+)", cmd)]
         targets = [t for t in targets if t and not t.startswith("/dev/")]
