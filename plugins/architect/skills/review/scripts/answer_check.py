@@ -29,7 +29,9 @@ report in it.
 When it refuses and can read the whole record, it saves it (per session, under ~/.claude/architect/pending). As a Stop
 hook, at the end of the turn, it records each saved review once the session's words, the closing message included,
 answer every id, and asks once (a Stop block) when one is still missing. A session's full Executor response often
-lands only in its closing message, after its last command. Run: answer_check.py hook|stop (the event on stdin)."""
+lands only in its closing message, after its last command. When agentops refuses a saved record only because this
+machine has no agent registry, the record is left saved, without a word, for a later turn's end once one is set up.
+Run: answer_check.py hook|stop (the event on stdin)."""
 import base64, binascii, glob, hashlib, json, os, re, shlex, subprocess, sys, time
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
@@ -574,6 +576,15 @@ def agentops_script():
     return max(found, key=version) if found else None
 
 
+def no_registry(said_back):
+    """Whether agentops refused a record only because this machine has no agent registry: its last line is
+    agentops' own `no registry: run `agentops init --remote <git url>` first`. agentops looks for the registry
+    before it reads the record, so nothing is known yet to be wrong with the record. A field agentops quotes in its
+    refusal can hold those words, but never on the last line, which then says to fix the data."""
+    lines = said_back.strip().splitlines()
+    return bool(lines) and lines[-1].startswith("no registry: run `agentops init")
+
+
 def delivered(entry):
     """The text of a hand-back or a notice the app delivers to the session: a queued command, or the user turn's own
     text. Not a tool's result: on 18 December a file the session read (dev/live-registry.sh) held a sample report, and
@@ -737,6 +748,11 @@ def stop(event, tries=4, pause=1.0):
         if ok:
             os.remove(path)
             recorded.append(ids[0].split(".")[0] if ids else "a review")
+        elif no_registry(said_back):
+            # 19 December, a cloud session with no registry: refused for that at six turn ends in a row, each one
+            # blocked asking for a fix the session couldn't make. Step 7 skips recording there; keep the file for a
+            # later turn's end, once a registry is set up (`agentops init`)
+            continue
         else:
             refused.append((path, script, " ".join(said_back.splitlines()[-3:])[:400]))
     note = ("architect: recorded " + ", ".join("review " + r for r in recorded) + " at the end of this turn."
