@@ -816,7 +816,7 @@ class Detector:
         for msg in blocks:
             streak = self.stop_streak.setdefault(msg, [])
             streak.append(i)
-            self.labels["stop:" + msg] = mask("Stop hook: " + msg)
+            self.labels["stop:" + msg] = stop_label(msg)
             level, lid = self.lvl(len(streak)), f"stop|{msg}"
             if level > self.level.get(lid, 0) and (alarm is None or level > alarm["level"]):
                 alarm = {"kind": "stop", "level": level, "count": len(streak), "key": msg, "err": None,
@@ -1075,10 +1075,15 @@ def label(alarm):
     if kind == "ci":
         return mask(f"{ci_name(key)} on #{ci_pr(key)}")
     if kind == "stop":
-        return mask("Stop hook: " + key)
+        return mask(stop_label(key))
     if kind == "edit" or key.startswith("file:"):
         return mask(os.path.basename(key.split(":", 1)[-1]))
     return mask(key.split()[0]) if key.split() else kind
+
+
+def stop_label(msg):
+    """A Stop hook's message, short, for a label: its first words, with paths left out."""
+    return clip("Stop hook: " + re.sub(r"\S*[\\/]\S*", "<path>", msg or ""), 80)
 
 
 def signature(alarm):
