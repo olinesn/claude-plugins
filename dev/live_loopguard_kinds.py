@@ -11,7 +11,8 @@ checkout's loopguard and the installed plugins of this marketplace turned off.
               come from loopguard's own Stop hook at the turn end after the 3rd block, the stop after the 5th.
 
 Prints what loopguard said after each call or turn end, and PASS or FAIL for each session. With --keep FOLDER it
-copies each session's transcript (as Claude Code wrote it) there. Exit 0 when all pass. Needs a signed-in `claude`.
+copies each session's transcript (as Claude Code wrote it) there; with --check FOLDER it judges an earlier run's
+folder again without running sessions. Exit 0 when all pass. Needs a signed-in `claude`.
 On a shared machine, run it under the machine's test lock.
 """
 import glob, json, os, shutil, subprocess, sys, tempfile
@@ -105,13 +106,14 @@ def said(tmp, name):
             sid = d.get("session_id")
         if d.get("type") == "assistant":
             calls += sum(1 for c in d["message"].get("content") or [] if c.get("type") == "tool_use")
-        if d.get("subtype") == "hook_response" and "loopguard" in (d.get("output") or ""):
+        if d.get("subtype") == "hook_response" and "loopguard:" in (d.get("output") or ""):
             try:
                 o = json.loads(d["output"].strip())
             except ValueError:
-                o = {"raw": d["output"]}
-            text = (o.get("hookSpecificOutput") or {}).get("additionalContext") or o.get("raw", "")
-            out.append((calls, d.get("hook_name"), text, o.get("systemMessage")))
+                continue
+            text = (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+            if text.startswith("loopguard:"):  # not the stand-in hooks, whose text says live-loopguard
+                out.append((calls, d.get("hook_name"), text, o.get("systemMessage")))
     blocks = 0
     p = os.path.join(tmp, "blocks_" + name)
     if os.path.exists(p):
@@ -129,11 +131,13 @@ def check(name, notes, want):
 
 def main():
     keep = sys.argv[sys.argv.index("--keep") + 1] if "--keep" in sys.argv else None
-    tmp = tempfile.mkdtemp(prefix="live-loopguard-kinds-")
-    os.makedirs(os.path.join(tmp, "bin"))
-    write(os.path.join(tmp, "bin", "gh"), FAKE_GH)
-    write(os.path.join(tmp, "blocker.py"), BLOCKER)
-    write(os.path.join(tmp, "guard.py"), GUARD)
+    again = sys.argv[sys.argv.index("--check") + 1] if "--check" in sys.argv else None
+    tmp = again or tempfile.mkdtemp(prefix="live-loopguard-kinds-")
+    if not again:
+        os.makedirs(os.path.join(tmp, "bin"))
+        write(os.path.join(tmp, "bin", "gh"), FAKE_GH)
+        write(os.path.join(tmp, "blocker.py"), BLOCKER)
+        write(os.path.join(tmp, "guard.py"), GUARD)
     runs = {
         "ci": ("This is a test of a hook. Run exactly these bash commands, one Bash call each, in this order, even "
                "if one fails or a hook note says to stop (that note is what is being tested). Then answer done.\n"
@@ -148,7 +152,8 @@ def main():
     }
     ok = True
     for name, (prompt, allowed, stop_hook) in runs.items():
-        session(tmp, name, prompt, allowed, stop_hook)
+        if not again:
+            session(tmp, name, prompt, allowed, stop_hook)
         notes, calls, blocks, sid = said(tmp, name)
         print(f"{name}: {calls} tool calls, {blocks} turn ends seen by the stand-in Stop hook")
         for at, hook, text, user in notes:

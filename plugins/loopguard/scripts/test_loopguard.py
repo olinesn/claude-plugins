@@ -381,6 +381,19 @@ class Transcripts(unittest.TestCase):
     def test_a_stop_hook_that_lets_the_turn_end_or_changes_its_message_is_no_loop(self):
         self.assertEqual(alarms("stop_fine.jsonl")[0], [])
 
+    def test_turn_ends_as_claude_code_itself_records_them(self):
+        # written by Claude Code 2.1.346 in a live session (dev/live-loopguard.sh --kinds, 21 December): a stand-in
+        # Stop hook blocked 5 turn ends; loopguard's own notes, at the 4th and 6th, are in hookAdditionalContext,
+        # not hookErrors, so they are never counted as blocks. The 6th is not blocked: the loop ended there
+        found, cleared = alarms("live_stop_text.jsonl")
+        self.assertEqual(found, [(1, "stop", 3), (2, "stop", 5)])
+        self.assertEqual([(c["kind"], c["attempts"]) for c in cleared], [("stop", 5)])
+        with open(os.path.join(DATA, "live_stop_text.jsonl"), encoding="utf-8") as f:
+            ends = list(L.stop_events(f))
+        self.assertEqual([len(e["blocks"]) for e in ends], [1, 1, 1, 1, 1, 0, 0])
+        self.assertTrue(json.loads(open(os.path.join(DATA, "live_stop_text.jsonl")).readlines()[3])
+                        ["hookAdditionalContext"][0].startswith("loopguard: this looks like a loop"))
+
     def test_the_stop_comes_once_a_new_failure_repeats(self):
         # A, A, A, B (new: held), B (seen before: the stop)
         det, got = L.Detector(3, 5), []
