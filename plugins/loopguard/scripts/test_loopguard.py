@@ -4,7 +4,7 @@
 The transcripts in testdata/ (written by testdata/make_transcripts.py, in Claude Code's own format) are the realistic
 cases: a real loop, red-then-green TDD, a flaky test that passes on retry, polling and other expected non-zero
 exits, an undone edit made again, and one error from several commands."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,12 +131,39 @@ class Steps(unittest.TestCase):
         ev["is_interrupt"] = True
         self.assertIsNone(L.step_of(ev, HOME))
 
+    # each test runner's failure output that FAIL_MARKS knows: every one must also count as a test failure
+    RUNNERS = {
+        "pytest": "FAILED tests/test_a.py::test_b - AssertionError\nERROR tests/test_c.py::test_d - ImportError\n"
+                  "1 failed, 3 passed, 1 error in 0.2s",
+        "pytest's bar": "=========== 1 failed, 3 passed in 0.21s ===========",
+        "unittest": "FAIL: test_parse (tests.test_io.ParseTest)\n----\nFAILED (failures=2)",
+        "jest": "FAIL src/parse.test.js\n  ● parse › reads a date\nTests:       1 failed, 4 passed, 5 total",
+        "vitest": " Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)",
+        "go": "--- FAIL: TestParse (0.00s)\nFAIL\nFAIL\texample.com/parse\t0.004s",
+        "cargo": "test parse::reads_a_date ... FAILED\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored",
+        "mocha": "  3 passing (12ms)\n  1 failing\n\n  1) parse reads a date:",
+    }
+
     def test_test_failures_are_marked(self):
-        for out in ("FAILED tests/test_a.py::test_b - AssertionError", "FAILED (failures=2)",
-                    "FAIL: test_parse (tests.test_io.ParseTest)", "--- FAIL: TestParse (0.00s)"):
-            s = L.step_of(bash("make test | tail -3", stdout=out + "\nerror: tests failed"), HOME)
-            self.assertTrue(s["test"], out)
+        for runner, out in self.RUNNERS.items():
+            s = L.step_of(bash("npm test 2>&1 | tail -8", stdout=out), HOME)
+            self.assertEqual((s["k"], s["test"]), ("fail", True), runner)
+            s = L.step_of(bash("npm test", fail="Exit code 1\n" + out), HOME)
+            self.assertEqual((s["k"], s["test"]), ("fail", True), runner)
+        for out in ("error: could not compile `parse`", "Traceback (most recent call last):\nValueError: x",
+                    "fatal: not a git repository"):
+            self.assertFalse(L.step_of(bash("make 2>&1 | tail -3", stdout=out), HOME)["test"], out)
         self.assertFalse(L.step_of(bash("make", fail="Exit code 2\nmake: *** [all] Error 1"), HOME)["test"])
+
+    def test_every_test_runner_failure_mark_counts_as_a_test_failure(self):
+        # FAIL_MARKS's test-runner lines (up to the Python crash line) and TEST_FAIL must not drift apart
+        marks = L.FAIL_MARKS.pattern.split("|^Traceback")[0]
+        samples = "\n".join(self.RUNNERS.values()).splitlines()
+        for line in samples:
+            if re.search(marks, line, re.M):
+                self.assertTrue(L.TEST_FAIL.search(line), line)
+        for alt in re.split(r"\|(?![^()]*\))", marks):
+            self.assertTrue(any(re.search(alt, x) for x in samples), "no sample for FAIL_MARKS's " + alt)
 
     def test_which_commands_change_the_project(self):
         cwd = "/home/user/proj"

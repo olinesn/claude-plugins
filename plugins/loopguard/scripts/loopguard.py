@@ -319,7 +319,7 @@ def expected_exit(parsed, code):
 FAIL_MARKS = re.compile("|".join((
     r"^=+ .*\b\d+ (failed|errors?)\b.*=+\s*$",           # pytest's summary bar
     r"^\d+ failed\b", r"^FAILED \S", r"^ERROR \S+::",       # pytest -q; its short summary; unittest's FAILED (...)
-    r"^Tests?:\s+\d+ failed", r"^Test Files\s+\d+ failed",  # jest, vitest
+    r"^\s*Tests?:?\s+\d+ failed", r"^\s*Test Files\s+\d+ failed",  # jest; vitest, whose labels are indented
     r"^--- FAIL: ", r"^FAIL\s+\S",                         # go
     r"test result: FAILED",                                # cargo
     r"^\s*\d+ failing\s*$",                                # mocha
@@ -356,9 +356,15 @@ def output_verdict(out, parsed):
 
 
 ERROR_LINE = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Failure|Interrupt)\b")
-# A test runner's report of failing tests: pytest's FAILED/ERROR lines, unittest's, go test's
-TEST_FAIL = re.compile(r"^(?:(?:FAILED|ERROR) \S+::\S+|FAILED \((?:failures|errors)=\d+|FAIL: test\w*|--- FAIL: \S+)",
-                       re.M)
+# A test runner's report of failing tests, for each runner FAIL_MARKS knows (a test pins the two together)
+TEST_FAIL = re.compile("|".join((
+    r"^(?:FAILED|ERROR) \S+::\S+", r"^=+ .*\b\d+ failed\b.*=+\s*$", r"^\d+ failed\b",  # pytest
+    r"^FAILED \((?:failures|errors)=\d+", r"^FAIL: test\w*",                           # unittest
+    r"^\s*Tests?:?\s+\d+ failed", r"^\s*Test Files\s+\d+ failed",                    # jest, vitest
+    r"^--- FAIL: \S+", r"^FAIL\s+\S",                                                  # go, and jest's file line
+    r"test result: FAILED",                                                            # cargo
+    r"^\s*\d+ failing\s*$",                                                            # mocha
+)), re.M)
 # Claude Code's refusal of an edit before it runs: one Read fixes it, and a batch of edits sent together is refused
 # all at once (seen on 14 October: 7 edits of one file, all refused, then a Read and they worked). No hook fires for
 # it (tried on 21 December), but a transcript records it as a failed call, so the replay leaves it out as well
