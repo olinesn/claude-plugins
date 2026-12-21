@@ -676,6 +676,7 @@ class Detector:
         self.no_runner = set()  # job ids GitHub found no runner for
         self.stop_streak = {}   # a Stop hook's block message -> [step index] of the turn ends it blocked in a row
         self.seen_src = set()   # the transcript entries already counted (hooks that run side by side read the same)
+        self.call_at = []    # step index -> how many tool calls came up to it: turn ends don't count toward the window
 
     def lvl(self, n, held=False):
         """The level n repeats reach; held at the note when the loop doesn't look stuck."""
@@ -694,6 +695,7 @@ class Detector:
         i = len(self.steps)
         self.steps.append(step)
         k = step.get("k")
+        self.call_at.append((self.call_at[-1] if self.call_at else 0) + (k != "stop"))
         if k == "mark":  # a level raised outside the detector (another session's loop)
             self.level[step["loop"]] = max(self.level.get(step["loop"], 0), step.get("level", 0))
             return {"alarm": None, "cleared": []}
@@ -721,7 +723,7 @@ class Detector:
         if err and step.get("kind") == "command":  # a tool's error is kept only to compare with other sessions
             hits = self.errs.setdefault(err, [])
             if self.window:  # only the hits of the last `window` tool calls: the same error far apart is no loop
-                kept = [h for h in hits if h[0] > i - self.window]
+                kept = [h for h in hits if self.call_at[h[0]] > self.call_at[i] - self.window]
                 if not kept and hits:  # every earlier hit is out of the window: a new streak, which may be noted
                     self.level.pop(f"error|{err}", None)
                     self.noted.discard(f"error|{err}")
