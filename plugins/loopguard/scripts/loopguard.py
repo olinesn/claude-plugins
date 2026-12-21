@@ -401,6 +401,136 @@ def error_signature(text, cwd="", home=""):
     return s[:300] or None
 
 
+# ---------------------------------------------------------------- reading CI results
+
+# A row of `gh pr checks` (its output when not on a terminal): name, state, elapsed, link, description. The link
+# names the repo, the workflow run and the job. A push starts a new run; a rerun keeps the run and starts a new job
+CHECK_ROW = re.compile(r"^(?P<name>[^\t\n]+?)\t(?P<state>pass|fail|pending|skipping|cancel)\t[^\t\n]*\t"
+                       r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/(?P<run>\d+)/job/(?P<job>\d+)",
+                       re.M)
+JOB_LINK = re.compile(r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/(?P<run>\d+)/job/(?P<job>\d+)")
+JSON_STATES = {"SUCCESS": "pass", "FAILURE": "fail", "ERROR": "fail", "TIMED_OUT": "fail", "STARTUP_FAILURE": "fail",
+               "ACTION_REQUIRED": "fail", "PENDING": "pending", "QUEUED": "pending", "IN_PROGRESS": "pending",
+               "WAITING": "pending", "REQUESTED": "pending", "EXPECTED": "pending", "SKIPPED": "skipping",
+               "NEUTRAL": "skipping", "STALE": "skipping", "CANCELLED": "cancel"}
+# GitHub found no machine to run the job on: its annotation says so, and a rerun, not a code change, is the fix
+NOT_ACQUIRED = re.compile(r"not acquired by Runner", re.I)
+# A command started in the background: where its output goes (the session reads that file later)
+BACKGROUND = re.compile(r"running in background with ID: (\w+)")
+GH_FLAGS_WITH_VALUE = {"-R", "--repo", "-i", "--interval", "--json", "-q", "--jq", "-t", "--template"}
+
+
+def check_rows(text):
+    """The checks a `gh pr checks` output shows: [{"repo", "name", "state", "run", "job"}], from its rows or from
+    `--json` output that keeps each check's link. Run and job ids are numbers, so a later run sorts after."""
+    out = [{"repo": m["repo"], "name": m["name"].strip(), "state": m["state"], "run": int(m["run"]),
+            "job": int(m["job"])} for m in CHECK_ROW.finditer(text or "")]
+    if out or '"link"' not in (text or ""):
+        return out
+    for m in re.finditer(r"\[\s*\{.*?\}\s*\]", text, re.S):  # `gh pr checks --json name,state,link`
+        try:
+            items = json.loads(m.group(0))
+        except ValueError:
+            continue
+        for it in items if isinstance(items, list) else []:
+            link = JOB_LINK.search(str(it.get("link") or "")) if isinstance(it, dict) else None
+            state = (it.get("bucket") or JSON_STATES.get(str(it.get("state") or "").upper())) if link else None
+            if link and it.get("name") and state in ("pass", "fail", "pending", "skipping", "cancel"):
+                out.append({"repo": link["repo"], "name": str(it["name"]).strip(), "state": state,
+                            "run": int(link["run"]), "job": int(link["job"])})
+    return out
+
+
+def checked_prs(programs):
+    """The pull requests a command's `gh pr checks` look at: their numbers ("current" for the branch's own), each
+    with the repo named by --repo, if any. A URL counts by its number."""
+    out = []
+    for ws in programs:
+        if ws[:3] != ["gh", "pr", "checks"]:
+            continue
+        pr, repo, rest = "current", None, ws[3:]
+        i = 0
+        while i < len(rest):
+            w = rest[i]
+            if w in ("-R", "--repo") and i + 1 < len(rest):
+                repo = rest[i + 1]
+            if w in GH_FLAGS_WITH_VALUE:
+                i += 2
+                continue
+            if w.startswith("--repo="):
+                repo = w.split("=", 1)[1]
+            elif not w.startswith("-"):
+                m = re.fullmatch(r"#?(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\S*", w)
+                if m:
+                    pr = m.group(1) or m.group(3)
+                    repo = repo or m.group(2)
+            i += 1
+        out.append({"pr": pr, "repo": repo})
+    return out
+
+
+def ci_info(cmd, parsed, text, resp):
+    """What a Bash call says about CI, or None: the checks its output shows ("checks"), the pull request they belong
+    to when the command names one ("pr"), the files or background tasks a `gh pr checks` writes to, which the
+    session reads later ("writes_to"), the ones this command reads ("reads"), and the jobs GitHub found no runner for
+    ("no_runner": job ids the command names, when its output has that annotation)."""
+    prs = checked_prs(parsed["programs"])
+    rows = check_rows(text)
+    info = {}
+    if rows:
+        info["checks"] = rows
+    if len({p["pr"] for p in prs}) == 1:
+        info["pr"] = prs[0]["pr"]
+        targets = [t.strip("'\"") for t in re.findall(r"(?:^|[^\d&<>])>>?\s*([^\s;&|<>]+)", cmd)]
+        targets = [t for t in targets if t and not t.startswith("/dev/")]
+        bg = BACKGROUND.search(text or "") or (re.match(r"\w+$", str(resp.get("backgroundTaskId") or ""))
+                                                if isinstance(resp, dict) else None)
+        if bg:
+            targets.append(f"task:{bg.group(1) if bg.re is BACKGROUND else bg.group(0)}")
+        if targets:
+            info["writes_to"] = targets
+    reads = [t for t in re.findall(r"[^\s'\";|&<>]+", cmd) if "/" in t or "." in t]
+    reads += [f"task:{m}" for m in re.findall(r"/tasks/(\w+)\.output", cmd)]
+    if reads and rows and "pr" not in info:
+        info["reads"] = reads[:20]
+    if NOT_ACQUIRED.search(text or ""):
+        jobs = re.findall(r"(?:check-runs|actions/jobs|/job)/(\d+)|--job[= ](\d+)", cmd)
+        ids = sorted({int(a or b) for a, b in jobs})
+        if ids:
+            info["no_runner"] = ids
+    if not set(info) - {"pr"}:  # a pull request named, but no checks shown and nothing to read them from later
+        return None
+    return info
+
+
+# ---------------------------------------------------------------- reading Stop hooks' blocks from a transcript
+
+def stop_blocks(entry):
+    """The messages Stop hooks blocked a turn's end with, from a transcript's stop_hook_summary entry (one per turn
+    end: an empty list when nothing blocked it, and the turn ended), or None for any other entry."""
+    if not (isinstance(entry, dict) and entry.get("type") == "system" and entry.get("subtype") == "stop_hook_summary"):
+        return None
+    errors = entry.get("hookErrors") if isinstance(entry.get("hookErrors"), list) else []
+    failed = set(entry.get("failedHookErrorIndexes") or [])  # a hook that crashed blocks nothing
+    return [re.sub(r"\s+", " ", str(e)).strip()[:400] for n, e in enumerate(errors) if n not in failed and str(e).strip()]
+
+
+def stop_events(lines, sid=""):
+    """The turn ends a transcript's lines record, as events for step_of: {"hook_event_name": "Stop", "blocks", ...}."""
+    for line in lines:
+        if "stop_hook_summary" not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        blocks = stop_blocks(e)
+        if blocks is not None:
+            yield {"session_id": e.get("sessionId") or sid, "cwd": e.get("cwd") or "", "hook_event_name": "Stop",
+                   "tool_name": "", "tool_input": {}, "blocks": blocks, "uuid": e.get("uuid") or "",
+                   "at": str(e.get("timestamp") or "")}
+
+
 # ---------------------------------------------------------------- one tool call -> one step
 
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
@@ -434,31 +564,50 @@ def step_of(event, home=None):
     failed = event.get("hook_event_name") == "PostToolUseFailure"
     if failed and event.get("is_interrupt"):
         return None
+    if event.get("hook_event_name") == "Stop" and isinstance(event.get("blocks"), list):
+        return {"k": "stop", "kind": "stop", "blocks": event["blocks"], "src": event.get("uuid") or ""}
     if name == "Bash":
         cmd = inp.get("command") or ""
         p = parse_command(cmd, cwd, home)
         if not p["key"]:
             return None
-        base = {"kind": "command", "key": p["key"], "label": command_label(p["programs"])}
-        if writes_project(cmd, cwd, home):
-            base["writes"] = True
-        if failed:
-            err = str(event.get("error") or "")
-            m = re.match(r"(?:Error: )?Exit code (-?\d+)", err)
-            if m and expected_exit(p, int(m.group(1))):
-                return None
-            return dict(base, k="fail", err=error_signature(err, cwd, home), test=bool(TEST_FAIL.search(err)))
         resp = event.get("tool_response")
-        if isinstance(resp, dict) and resp.get("interrupted"):
+        ci = ci_info(cmd, p, str(event.get("error") or "") if failed else response_text(resp), resp)
+        step = bash_step(event, cmd, p, cwd, home, failed)
+        if not ci:
+            return step
+        if ci.get("checks") or not step:  # CI's own state is judged check by check, not by gh's exit code
+            return {"k": "ci", "kind": "ci", "key": p["key"], "label": command_label(p["programs"]), "ci": ci}
+        return dict(step, ci=ci)
+    return other_step(event, name, inp, cwd, home, failed)
+
+
+def bash_step(event, cmd, p, cwd, home, failed):
+    """step_of for a shell command, by its exit code or, when that may not be its own, by its output."""
+    base = {"kind": "command", "key": p["key"], "label": command_label(p["programs"])}
+    if writes_project(cmd, cwd, home):
+        base["writes"] = True
+    if failed:
+        err = str(event.get("error") or "")
+        m = re.match(r"(?:Error: )?Exit code (-?\d+)", err)
+        if m and expected_exit(p, int(m.group(1))):
             return None
-        if p["hidden"]:
-            out = response_text(resp)
-            verdict = output_verdict(out, p)
-            if verdict is None:
-                return None
-            if verdict == "fail":
-                return dict(base, k="fail", err=error_signature(out, cwd, home), test=bool(TEST_FAIL.search(out)))
-        return dict(base, k="pass")
+        return dict(base, k="fail", err=error_signature(err, cwd, home), test=bool(TEST_FAIL.search(err)))
+    resp = event.get("tool_response")
+    if isinstance(resp, dict) and resp.get("interrupted"):
+        return None
+    if p["hidden"]:
+        out = response_text(resp)
+        verdict = output_verdict(out, p)
+        if verdict is None:
+            return None
+        if verdict == "fail":
+            return dict(base, k="fail", err=error_signature(out, cwd, home), test=bool(TEST_FAIL.search(out)))
+    return dict(base, k="pass")
+
+
+def other_step(event, name, inp, cwd, home, failed):
+    """step_of for the edit tools, WebFetch and MCP calls."""
     if name in EDIT_TOOLS:
         path = rel_path(inp.get("file_path") or inp.get("notebook_path") or "", cwd, home)
         if not path:
@@ -515,6 +664,13 @@ class Detector:
         self.content = {}    # file -> hash of what Write last put there
         self.fail_whys = {}  # key -> the failures' errors since it last passed, in order
         self.changes = []    # the steps that changed the project's files
+        self.ci_fails = {}   # "repo#pr check" -> {run id: (step index, {failed job ids})} since the check last passed
+        self.ci_names = {}   # "repo#pr check" -> (check name, pr)
+        self.run_pr = {}     # (repo, run id) -> the pull request a `gh pr checks` showed that run for
+        self.files_pr = {}   # a file or background task a `gh pr checks` wrote to -> its pull request
+        self.no_runner = set()  # job ids GitHub found no runner for
+        self.stop_streak = {}   # a Stop hook's block message -> [step index] of the turn ends it blocked in a row
+        self.seen_src = set()   # the transcript entries already counted (hooks that run side by side read the same)
 
     def lvl(self, n, held=False):
         """The level n repeats reach; held at the note when the loop doesn't look stuck."""
@@ -540,12 +696,15 @@ class Detector:
             self.changes.append(i)
         if step.get("key") and step.get("label"):
             self.labels[step["key"]] = step["label"]
+        if k == "stop":
+            return self.stopped(step, i)
+        ci = self.ci_seen(step["ci"], i) if step.get("ci") else {"alarm": None, "cleared": []}
         if k in ("pass", "edit"):
             cleared = self.passed(step.get("key"))
             alarm = self.edited(step) if k == "edit" else None
-            return {"alarm": alarm, "cleared": cleared}
+            return {"alarm": alarm, "cleared": cleared + ci["cleared"]}
         if k != "fail":
-            return {"alarm": None, "cleared": []}
+            return ci
         key = step["key"]
         streak = self.fails.setdefault(key, [])
         streak.append(i)
@@ -583,8 +742,103 @@ class Detector:
                           "commands": commands, "loop": f"{kind}|{lkey}", "tried": self.tried(first, key)},
                 "cleared": []}
 
+    def ci_seen(self, ci, i):
+        """The checks a `gh pr checks` output shows. A check's loop is the same check failing on the same pull
+        request run after run (each push starts a run): a run counts once however often it is looked at, and a
+        rerun, which keeps its run, adds nothing. A job GitHub found no runner for is no failure. A pass in a run at
+        least as new as its failures ends the loop."""
+        pr = ci.get("pr")
+        for t in ci.get("writes_to") or []:
+            if pr:
+                self.files_pr[t] = pr
+        if not pr:  # a file a `gh pr checks` wrote to earlier, read now
+            pr = next((self.files_pr[t] for t in ci.get("reads") or [] if t in self.files_pr), None)
+        self.no_runner.update(ci.get("no_runner") or [])
+        for runs in self.ci_fails.values():
+            for run in [r for r, (_i, jobs) in runs.items() if jobs <= self.no_runner]:
+                del runs[run]
+        hits, cleared = {}, []
+        for row in ci.get("checks") or []:
+            known = self.run_pr.get((row["repo"], row["run"]))
+            row_pr = pr if pr and pr != "current" else known or pr
+            if not row_pr:
+                continue  # no way to tell which pull request it is
+            self.run_pr.setdefault((row["repo"], row["run"]), row_pr)
+            key = f"{row['repo']}#{row_pr} {row['name']}"
+            self.ci_names[key] = (row["name"], row_pr)
+            runs = self.ci_fails.setdefault(key, {})
+            if row["state"] == "pass":
+                if not runs or row["run"] >= max(runs):
+                    cleared += self.passed("ci:" + key)
+                continue
+            if row["state"] != "fail" or row["job"] in self.no_runner:
+                continue
+            if row["run"] in runs:
+                runs[row["run"]][1].add(row["job"])
+                continue
+            runs[row["run"]] = (i, {row["job"]})
+            hits[key] = len(runs)
+        alarm = None
+        if hits:
+            n = max(hits.values())
+            level = self.lvl(n)
+            keys = sorted(k for k, c in hits.items() if self.lvl(c) == level and level > self.level.get(f"ci|{k}", 0))
+            if keys:
+                for k in keys:
+                    self.level[f"ci|{k}"] = level
+                    self.noted.add(f"ci|{k}")
+                key = keys[0]
+                first = min(ix for ix, _jobs in self.ci_fails[key].values())
+                name, pr_ = self.ci_names[key]
+                alarm = {"kind": "ci", "level": level, "count": hits[key], "key": key, "err": None,
+                         "label": mask(f"{name} on #{pr_}" if pr_ != "current" else name),
+                         "commands": keys, "loop": f"ci|{key}", "tried": self.tried(first, None)}
+        return {"alarm": alarm, "cleared": cleared}
+
+    def stopped(self, step, i):
+        """A turn's end: the messages Stop hooks blocked it with. A loop is the same message blocking turn end after
+        turn end; a turn end it doesn't block (another message, or none: the turn ended) ends it."""
+        src = step.get("src")
+        if src and src in self.seen_src:
+            return {"alarm": None, "cleared": []}
+        if src:
+            self.seen_src.add(src)
+        blocks = list(dict.fromkeys(step.get("blocks") or []))
+        cleared = []
+        for msg in [m for m in self.stop_streak if m not in blocks]:
+            n = len(self.stop_streak.pop(msg))
+            lid = f"stop|{msg}"
+            self.level.pop(lid, None)
+            if lid in self.noted:
+                self.noted.discard(lid)
+                cleared.append({"kind": "stop", "key": msg, "attempts": n, "label": self.labels.get("stop:" + msg)})
+        alarm = None
+        for msg in blocks:
+            streak = self.stop_streak.setdefault(msg, [])
+            streak.append(i)
+            self.labels["stop:" + msg] = mask("Stop hook: " + msg)
+            level, lid = self.lvl(len(streak)), f"stop|{msg}"
+            if level > self.level.get(lid, 0) and (alarm is None or level > alarm["level"]):
+                alarm = {"kind": "stop", "level": level, "count": len(streak), "key": msg, "err": None,
+                         "commands": [], "label": self.labels["stop:" + msg], "loop": lid,
+                         "tried": self.tried(streak[0], None)}
+        if alarm:
+            self.level[alarm["loop"]] = alarm["level"]
+            self.noted.add(alarm["loop"])
+        return {"alarm": alarm, "cleared": cleared}
+
     def passed(self, key):
         cleared = []
+        if key and key.startswith("ci:"):
+            key = key[3:]
+            n = len(self.ci_fails.pop(key, {}))
+            self.level.pop(f"ci|{key}", None)
+            if f"ci|{key}" in self.noted:
+                self.noted.discard(f"ci|{key}")
+                name, pr = self.ci_names.get(key, (key, ""))
+                cleared.append({"kind": "ci", "key": key, "attempts": n,
+                                "label": mask(f"{name} on #{pr}" if pr and pr != "current" else name)})
+            return cleared
         self.fail_whys.pop(key, None)
         if key and self.fails.get(key):
             n = len(self.fails.pop(key))
@@ -669,9 +923,39 @@ def what(alarm):
                 + f": {clip(alarm['key'], 160)}")
     if kind == "edit":
         return f"an edit to {alarm['key']} that was undone has now been made {n} times"
+    if kind == "ci":
+        names = [ci_name(k) for k in alarm.get("commands") or [alarm["key"]]]
+        checks = ", ".join(f"`{x}`" for x in names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+        pr = ci_pr(alarm["key"])
+        return (f"CI check{'s' if len(names) > 1 else ''} {checks} {'have each' if len(names) > 1 else 'has'} "
+                f"failed on {n} runs of {'pull request #' + pr if pr != 'current' else 'this branch' + chr(39) + 's pull request'}"
+                " since last passing (each push starts a run; a run looked at again or rerun counts once)")
+    if kind == "stop":
+        return (f"a Stop hook has blocked the end of the turn {n} times in a row with the same message: "
+                f"\"{clip(alarm['key'], 200)}\". What you did in between hasn't changed its answer")
     if alarm["key"].startswith("file:"):
         return f"editing {alarm['key'][5:]} has failed {n} times in a row"
     return f"`{clip(alarm['key'], 120)}` has failed {n} times in a row"
+
+
+def ci_name(key):
+    """The check's name in a CI loop's key ("owner/repo#12 tests-macos")."""
+    return key.split(" ", 1)[1] if " " in key else key
+
+
+def ci_pr(key):
+    return key.split(" ", 1)[0].rsplit("#", 1)[-1]
+
+
+HINTS = {
+    "ci": "Before pushing again, read the failing job's own log (`gh run view <run> --log-failed`) and its "
+          "annotations (`gh api repos/<owner>/<repo>/check-runs/<job>/annotations`): \"not acquired by Runner\" "
+          "means rerun it (`gh run rerun <run> --failed`), not change code. Reproduce the failure where it fails "
+          "(that platform, that Python) before the next fix.",
+    "stop": "Re-read exactly what the hook asks for and do that, not something near it. If it asks for something "
+            "you can't do, or it looks wrong, say so to the user instead of trying again. If this note is the only "
+            "message at a turn's end, that hook let the turn end: end it without more work.",
+}
 
 
 def tried_text(t):
@@ -731,13 +1015,17 @@ def note(alarm):
     w = what(alarm)
     tried = tried_text(alarm.get("tried") or {})
     also = also_text(alarm.get("also"))
+    hint = HINTS.get(alarm["kind"], "")
     if alarm["level"] == 1:
-        return tidy(f"loopguard: this looks like a loop: {w}. {also} {tried} Change the approach, not the details, "
+        return tidy(f"loopguard: this looks like a loop: {w}. {also} {tried} {hint} Change the approach, not the details, "
                     "before trying again: re-read the error and question the assumption behind the fixes so far; "
                     f"step up the model or effort ({model_advice()}, per the architect's model guide); offer the "
                     "user `/architect:review deep` in one line; or stop and ask the user. If the repeats are expected "
                     "(polling, a known flaky test), carry on.")
-    return tidy(f"loopguard: stop retrying: {w}. {also} {tried} Tell the user now, in a few lines: what is being "
+    if alarm["kind"] == "stop":
+        hint = "If this note is the only message at a turn's end, that hook let the turn end: end it."
+    return tidy(f"loopguard: stop retrying: {w}. {also} {tried} {hint if alarm['kind'] == 'stop' else ''} "
+                "Tell the user now, in a few lines: what is being "
                 "retried, how many times, what you tried, and what you need from them; then wait for their answer "
                 "instead of trying again. If you have a PushNotification tool, also send them a one-line "
                 "notification. If another session started you and is waiting on your result, tell it too.")
@@ -749,6 +1037,11 @@ def owner_line(alarm):
         w = f"the same error ({label(alarm)}) came back {n} times"
     elif kind == "edit":
         w = f"an undone edit to {os.path.basename(alarm['key'])} was made {n} times"
+    elif kind == "ci":
+        pr = ci_pr(alarm["key"])
+        w = f"CI check `{clip(ci_name(alarm['key']), 60)}` failed on {n} runs" + (f" of #{pr}" if pr != "current" else "")
+    elif kind == "stop":
+        w = f"a Stop hook blocked the turn's end {n} times in a row with the same message"
     else:
         w = f"`{clip(alarm['key'][5:] if alarm['key'].startswith('file:') else alarm['key'], 60)}` failed {n} times"
     return (f"loopguard: this session is going in circles: {w}"
@@ -779,6 +1072,10 @@ def label(alarm):
         return m.group(0) if m else ("test failure" if key.startswith(("FAILED", "ERROR")) else "error")
     if alarm.get("label"):
         return mask(alarm["label"])
+    if kind == "ci":
+        return mask(f"{ci_name(key)} on #{ci_pr(key)}")
+    if kind == "stop":
+        return mask("Stop hook: " + key)
     if kind == "edit" or key.startswith("file:"):
         return mask(os.path.basename(key.split(":", 1)[-1]))
     return mask(key.split()[0]) if key.split() else kind
@@ -957,7 +1254,7 @@ def session_file(sid):
     if not os.path.exists(path):
         os.makedirs(d, exist_ok=True)
         cutoff = time.time() - KEEP_SESSION_FILES_DAYS * 86400
-        for old in glob.glob(os.path.join(d, "*.jsonl")):
+        for old in glob.glob(os.path.join(d, "*.jsonl")) + glob.glob(os.path.join(d, "*.read")):
             try:
                 if os.path.getmtime(old) < cutoff:
                     os.remove(old)
@@ -990,54 +1287,104 @@ def read_steps(path):
     return out
 
 
+TRANSCRIPT_TAIL = 20 * 1024 * 1024  # bytes: the most of a transcript read at once (a session's first hook call)
+
+
+def transcript_stops(event, path):
+    """The turn ends the session's transcript recorded since this hook last read it, as events for step_of. It
+    keeps how far it has read beside the session's file. Hooks running side by side may read the same ones; the
+    detector counts each once."""
+    tp = event.get("transcript_path")
+    if not tp or not os.path.isfile(tp):
+        return []
+    mark = path[:-len(".jsonl")] + ".read"
+    try:
+        with open(mark, encoding="utf-8") as f:
+            start = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        start = 0
+    try:
+        size = os.path.getsize(tp)
+        if size < start:  # a new transcript under the same name
+            start = 0
+        start = max(start, size - TRANSCRIPT_TAIL)
+        with open(tp, "rb") as f:
+            f.seek(start)
+            data = f.read(size - start)
+        end = data.rfind(b"\n") + 1  # whole lines only: the last may still be being written
+        with open(mark, "w", encoding="utf-8") as f:
+            f.write(str(start + end))
+    except OSError as e:
+        log(f"transcript read: {type(e).__name__}: {e}")
+        return []
+    if b"stop_hook_summary" not in data[:end]:
+        return []
+    return list(stop_events(data[:end].decode("utf-8", "replace").splitlines(), str(event.get("session_id") or "")))
+
+
 def handle(event, home=None):
-    """The hook's answer to one event (a dict to print as JSON), or None to say nothing."""
+    """The hook's answer to one event (a dict to print as JSON), or None to say nothing. A tool call's own step is
+    fed with the turn ends the transcript recorded before it, so a Stop hook blocking turn end after turn end is
+    seen at the next tool call, or at the next turn's end when there is none in between."""
     sid = event.get("session_id")
     if not sid or os.environ.get("LOOPGUARD_OFF"):
         return None
-    step = step_of(event, home)
-    if not step:
-        return None
-    step["id"] = uuid.uuid4().hex[:12]
     path = session_file(str(sid))
-    append(path, step)
+    steps = [step_of(ev, home) for ev in transcript_stops(event, path)]
+    if event.get("hook_event_name") != "Stop":
+        steps.append(step_of(event, home))
+    steps = [s for s in steps if s]
+    if not steps:
+        return None
+    for s in steps:
+        s["id"] = uuid.uuid4().hex[:12]
+        append(path, s)
+    ids = {s["id"] for s in steps}
     det = Detector(*thresholds())
-    result = None
+    alarms, cleared = [], []
     for s in read_steps(path):
         r = det.feed(s)
-        if s.get("id") == step["id"]:
-            result = r
-            break
-    if not result:
+        if s.get("id") in ids:
+            cleared += r["cleared"]
+            if r["alarm"]:
+                alarms.append(r["alarm"])
+            ids.discard(s["id"])
+            if not ids:
+                break
+    if not alarms and not cleared:
         return None
     cwd = event.get("cwd") or os.getcwd()
-    repo = None
-    if result["cleared"] or result["alarm"]:
-        repo = github_repo(cwd)
-    for c in result["cleared"]:
+    repo = github_repo(cwd)
+    for c in cleared:
         a = {"kind": c["kind"], "key": c["key"], "label": c.get("label")}
         record("loop.cleared", {"kind": c["kind"], "sig": signature(a), "label": label(a), "repo": repo,
                                 "attempts": c["attempts"]}, sid)
-    alarm = result["alarm"]
-    if not alarm:
+    notes, to_user = [], []
+    for alarm in alarms:
+        if alarm["level"] == 1 and repo:  # the first note says whether another session hit the same loop
+            reg = registry_path()
+            also = other_session(earlier_loops(reg, signature(alarm), repo, sid), err_sig(alarm)) if reg else None
+            if also:
+                alarm["also"] = also
+                if also["stuck"]:  # same error, never got past it: retrying here won't help either
+                    alarm["level"] = 2
+                    append(path, {"k": "mark", "loop": alarm["loop"], "level": 2, "id": uuid.uuid4().hex[:12]})
+        data = {"kind": alarm["kind"], "level": alarm["level"], "count": alarm["count"], "sig": signature(alarm),
+                "err_sig": err_sig(alarm), "label": label(alarm), "repo": repo}
+        if alarm.get("also"):
+            data["also"] = alarm["also"]["event"]
+        record("loop.escalated" if alarm["level"] == 2 else "loop.detected", data, sid)
+        notes.append(note(alarm))
+        if alarm["level"] == 2:
+            to_user.append(owner_line(alarm))
+    if not notes:
         return None
-    if alarm["level"] == 1 and repo:  # the first note says whether another session hit the same loop
-        reg = registry_path()
-        also = other_session(earlier_loops(reg, signature(alarm), repo, sid), err_sig(alarm)) if reg else None
-        if also:
-            alarm["also"] = also
-            if also["stuck"]:  # same error, never got past it: retrying here won't help either
-                alarm["level"] = 2
-                append(path, {"k": "mark", "loop": alarm["loop"], "level": 2, "id": uuid.uuid4().hex[:12]})
-    data = {"kind": alarm["kind"], "level": alarm["level"], "count": alarm["count"], "sig": signature(alarm),
-            "err_sig": err_sig(alarm), "label": label(alarm), "repo": repo}
-    if alarm.get("also"):
-        data["also"] = alarm["also"]["event"]
-    record("loop.escalated" if alarm["level"] == 2 else "loop.detected", data, sid)
+    # At a turn's end the note goes with the next turn's end: the Stop hook that keeps blocking it holds the turn
+    # open anyway (and if that hook let the turn end this time, the note says to end it)
     out = {"hookSpecificOutput": {"hookEventName": event.get("hook_event_name") or "PostToolUse",
-                                  "additionalContext": note(alarm)}}
-    if alarm["level"] == 2:
-        out["systemMessage"] = owner_line(alarm)
+                                  "additionalContext": "\n\n".join(notes)}}
+    if to_user:
+        out["systemMessage"] = " ".join(to_user)
     return out
 
 
@@ -1070,11 +1417,14 @@ def result_text(content):
 
 
 def transcript_events(path):
-    """The PostToolUse and PostToolUseFailure events a session's transcript implies, in order. Calls a hook or the
-    user refused are left out: they never ran."""
+    """The PostToolUse and PostToolUseFailure events a session's transcript implies, and its turn ends (with the
+    messages Stop hooks blocked them with), in order. Calls a hook or the user refused are left out: they never ran."""
     uses, sid = {}, os.path.splitext(os.path.basename(path))[0]
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if "stop_hook_summary" in line:
+                yield from stop_events([line], sid)
+                continue
             try:
                 e = json.loads(line)
             except ValueError:
@@ -1291,6 +1641,11 @@ def context(path, events, i, said, home=None, before=8, after=4):
             out.append(f"     {item[0]}: {clip(item[1], 240)}")
             continue
         ev = events[item]
+        if ev.get("hook_event_name") == "Stop":
+            blocks = ev.get("blocks") or []
+            out.append(f"  {'>>' if item == i else '  '} {item:>4} turn end: "
+                       + ("blocked by a Stop hook: " + clip(" | ".join(blocks), 200) if blocks else "not blocked"))
+            continue
         inp = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
         did = inp.get("command") or inp.get("file_path") or inp.get("url") or json.dumps(inp)
         step = step_of(ev, home)

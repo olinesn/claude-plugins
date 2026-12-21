@@ -1,5 +1,5 @@
 {
-  "description": "loopguard: after each command, edit, fetch or MCP call, notice when the session is going around in circles (the same command or check failing again and again since it last passed, the same error after several fixes, an undone edit made again) and say so: at the 3rd time a note to the session to change approach, at the 5th (or at the 3rd, when another session in the repo hit the same loop in the last 14 days with the same error and never got past it) a note to stop and tell the user, plus a line the user sees. Each loop is recorded in the agent registry through agentops' event command. Never blocks or denies anything",
+  "description": "loopguard: after each command, edit, fetch or MCP call, and at each turn's end, notice when the session is going around in circles (the same command or check failing again and again since it last passed, the same error after several fixes, an undone edit made again, the same CI check failing on a pull request push after push, a Stop hook blocking turn end after turn end with the same message) and say so: at the 3rd time a note to the session to change approach, at the 5th (or at the 3rd, when another session in the repo hit the same loop in the last 14 days with the same error and never got past it) a note to stop and tell the user, plus a line the user sees. Each loop is recorded in the agent registry through agentops' event command. Never blocks or denies anything; its one note at a turn's end comes only while another Stop hook keeps blocking that turn's end",
   "hooks": {
     "PostToolUse": [
       {
@@ -17,6 +17,18 @@
     "PostToolUseFailure": [
       {
         "matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit|WebFetch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/loopguard.py\" hook",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
         "hooks": [
           {
             "type": "command",
