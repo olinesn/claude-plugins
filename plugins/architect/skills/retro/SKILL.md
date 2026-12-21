@@ -5,7 +5,7 @@ description: A look back across sessions at how the architect's reviews went - w
 
 # Architect retro
 
-A review looks at one session. The retro looks at all the reviews recorded in the agent registry over a period, to find what one review can't see: advice that keeps being adopted and not carried out, the same problem in several sessions, and where the reviewer itself is weak.
+A review looks at one session. The retro looks at all the reviews recorded in the agent registry over a period, and the loops loopguard recorded there, to find what one review can't see: advice that keeps being adopted and not carried out, the same problem in several sessions, and where the reviewer itself is weak.
 
 ## Steps
 
@@ -14,12 +14,15 @@ A review looks at one session. The retro looks at all the reviews recorded in th
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
    F=$(mktemp "${TMPDIR:-/tmp}/architect-retro-XXXXXX")
    python3 "${A}skills/ops/scripts/agentops.py" reviews --days <days> --json > "$F"
+   L=$(mktemp "${TMPDIR:-/tmp}/architect-retro-loops-XXXXXX")
+   python3 "${CLAUDE_SKILL_DIR}/scripts/loops.py" --days <days> --reviews "$F" > "$L"
    ```
-   If agentops isn't installed or has no registry, say that the retro needs the agentops plugin and a registry, and stop. If the summary shows no reviews in the period, say so and stop.
+   The second file holds the loops loopguard recorded in the period (its "you are going in circles" notes, its stops and the loops that cleared), each linked to its session's reviews; it is empty when loopguard isn't installed. If agentops isn't installed or has no registry, say that the retro needs the agentops plugin and a registry, and stop. If the period has neither reviews nor loops, say so and stop.
 
 2. **Spawn the retro agent** with the Agent tool: `subagent_type: "architect:retro"` (or `"retro"`), `model: "opus"`, `effort: "high"`, `run_in_background: false`. The whole brief is:
    ```
    Reviews: <the file from step 1>
+   Loops: <the loops file from step 1>
    Agentops: <path to agentops.py>
    Days: <days>
    ```
@@ -27,7 +30,7 @@ A review looks at one session. The retro looks at all the reviews recorded in th
 
 3. **Relay and respond.** Show the retro's report in full, in chat, even when the app also shows it as a "Report from subagent" card: a scheduled run's report is read later, from the session's messages. Then an **Executor response**, one line per recommendation: *adopt*, *decline* (with the reason) or *needs your call*. A recommendation that changes a plugin, a skill or the user's CLAUDE.md is *needs your call*.
 
-4. **Record the retro**, before asking anything, so a question nobody answers can't hold up the record: `agentops event review.retro --data-file <file>` with `days`, the summary's numbers (`reviews`, `findings`, `follow_through`, `questions_answered`) and the recommendations (one line each). Skip silently if agentops has no registry.
+4. **Record the retro**, before asking anything, so a question nobody answers can't hold up the record: `agentops event review.retro --data-file <file>` with `days`, the summary's numbers (`reviews`, `findings`, `follow_through`, `questions_answered`, and from the loops file `loops`, `escalated`, `cleared`) and the recommendations (one line each). Skip silently if agentops has no registry.
 
 5. **Ask about the needs-your-call ones.**
    - **The user started this retro in the session** (they typed `/architect:retro`): ask with AskUserQuestion, at most 3, recommended option first.
