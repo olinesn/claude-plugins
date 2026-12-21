@@ -1272,9 +1272,11 @@ def metrics(reg, days=None):
 
 
 def loop_summary(events):
-    """loopguard's records over the period: how many loops got a first note (detected), a stop (escalated) and
-    came to an end (cleared), in all and by kind and repo. A loop that reaches its stop has both a first note and a
-    stop, except one that went straight to its stop because another session never got past the same error."""
+    """loopguard's records over the period, counted as records: first notes (detected), stops (escalated) and ends
+    (cleared), in all and by kind and repo (a loop outside a GitHub repo under "unknown", as the architect's retro
+    files it). A loop that reaches its stop usually has a record of each kind; one that went straight to its stop,
+    because another session never got past the same error, has no first note. The architect's retro counts loops
+    themselves, one per session and signature, and which of them recur across sessions."""
     counts = {"detected": 0, "escalated": 0, "cleared": 0}
     by_kind, by_repo = defaultdict(lambda: dict.fromkeys(counts, 0)), defaultdict(lambda: dict.fromkeys(counts, 0))
     for e in events:
@@ -1284,7 +1286,7 @@ def loop_summary(events):
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
         counts[what] += 1
         by_kind[str(d.get("kind") or "?")][what] += 1
-        by_repo[str(d.get("repo") or "none")][what] += 1
+        by_repo[str(d.get("repo") or "unknown")][what] += 1
 
     def order(table):
         return dict(sorted(table.items(), key=lambda kv: (-sum(kv[1].values()), kv[0])))
@@ -1466,12 +1468,12 @@ def cmd_metrics(a):
         L += [f"Workflow runs: {m['runs']['count']} (" + ", ".join(f"{k} {v}" for k, v in m["runs"]["status"]) + ")"]
     lp = m["loops"]
     if lp["detected"] or lp["escalated"] or lp["cleared"]:
-        L += ["", "## Loops (loopguard)", "",
-              f"{lp['detected']} noticed (a first note), {lp['escalated']} escalated (told to stop), "
-              f"{lp['cleared']} cleared (got past it)", "",
-              "| by kind | noticed | escalated | cleared |", "|---|---|---|---|"]
+        L += ["", "## Loops (loopguard's records)", "",
+              f"First notes {lp['detected']}, stops {lp['escalated']} (told to stop), cleared {lp['cleared']} "
+              "(got past it). `/architect:retro` counts the loops themselves.", "",
+              "| by kind | first notes | stops | cleared |", "|---|---|---|---|"]
         L += [f"| {k} | {v['detected']} | {v['escalated']} | {v['cleared']} |" for k, v in lp["by_kind"].items()]
-        L += ["", "| by repo | noticed | escalated | cleared |", "|---|---|---|---|"]
+        L += ["", "| by repo | first notes | stops | cleared |", "|---|---|---|---|"]
         L += [f"| {k} | {v['detected']} | {v['escalated']} | {v['cleared']} |" for k, v in lp["by_repo"].items()]
     rv = m["reviews"]
     if rv["reviews"]:

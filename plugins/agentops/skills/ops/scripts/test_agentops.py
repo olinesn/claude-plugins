@@ -910,7 +910,7 @@ class AgentOps(unittest.TestCase):
         each = {"detected": 1, "escalated": 1, "cleared": 1}
         self.assertEqual(loops, dict(each, by_kind={"command": each}, by_repo={"acme/widgets": each}))
         text = self.ops("metrics").stdout
-        self.assertIn("1 noticed (a first note), 1 escalated (told to stop), 1 cleared", text)
+        self.assertIn("First notes 1, stops 1 (told to stop), cleared 1", text)
         self.assertIn("| acme/widgets | 1 | 1 | 1 |", text)
 
     def test_metrics_count_loops_by_kind_and_repo_over_the_period(self):
@@ -938,7 +938,7 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(loops["by_kind"], {"ci": {"detected": 1, "escalated": 1, "cleared": 0},
                                             "command": {"detected": 1, "escalated": 0, "cleared": 1},
                                             "edit": {"detected": 1, "escalated": 0, "cleared": 0}})
-        self.assertEqual(list(loops["by_repo"]), ["me/tools", "none"])
+        self.assertEqual(list(loops["by_repo"]), ["me/tools", "unknown"])  # as the architect's retro files it
         self.assertEqual(json.loads(self.ops("metrics", "--json").stdout)["loops"]["by_repo"]["me/old"]["detected"], 1)
         self.assertIn("| ci | 1 | 1 | 0 |", self.ops("metrics", "--days", "7").stdout)
 

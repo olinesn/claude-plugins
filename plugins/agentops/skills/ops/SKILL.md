@@ -66,7 +66,7 @@ Each trace also keeps, for every subagent, the effort it was asked to run at (`e
 - each agent's runs, median time, output tokens and error rate;
 - how often each skill was used;
 - outcome metrics from events;
-- loops that loopguard noticed (a first note), escalated (told the session to stop) and cleared (the session got past it), in all and by kind and repo.
+- loopguard's records: first notes, stops (told the session to stop) and clears (the session got past the loop), in all and by kind and repo (`unknown` outside a GitHub repo). These count records; `/architect:retro` counts the loops themselves.
 
 ## Recording outcomes (events)
 
