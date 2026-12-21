@@ -142,10 +142,17 @@ class EndToEnd(Base):
         self.assertIn("no checks have run", r.stdout)
 
     def test_conflict_behind_and_draft(self):
-        r = self.run_tool(self.fixtures(pr={"mergeable": False, "mergeable_state": "dirty"}, COMPARE={"behind_by": 3}))
+        r = self.run_tool(self.fixtures(pr={"mergeable": False, "mergeable_state": "dirty"}))
         self.assertIn("in conflict with its base", r.stdout)
-        self.assertIn("behind its base by 3", r.stdout)
         self.assertNotIn("mergeable_state is dirty", r.stdout)
+        # Behind a base nothing requires it to match: shown, not flagged (no CI round after every merge).
+        r = self.run_tool(self.fixtures(COMPARE={"behind_by": 3}))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("behind base by: 3", r.stdout)
+        # Behind where branch protection requires the branch to be up to date: flagged.
+        r = self.run_tool(self.fixtures(pr={"mergeable_state": "behind"}, COMPARE={"behind_by": 3}))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("mergeable_state is behind", r.stdout)
         r = self.run_tool(self.fixtures(pr={"draft": True, "mergeable_state": "draft"}))
         self.assertIn("still a draft", r.stdout)
         self.assertNotIn("mergeable_state is draft", r.stdout)

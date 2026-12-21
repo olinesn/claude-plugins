@@ -6,7 +6,9 @@
 It lists the PR's changed files and flags:
   - a file git stores as a symlink (mode 120000) or a submodule (mode 160000);
   - a file that the repo's .gitignore rules ignore, which only gets in by being added on purpose or by mistake;
-  - the PR still being a draft, in conflict, or behind its base;
+  - the PR still being a draft, in conflict, or behind a base that branch protection requires it to be up to date
+    with (mergeable_state "behind"). Merely being behind is printed, not flagged: merging the base into every open
+    PR after each merge would cost a full CI run each;
   - any check run or commit status that hasn't finished or didn't pass, required or not, or no checks at all;
   - an empty description, or one with more than one line starting "Generated with/by" (a footer written twice).
 It also prints the description's first and last lines, to read before calling the PR ready.
@@ -156,9 +158,6 @@ def assess(data):
         flags.append("in conflict with its base")
     if not pr.get("draft") and state not in OK_STATES and state != "dirty":
         flags.append("mergeable_state is %s: %s" % (state, STATE_HELP.get(state, "not clean")))
-    if data.get("behind_by"):
-        flags.append("behind its base by %d commit(s): merge the base in so CI runs on what would be merged"
-                     % data["behind_by"])
     lines.append("mergeable_state: %s   behind base by: %d" % (state, data.get("behind_by") or 0))
 
     runs = [(c["name"], c.get("status"), c.get("conclusion")) for c in data["checks"]]

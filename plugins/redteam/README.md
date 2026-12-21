@@ -45,7 +45,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 | `agents/red-team.md` | The attacker: the lenses, how to prove a break, the findings format |
 | `agents/verifier.md` | The skeptic: reproduce, check realism, deduplicate, give verdicts |
 | `agents/fixer.md` | Red/green fix and one PR, draft until final |
-| `skills/attack/scripts/ready_check.py` | Run by the orchestrator before it calls a PR ready: lists the PR's files and flags a symlink, submodule or gitignored file, a draft, conflict or base it's behind, any check that hasn't passed, and a missing or doubled description footer |
+| `skills/attack/scripts/ready_check.py` | Run by the orchestrator before it calls a PR ready: lists the PR's files and flags a symlink, submodule or gitignored file, a draft or conflict, a base it must be up to date with, any check that hasn't passed, and a missing or doubled description footer |
 
 ## License
 
