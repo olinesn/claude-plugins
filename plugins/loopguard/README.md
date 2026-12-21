@@ -27,6 +27,7 @@ What it leaves alone:
 - **Exits that are answers:** `test -f`, `diff`, `git diff --exit-code`, `ls` of a missing folder, `kill` of an ended process, `gh pr checks` while checks are still running (exit 8). A `grep` that finds nothing already reaches hooks as a success.
 - **Reading a log:** `cat test.log | tail` is not judged by the failures it shows.
 - **Interrupted commands**, and calls a hook or the user refused.
+- **An edit refused before it ran** because the file wasn't read first, or changed since it was read: nothing was tried. No hook fires for it, but a transcript records it as a failed call, so the replay leaves it out too: 0.1.0's replay gave a stop to a past session whose 7 edits of one file were all refused this way.
 
 A failing test piped into a trimmer (`pytest | tail -20`) reaches hooks as a success: the Bash tool reports the last command's exit code. So for a piped command, or one ending `|| true` or `; echo $?`, the output decides: a test runner's failure summary (pytest, unittest, jest, vitest, go, cargo, mocha), a Python traceback, or an `error:` line is a failure; a pass summary is a pass; anything else counts as neither.
 
@@ -42,6 +43,12 @@ Every count needs a way to end when the session moves on, or work spread over ho
 | **5th time**, or at the 3rd when another session of the same repo hit the same loop with **the same error and never got past it** (likely something only the user can give: access, a host, a key) | Stop retrying. Tell the user what is being retried, how many times, what was tried, and what is needed; send an app notification if the session has the PushNotification tool; tell the session that started it, if one is waiting. | A line in the app saying the session is going in circles and has been told to stop and ask. |
 
 Each level is said once per loop. A loop that ends and starts again gets its notes again.
+
+The stop is held back, so the session gets only the note, when the failures don't look stuck:
+- **A failure unlike the loop's earlier ones:** each run fails somewhere new, which is progress. The stop comes once the same failure repeats.
+- **Tests run again with no change to the project since the last failure:** tests that already failed, run again on another Python or on the base branch to compare. A change is an edit of a file in the working folder, or a command that writes into it (`sed -i`, a redirection, `git checkout`, a script that opens a file to write).
+
+A command that fails the same way on plain retries, such as a push the server refuses each time, still gets the stop: that is a loop only the user can end.
 
 For an undone edit, the count is how many times the same edit was made: the note the 3rd time, the stop the 5th.
 
@@ -86,6 +93,14 @@ For warn thresholds 2 to 6 it prints how many notes and stops each would have gi
 
 Run it under the rig lock, as for architect's `compare_holds.py`: it reads every transcript.
 
+Before changing how it decides a note or a stop, compare the new rules with the installed ones on the same transcripts:
+
+```bash
+python3 loopguard.py replay --compare ~/.claude/plugins/cache/olinesn-tools/loopguard/<version>/scripts/loopguard.py --context
+```
+
+It prints how many notes and stops each version gives, then every one only one of them gives, with what happened around it: the session's first request, the tool calls before and after (marked when they change the project), and what the user and the session said between them. That is for you to judge whether each was a loop. It isn't masked, so keep it to yourself.
+
 ## Contents
 
 | Path | What it is |
@@ -94,7 +109,7 @@ Run it under the rig lock, as for architect's `compare_holds.py`: it reads every
 | `hooks/python.sh` | The launcher every plugin's Python hooks share: picks a Python that runs, on Windows too |
 | `scripts/loopguard.py` | The detector, the hook (`hook`) and the replay (`replay`). Standard library only, Python 3.9 or later |
 | `scripts/test_loopguard.py` | Its tests (`python3 test_loopguard.py`) |
-| `scripts/testdata/` | Session transcripts in Claude Code's own format, written by `make_transcripts.py`: a real loop, red-then-green TDD, a flaky test, polling, an undone edit made again, one error from several commands |
+| `scripts/testdata/` | Session transcripts in Claude Code's own format, written by `make_transcripts.py`: a real loop, red-then-green TDD, a flaky test, polling, an undone edit made again, one error from several commands, edits refused because the file wasn't read, known test failures run again to compare, new tests failing somewhere new each run, a push the server refuses each time |
 | `../../dev/live-loopguard.sh` | The check before a merge: two headless sessions with this checkout's loopguard and agentops against a throwaway registry, as cloud sessions or (`--computer`) on computers |
 
 Problems go to `~/.loopguard/hook.log`, never to the session. The session files are kept for 7 days.

@@ -4,7 +4,7 @@
 The transcripts in testdata/ (written by testdata/make_transcripts.py, in Claude Code's own format) are the realistic
 cases: a real loop, red-then-green TDD, a flaky test that passes on retry, polling and other expected non-zero
 exits, an undone edit made again, and one error from several commands."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,6 +12,8 @@ sys.path.insert(0, HERE)
 import loopguard as L  # noqa: E402
 
 DATA = os.path.join(HERE, "testdata")
+# the first six transcripts, which the replay tests count; the four kinds from 21 December are tested on their own
+FIRST_SIX = [os.path.join(DATA, n + ".jsonl") for n in ("loop", "tdd", "flaky", "polling", "edits", "same_error")]
 SCRIPT = os.path.join(HERE, "loopguard.py")
 HOME = "/home/user"
 
@@ -39,6 +41,15 @@ def bash(command, cwd="/home/user/proj", fail=None, stdout="", sid="s1", **resp)
     return ev
 
 
+def fix(n, cwd="/home/user/proj", sid="s1"):
+    """A fix attempt between test runs: the n-th edit of src/calc.py, each one different."""
+    return {"session_id": sid, "cwd": cwd, "hook_event_name": "PostToolUse", "tool_name": "Edit",
+            "tool_input": {"file_path": cwd + "/src/calc.py", "old_string": f"try {n}", "new_string": f"try {n + 1}"}}
+
+
+PUSH_FAIL = ("Exit code 1\nremote: fatal error in commit_refs_rules\nTo https://github.com/acme/widgets.git\n"
+             " ! [remote rejected] fix -> fix (failure)\nerror: failed to push some refs to "
+             "'https://github.com/acme/widgets.git'")
 PYTEST_FAIL = ("Exit code 1\n.F\nFAILED tests/test_calc.py::test_divide - ZeroDivisionError: division by zero\n"
                "1 failed, 1 passed in 0.02s")
 
@@ -120,6 +131,65 @@ class Steps(unittest.TestCase):
         ev["is_interrupt"] = True
         self.assertIsNone(L.step_of(ev, HOME))
 
+    # each test runner's failure output that FAIL_MARKS knows: every one must also count as a test failure
+    RUNNERS = {
+        "pytest": "FAILED tests/test_a.py::test_b - AssertionError\nERROR tests/test_c.py::test_d - ImportError\n"
+                  "1 failed, 3 passed, 1 error in 0.2s",
+        "pytest's bar": "=========== 1 failed, 3 passed in 0.21s ===========",
+        "unittest": "FAIL: test_parse (tests.test_io.ParseTest)\n----\nFAILED (failures=2)",
+        "jest": "FAIL src/parse.test.js\n  ● parse › reads a date\nTests:       1 failed, 4 passed, 5 total",
+        "vitest": " Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)",
+        "go": "--- FAIL: TestParse (0.00s)\nFAIL\nFAIL\texample.com/parse\t0.004s",
+        "cargo": "test parse::reads_a_date ... FAILED\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored",
+        "mocha": "  3 passing (12ms)\n  1 failing\n\n  1) parse reads a date:",
+    }
+
+    def test_test_failures_are_marked(self):
+        for runner, out in self.RUNNERS.items():
+            s = L.step_of(bash("npm test 2>&1 | tail -8", stdout=out), HOME)
+            self.assertEqual((s["k"], s["test"]), ("fail", True), runner)
+            s = L.step_of(bash("npm test", fail="Exit code 1\n" + out), HOME)
+            self.assertEqual((s["k"], s["test"]), ("fail", True), runner)
+        for out in ("error: could not compile `parse`", "Traceback (most recent call last):\nValueError: x",
+                    "fatal: not a git repository"):
+            self.assertFalse(L.step_of(bash("make 2>&1 | tail -3", stdout=out), HOME)["test"], out)
+        self.assertFalse(L.step_of(bash("make", fail="Exit code 2\nmake: *** [all] Error 1"), HOME)["test"])
+
+    def test_every_test_runner_failure_mark_counts_as_a_test_failure(self):
+        # FAIL_MARKS's test-runner lines (up to the Python crash line) and TEST_FAIL must not drift apart
+        marks = L.FAIL_MARKS.pattern.split("|^Traceback")[0]
+        samples = "\n".join(self.RUNNERS.values()).splitlines()
+        for line in samples:
+            if re.search(marks, line, re.M):
+                self.assertTrue(L.TEST_FAIL.search(line), line)
+        for alt in re.split(r"\|(?![^()]*\))", marks):
+            self.assertTrue(any(re.search(alt, x) for x in samples), "no sample for FAIL_MARKS's " + alt)
+
+    def test_which_commands_change_the_project(self):
+        cwd = "/home/user/proj"
+        for cmd in ("sed -i '' 's/a/b/' src/a.py", "perl -pi -e 's/a/b/' x.py", "echo x > src/a.py",
+                    "cat >> notes.txt <<'EOF'\nmore\nEOF", "git stash", "git -C . checkout -- src/a.py",
+                    "python3 - <<'EOF'\np = 'src/a.py'\nopen(p, 'w').write('x')\nEOF",
+                    "python3 -c \"from pathlib import Path; Path('a').write_text('x')\"", "mv a.py b.py",
+                    "printf x | tee src/out.py", "D=/home/user/proj/src; echo x > $D/a.py"):
+            self.assertTrue(L.writes_project(cmd, cwd, HOME), cmd)
+        for cmd in ("python3 -m pytest -q 2>&1 | tail -5", "pytest > /tmp/run.log 2>&1", "make > build.log",
+                    "echo hi >/dev/null", "SP=/private/tmp/x; pytest > $SP/out.txt", "cp a.py /tmp/a.py",
+                    "python3 -c 'print(1 > 0)'", "git commit -qam fix", "git status", "cut -c1-80 /tmp/log",
+                    "echo x > ~/notes/side.md"):
+            self.assertFalse(L.writes_project(cmd, cwd, HOME), cmd)
+        self.assertTrue(L.step_of(bash("sed -i 's/a/b/' a.py && pytest", fail=PYTEST_FAIL), HOME)["writes"])
+
+    def test_an_edit_refused_before_it_ran_is_no_step(self):
+        ev = {"hook_event_name": "PostToolUseFailure", "tool_name": "Edit", "cwd": "/home/user/proj",
+              "tool_input": {"file_path": "/home/user/proj/src/a.py", "old_string": "x", "new_string": "y"}}
+        for refusal in ("File has not been read yet. Read it first before writing to it.",
+                        "File has been modified since read, either by the user or by a linter. Read it again "
+                        "before attempting to write it."):
+            self.assertIsNone(L.step_of(dict(ev, error=f"<tool_use_error>{refusal}</tool_use_error>"), HOME))
+        s = L.step_of(dict(ev, error="<tool_use_error>String to replace not found in file.</tool_use_error>"), HOME)
+        self.assertEqual((s["k"], s["why"]), ("fail", "String to replace not found in file."))
+
     def test_edits_and_other_tools(self):
         ev = {"hook_event_name": "PostToolUseFailure", "tool_name": "Edit", "cwd": "/home/user/proj",
               "tool_input": {"file_path": "/home/user/proj/src/a.py", "old_string": "x", "new_string": "y"}}
@@ -166,6 +236,46 @@ class Transcripts(unittest.TestCase):
     def test_the_same_error_from_different_commands(self):
         self.assertEqual(alarms("same_error.jsonl")[0], [(1, "error", 3)])
 
+    # The four kinds the replay over the owner's sessions stopped on, on 21 December: only the outage was stuck
+    def test_edits_refused_because_the_file_wasnt_read_are_no_loop(self):
+        self.assertEqual(alarms("refused.jsonl")[0], [])
+
+    def test_known_test_failures_run_again_to_compare_get_a_note_but_no_stop(self):
+        self.assertEqual(alarms("known_fail.jsonl")[0], [(1, "command", 3)])
+
+    def test_new_tests_failing_somewhere_new_each_run_get_a_note_but_no_stop(self):
+        self.assertEqual(alarms("progress.jsonl")[0], [(1, "command", 3)])
+
+    def test_a_push_refused_every_time_still_stops(self):
+        self.assertEqual(alarms("outage.jsonl")[0], [(1, "error", 3), (2, "error", 5)])
+
+    def test_the_stop_comes_once_a_new_failure_repeats(self):
+        # A, A, A, B (new: held), B (seen before: the stop)
+        det, got = L.Detector(3, 5), []
+        for err in "AAABBB":
+            a = det.feed({"k": "fail", "kind": "command", "key": "make check", "err": err, "writes": True})["alarm"]
+            got.append(a and a["level"])
+        self.assertEqual(got, [None, None, 1, None, 2, None])
+
+    def test_a_test_run_again_after_a_fix_counts_toward_the_stop(self):
+        def run(det, fix):
+            if fix:
+                det.feed({"k": "edit", "kind": "edit", "key": "file:src/a.py", "file": "src/a.py",
+                          "pairs": [[fix, fix + "x"]]})
+            return det.feed({"k": "fail", "kind": "command", "key": "pytest", "err": "FAILED t.py::a", "test": True})
+        det = L.Detector(3, 5)
+        self.assertEqual([(run(det, str(n) if n else None)["alarm"] or {}).get("level") for n in range(5)],
+                         [None, None, 1, None, 2])
+        det = L.Detector(3, 5)  # the 5th with nothing changed since the 4th: held at the note
+        self.assertEqual([(run(det, str(n) if n < 4 else None)["alarm"] or {}).get("level") for n in range(5)],
+                         [None, None, 1, None, None])
+        det = L.Detector(3, 5)  # a file outside the project doesn't count as a fix
+        det.feed({"k": "fail", "kind": "command", "key": "pytest", "err": "FAILED t.py::a", "test": True})
+        for _ in range(4):
+            det.feed({"k": "edit", "kind": "edit", "key": "file:~/notes.md", "file": "~/notes.md", "pairs": []})
+            a = det.feed({"k": "fail", "kind": "command", "key": "pytest", "err": "FAILED t.py::a", "test": True})
+        self.assertIsNone(a["alarm"])
+
     def test_the_same_error_far_apart_is_no_loop(self):
         # the same error from different commands, with 40 unrelated passing commands between each: no note; three
         # within the window: a note; and once every earlier one is out of the window, a new streak gets its own note
@@ -186,10 +296,10 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 5, 5]), [None, None, ("error", 1, 3), None, ("error", 2, 5)])
 
     def test_replay_compares_error_windows_and_lists_the_stops(self):
-        res = L.replay([DATA], warns=(3,), escalate=5, home=HOME, windows_at=3)
+        res = L.replay(FIRST_SIX, warns=(3,), escalate=5, home=HOME, windows_at=3)
         self.assertEqual(set(res["windows"]), {"15", "30", "60", "none"})
         self.assertEqual(res["windows"]["30"], {"notes": 3, "error notes": 1, "stops": 2})
-        r = subprocess.run([sys.executable, SCRIPT, "replay", DATA, "--stops"], capture_output=True, text=True,
+        r = subprocess.run([sys.executable, SCRIPT, "replay", *FIRST_SIX, "--stops"], capture_output=True, text=True,
                            timeout=60, env=dict(os.environ, LOOPGUARD_WARN="", LOOPGUARD_ESCALATE=""))
         self.assertIn("- within 30 (current): 3 notes (1 same error), 2 stops (0 same error)", r.stdout)
         self.assertIn("- with no limit: 3 notes", r.stdout)
@@ -198,7 +308,7 @@ class Transcripts(unittest.TestCase):
                          ["command, 5 times: pytest tests/test_calc.py", "edit, 5 times: settings.py"])
 
     def test_replay_counts_each_threshold(self):
-        res = L.replay([DATA], escalate=5, home=HOME)
+        res = L.replay(FIRST_SIX, escalate=5, home=HOME)
         self.assertEqual(res["transcripts"], 6)
         at3 = res["by_warn"][3]
         self.assertEqual(at3["notes"], {"command level 1": 1, "command level 2": 1, "edit level 1": 1,
@@ -210,8 +320,42 @@ class Transcripts(unittest.TestCase):
 
     def test_replay_says_how_far_it_has_read(self):
         seen = []
-        L.replay([DATA], warns=(3,), home=HOME, progress=lambda n, total: seen.append((n, total)))
+        L.replay(FIRST_SIX, warns=(3,), home=HOME, progress=lambda n, total: seen.append((n, total)))
         self.assertEqual(seen, [(n, 6) for n in range(6)])
+
+    def test_replay_compares_two_versions_and_shows_what_happened_around_each_change(self):
+        # an "old" copy without 0.1.1's rules: every refused edit counts, and no stop is held at the note
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(SCRIPT, encoding="utf-8") as f:
+            src = f.read()
+        for a, b in (('REFUSED_EDIT = re.compile(r"', 'REFUSED_EDIT = re.compile(r"(?!)'),
+                     ('return min(level, 1) if held and n >= self.warn else level', 'return level')):
+            self.assertIn(a, src)
+            src = src.replace(a, b)
+        old = os.path.join(tmp, "old.py")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write(src)
+        names = ("refused", "known_fail", "progress", "outage", "loop", "tdd")
+        paths = [os.path.join(DATA, n + ".jsonl") for n in names]
+        self.assertEqual(L.compare(paths, SCRIPT, 3, 5, home=HOME)["changed"], [])  # the same rules: no change
+        res = L.compare(paths, old, 3, 5, home=HOME, with_context=True)
+        self.assertEqual(res["old"], {"notes": 5, "stops": 5})
+        self.assertEqual(res["new"], {"notes": 4, "stops": 2})
+        got = sorted((x["transcript"].rsplit(os.sep, 1)[1], x["only"], x["level"], x["kind"]) for x in res["changed"])
+        self.assertEqual(got, [("known_fail.jsonl", "old", 2, "command"), ("progress.jsonl", "old", 2, "command"),
+                               ("refused.jsonl", "old", 1, "tool"), ("refused.jsonl", "old", 2, "tool")])
+        ctx = next(x["context"] for x in res["changed"] if x["transcript"].endswith("known_fail.jsonl"))
+        self.assertTrue(ctx[0].startswith("  The session's first request: "))
+        self.assertEqual(sum(line.lstrip().startswith(">>") for line in ctx), 1)
+        self.assertTrue(any(line.lstrip().startswith("SAID: ") for line in ctx), ctx)
+        r = subprocess.run([sys.executable, SCRIPT, "replay", *paths, "--compare", old, "--context"],
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LOOPGUARD_WARN="", LOOPGUARD_ESCALATE=""))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Only the old rules give 4 (3 stops); only the new give 0 (0 stops).", r.stdout)
+        self.assertEqual(r.stdout.count("=== Only the old rules give a stop: "), 3)
+        self.assertIn("(changes the project)", r.stdout)
 
     def test_replay_counts_what_first_notes_would_say_about_other_sessions(self):
         # the same two sessions again a day later in the same project: the loop that got past it is mentioned;
@@ -262,8 +406,11 @@ class Hook(unittest.TestCase):
         home.start()
         self.addCleanup(home.stop)
 
-    def fail(self, command="python3 -m pytest tests/test_calc.py -q", sid="s1"):
-        return L.handle(bash(command, cwd=self.proj, fail=PYTEST_FAIL, sid=sid))
+    def failing(self, command="python3 -m pytest tests/test_calc.py -q", sid="s1"):
+        # not `fail`: that name is unittest's own, which every failed assertion calls; a helper with that name made
+        # this class's failed assertions pass without a word
+        return L.handle(bash(command, cwd=self.proj, fail=PUSH_FAIL if "git push" in command else PYTEST_FAIL,
+                             sid=sid))
 
     def recorded(self):
         if not os.path.exists(self.records):
@@ -272,7 +419,11 @@ class Hook(unittest.TestCase):
             return [json.loads(x) for x in f]
 
     def test_a_note_at_the_3rd_failure_and_a_stop_at_the_5th(self):
-        outs = [self.fail() for _ in range(6)]
+        outs = []
+        for n in range(6):  # a fix that doesn't work between each run
+            if n:
+                self.assertIsNone(L.handle(fix(n, self.proj)))
+            outs.append(self.failing())
         self.assertEqual([o is not None for o in outs], [False, False, True, False, True, False])
         note = outs[2]["hookSpecificOutput"]
         self.assertEqual(note["hookEventName"], "PostToolUseFailure")
@@ -298,19 +449,19 @@ class Hook(unittest.TestCase):
 
     def test_a_pass_starts_the_count_again(self):
         for _ in range(2):
-            self.assertIsNone(self.fail())
+            self.assertIsNone(self.failing())
         L.handle(bash("python3 -m pytest tests/test_calc.py", cwd=self.proj, stdout="3 passed"))
-        self.assertEqual([self.fail() is not None for _ in range(3)], [False, False, True])
+        self.assertEqual([self.failing() is not None for _ in range(3)], [False, False, True])
 
     def test_sessions_are_counted_apart(self):
-        self.fail(sid="a")
-        self.fail(sid="a")
-        self.assertIsNone(self.fail(sid="b"))
-        self.assertIsNotNone(self.fail(sid="a"))
+        self.failing(sid="a")
+        self.failing(sid="a")
+        self.assertIsNone(self.failing(sid="b"))
+        self.assertIsNotNone(self.failing(sid="a"))
 
     def test_without_agentops_the_session_still_gets_the_note(self):
         os.environ["LOOPGUARD_AGENTOPS"] = os.path.join(self.tmp, "missing.py")
-        self.assertIsNotNone([self.fail() for _ in range(3)][-1])
+        self.assertIsNotNone([self.failing() for _ in range(3)][-1])
         self.assertEqual(self.recorded(), [])
 
     def test_a_token_in_the_command_is_not_recorded(self):
@@ -327,13 +478,14 @@ class Hook(unittest.TestCase):
     def test_thresholds_from_the_environment(self):
         os.environ.update(LOOPGUARD_WARN="2", LOOPGUARD_ESCALATE="2")
         self.assertEqual(L.thresholds(), (2, 3))
-        self.assertEqual([self.fail() is not None for _ in range(3)], [False, True, True])
+        push = "git push -u origin fix"
+        self.assertEqual([self.failing(push) is not None for _ in range(3)], [False, True, True])
         os.environ.update(LOOPGUARD_WARN="x", LOOPGUARD_ESCALATE="1")
         self.assertEqual(L.thresholds(), (3, 5))
 
     def test_off(self):
         os.environ["LOOPGUARD_OFF"] = "1"
-        self.assertEqual([self.fail() for _ in range(5)], [None] * 5)
+        self.assertEqual([self.failing() for _ in range(5)], [None] * 5)
 
     def test_odd_events_say_nothing(self):
         for ev in ({}, {"session_id": "s"}, {"session_id": "s", "tool_name": "Bash", "tool_input": "ls"},
@@ -353,15 +505,19 @@ class Hook(unittest.TestCase):
     def test_calls_side_by_side_give_one_note_per_level(self):
         # tool calls that run in parallel fire their hooks at the same time: each appends its own line
         env = dict(os.environ, LOOPGUARD_HOME=os.path.join(self.tmp, "lg3"))
-        ev = json.dumps(bash("python3 -m pytest tests/test_calc.py", cwd=self.proj, fail=PYTEST_FAIL, sid="par"))
-        procs = [subprocess.Popen([sys.executable, SCRIPT, "hook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, env=env) for _ in range(8)]
-        outs = [p.communicate(ev, timeout=60)[0] for p in procs]
-        notes = [json.loads(o)["hookSpecificOutput"]["additionalContext"] for o in outs if o.strip()]
-        self.assertEqual(sorted(n.split(":")[1].strip()[:10] for n in notes), ["stop retry", "this looks"])
-        with open(os.path.join(self.tmp, "lg3", "sessions", "par.jsonl")) as f:
-            lines = f.read().splitlines()
-        self.assertEqual(len(lines), 8)
+        for sid, fail, want in (("par", PUSH_FAIL, ["stop retry", "this looks"]),
+                                # the same test run 8 times with nothing changed between: no fix failed, no stop
+                                ("tests", PYTEST_FAIL, ["this looks"])):
+            ev = json.dumps(bash("git push -u origin fix" if fail is PUSH_FAIL else "python3 -m pytest tests",
+                                 cwd=self.proj, fail=fail, sid=sid))
+            procs = [subprocess.Popen([sys.executable, SCRIPT, "hook"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True, env=env) for _ in range(8)]
+            outs = [p.communicate(ev, timeout=60)[0] for p in procs]
+            notes = [json.loads(o)["hookSpecificOutput"]["additionalContext"] for o in outs if o.strip()]
+            self.assertEqual(sorted(n.split(":")[1].strip()[:10] for n in notes), want)
+            with open(os.path.join(self.tmp, "lg3", "sessions", sid + ".jsonl")) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), 8)
 
     def test_an_undone_edit_made_again_gets_a_note(self):
         def edit(old, new):
@@ -436,9 +592,13 @@ class CrossSession(unittest.TestCase):
         git(proj, "remote", "add", "origin", "http://local_proxy@127.0.0.1:43123/git/acme/widgets")
         env = {"AGENTOPS_REGISTRY": self.mine, "LOOPGUARD_AGENTOPS": os.path.join(tmp, "none.py"),
                "LOOPGUARD_WARN": "", "LOOPGUARD_ESCALATE": "", "LOOPGUARD_OFF": ""}
+        outs = []
         with mock.patch.dict(os.environ, env), mock.patch.object(L, "HOME", os.path.join(tmp, "lg")):
-            return [L.handle(bash("python3 -m pytest tests/test_calc.py -q", cwd=proj, fail=fail))
-                    for _ in range(runs)]
+            for n in range(runs):  # a fix that doesn't work between each run
+                if n:
+                    L.handle(fix(n, proj))
+                outs.append(L.handle(bash("python3 -m pytest tests/test_calc.py -q", cwd=proj, fail=fail)))
+        return outs
 
     def test_finds_another_sessions_loop_pushed_after_this_one_started(self):
         head = git(self.mine, "rev-parse", "HEAD").stdout

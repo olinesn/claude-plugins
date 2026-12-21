@@ -48,7 +48,7 @@
       "name": "loopguard",
       "source": "./plugins/loopguard",
       "description": "Notices when a session goes around in circles (the same check failing again and again, the same error after several fixes, an undone edit made again), tells it to change approach, then to stop and tell the user, and records each loop in the agent registry. Never blocks anything.",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   ]
 }
