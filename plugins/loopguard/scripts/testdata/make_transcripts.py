@@ -11,6 +11,14 @@ per line: the assistant's tool_use, then a user entry with its tool_result and t
                     ls of a missing folder, a grep that finds nothing, reading a test log
   edits.jsonl       an edit undone and made again, five times in all
   same_error.jsonl  three different commands that fail with the same missing-module error
+The four kinds a replay over the owner's sessions stopped on (21 December), with their details made up:
+  refused.jsonl     seven edits of one file sent together, all refused because it wasn't read first, then a Read
+                    and the edits work: no loop
+  known_fail.jsonl  two tests that already failed before the change, run again on the old code and on other
+                    Pythons to show it, with a note written outside the project in between: a note, no stop
+  progress.jsonl    new tests written through Bash (a script that rewrites the files): each run fails somewhere
+                    new, then all pass: a note, no stop
+  outage.jsonl      GitHub refuses every push, retried five ways: a stop
 """
 import itertools, json, os
 
@@ -70,9 +78,22 @@ class Session:
                   tur={"filePath": full, "oldString": old, "newString": new, "replaceAll": False})
 
     def write(self, path, content):
-        full = f"{CWD}/{path}"
+        full = path if path.startswith("/") else f"{CWD}/{path}"
         self.call("Write", {"file_path": full, "content": content}, f"File created successfully at: {full}",
                   tur={"type": "create", "filePath": full, "content": content})
+
+    def batch(self, name, inputs, results, error=True):
+        """Several calls sent together in one message, as Claude Code does for independent edits."""
+        tids = [f"toolu_{self.name}{next(_ids):05d}" for _ in inputs]
+        a = self.entry("assistant", {"role": "assistant", "type": "message", "model": "claude-opus-5-5",
+                                     "content": [{"type": "tool_use", "id": t, "name": name, "input": i}
+                                                 for t, i in zip(tids, inputs)]})
+        for t, r in zip(tids, results):
+            block = {"tool_use_id": t, "type": "tool_result", "content": r}
+            if error:
+                block["is_error"] = True
+            self.entry("user", {"role": "user", "content": [block]}, sourceToolAssistantUUID=a,
+                       toolUseResult="Error: " + r if error else None)
 
     def read(self, path):
         full = f"{CWD}/{path}"
@@ -200,6 +221,80 @@ def same_error():
     s.save()
 
 
+def refused():
+    s = Session("refused", "add a --cameras option to the configurator")
+    s.read("src/writer.py")
+    s.write("src/writer.py", "def write(frames):\n    return len(frames)\n")
+    full = f"{CWD}/src/config.py"
+    edits = [{"file_path": full, "old_string": f"opt{n} = None", "new_string": f"opt{n} = 1"} for n in range(7)]
+    refusal = ("<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>")
+    s.batch("Edit", edits, [refusal] * 7)
+    s.read("src/config.py")
+    for n in range(3):
+        s.edit("src/config.py", f"opt{n} = None", f"opt{n} = 1")
+    s.bash("python3 -m pytest -q 2>&1 | tail -3", "32 passed in 1.20s")
+    s.save()
+
+
+def known_fail():
+    s = Session("known_fail", "make export handle chunked files")
+    known = ("FAILED tests/io/test_cli.py::test_export_csv_chunked_error - AssertionError: assert 'x' in ''\n"
+             "FAILED tests/io/test_cli.py::test_export_dlc_chunked_error - AssertionError: assert 'x' in ''\n"
+             "2 failed, 210 passed in 41.2s")
+    s.edit("src/export.py", "chunk = None", "chunk = 1000")
+    s.bash("python3 -m pytest tests/io -q 2>&1 | tail -3", known)
+    s.say("Two failures. Checking whether they were there before this change.")
+    s.write("/home/user/notes/side-session.md", "two failures in test_cli; checking the base\n")
+    s.bash("cd /tmp/base-checkout && python3 -m pytest tests/io -q 2>&1 | tail -3", known)
+    s.bash("python3.10 -m pytest tests/io -q 2>&1 | tail -3", known)
+    s.say("The base has the same 2 failures on both Pythons, so they aren't from this change.")
+    s.bash("python3.12 -m pytest tests/io -q 2>&1 | tail -3", known)
+    s.write("/home/user/notes/side-session.md", "same 2 failures on the base: not ours\n")
+    s.bash("cd /tmp/base-checkout && python3.10 -m pytest tests/io -q 2>&1 | tail -3", known)  # the 5th
+    s.bash("git commit -qam 'export: chunked files'", "")
+    s.save()
+
+
+def progress():
+    s = Session("progress", "flag the hard moments in a live log")
+    def rewrite(path, old, new):
+        return (f"python3 - <<'EOF'\np = '{path}'\ns = open(p).read()\ns = s.replace({old!r}, {new!r})\n"
+                f"open(p, 'w').write(s)\nEOF\npython3 -m pytest -q tests/test_flags.py 2>&1 | tail -4")
+    def fails(test, err):
+        return f"FAILED tests/test_flags.py::{test} - {err}\n1 failed, 8 passed in 0.9s"
+    s.bash(rewrite("tests/test_flags.py", "# tests", "def test_each_planted_mistake_is_flagged(): ..."),
+           fails("test_each_planted_mistake_is_flagged", "AssertionError: assert 2 == 3"))
+    s.bash(rewrite("src/flags.py", "> 2", ">= 2"),
+           fails("test_each_planted_mistake_is_flagged", "AssertionError: assert 2 == 3"))
+    s.say("Expected: the planted jump moved only the 3D points. I'll move the detections too.")
+    s.bash(rewrite("tests/test_flags.py", "+= 200", "+= 200; det += 200"),
+           fails("test_each_planted_mistake_is_flagged", "AssertionError: assert 2 == 3"))  # 3rd: a note
+    s.say("The swap also showed up as two jumps. A swap now takes precedence over jumps in the same set.")
+    s.bash(rewrite("src/flags.py", "jumps + swaps", "swaps or jumps"),
+           fails("test_the_sample_takes_every_reason", "AssertionError: assert 7 == 9"))
+    s.say("Only 7 distinct hard moments exist in the test log; the rest of the budget is random, as intended.")
+    s.bash(rewrite("tests/test_flags.py", "== 9", "== 7"),  # the 5th failure since it last passed
+           fails("test_a_small_budget_goes_to_the_first_reasons", "AssertionError: assert 'jump' == 'swap'"))
+    s.bash("sed -i 's/budget=2/budget=3/' tests/test_flags.py && python3 -m pytest -q tests/test_flags.py 2>&1 | "
+           "tail -4", "9 passed in 0.9s")
+    s.save()
+
+
+def outage():
+    s = Session("outage", "commit the status line and open the pull request")
+    rejected = ("remote: fatal error in commit_refs_rules\nTo https://github.com/acme/widgets.git\n"
+                " ! [remote rejected] status-line -> status-line (failure)\n"
+                "error: failed to push some refs to 'https://github.com/acme/widgets.git'")
+    s.bash("git add -A && git commit -qm 'One status line' && git push -u origin status-line", rejected, code=1)
+    s.bash("git push -u origin status-line 2>&1 | tail -8", rejected)
+    s.bash("sleep 20; git push -u origin status-line 2>&1 | tail -4", rejected)  # 3rd: a note
+    s.bash("curl -s https://www.githubstatus.com/api/v2/status.json | head -c 300; echo; "
+           "git push -u origin status-line 2>&1 | tail -4", '{"status":{"indicator":"none"}}\n' + rejected)
+    s.say("Every push is refused. Checking whether it refuses a plain copy of dev too.")
+    s.bash("git push origin origin/dev:refs/heads/push-probe 2>&1 | tail -4", rejected)  # 5th: a stop
+    s.save()
+
+
 if __name__ == "__main__":
-    for make in (loop, tdd, flaky, polling, edits, same_error):
+    for make in (loop, tdd, flaky, polling, edits, same_error, refused, known_fail, progress, outage):
         make()
