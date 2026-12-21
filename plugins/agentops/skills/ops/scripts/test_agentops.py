@@ -698,14 +698,14 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("NO  registry clone: none", r.stdout)
 
-    def repo_dir(self, name):
-        # a working copy whose origin is github.com/<name> (never fetched: only its URL is read)
-        d = os.path.join(self.tmp, "work", name.replace("/", "_"))
+    def repo_dir(self, name, url=None):
+        # a working copy whose origin is github.com/<name>, or url (never fetched: only its URL is read)
+        d = os.path.join(self.tmp, "work", name.replace("/", "_") + ("-url" if url else ""))
         if os.path.isdir(os.path.join(d, ".git")):
             return d
         os.makedirs(d, exist_ok=True)
         subprocess.run(["git", "init", "-q", d], check=True)
-        subprocess.run(["git", "-C", d, "remote", "add", "origin", f"https://github.com/{name}.git"], check=True)
+        subprocess.run(["git", "-C", d, "remote", "add", "origin", url or f"https://github.com/{name}.git"], check=True)
         return d
 
     def hook_end(self, sid, cwd):
@@ -729,6 +729,18 @@ class AgentOps(unittest.TestCase):
         self.assertIn("isn't in the registry's trace_repos", r.stderr)
         # the policy is in the registry, so every machine follows it
         self.assertIn("agentops.json", self.remote_files())
+
+    def test_a_cloud_sessions_repo_is_traced_by_its_github_name(self):
+        # A cloud session's origin is a local proxy to GitHub. github_repo matched only github.com, so under a
+        # trace_repos policy that doesn't list "none" no cloud session was traced
+        self.ops("policy", "--trace-repos", "me/*")
+        cloud = self.repo_dir("me/tools", url="http://local_proxy@127.0.0.1:43211/git/me/tools")
+        self.assertTrue(self.hook_end("c-1", cloud))
+        with open(os.path.join(self.reg, "traces", "2026", "11", "c-1.json")) as f:
+            trace = json.load(f)
+        self.assertEqual(trace["project"]["repo"], "me/tools")  # not the folder's name
+        self.assertFalse(self.hook_end("c-2", self.repo_dir(
+            "lab/code", url="http://local_proxy@127.0.0.1:43211/git/lab/code")))
 
     def test_a_policy_set_on_another_machine_applies_from_the_next_session(self):
         # The Mac's clone is behind: the policy was set from a cloud session. Session start pulls it, so that
@@ -844,6 +856,91 @@ class AgentOps(unittest.TestCase):
         text = self.ops("metrics").stdout
         self.assertIn("no verdict 1", text)
         self.assertIn("confirm rate 50%", text)  # 1 confirmed of the 2 with a verdict
+
+    def test_event_checks_loop_records_and_takes_any_kind(self):
+        r = self.ops("event", "loop.detected", "--set", "kind=command", "label=pytest", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("loop.detected not recorded. Missing: level, count, sig.", r.stderr)
+        r = self.ops("event", "loop.cleared", "--set", "kind=command", "sig=abc", "attempts=many", check=False)
+        self.assertIn("Wrong: attempts is a string, should be a number.", r.stderr)
+        self.assertEqual(self.events(), [])
+        # a kind loopguard doesn't write yet (CI failing again on one PR) is taken: loopguard adds kinds over time
+        self.ops("event", "loop.escalated", "--set", "kind=ci", "level=2", "count=5", "sig=abc", "err_sig=",
+                 "repo=null")
+        self.assertEqual(len(self.events()), 1)
+
+    def test_loopguards_own_records_are_taken_and_counted_in_metrics(self):
+        # loopguard's real hook, recording through this agentops into this registry: a test command that fails 5
+        # times with a fix between each (a note at 3, a stop at 5), then passes; the repo is a cloud session's
+        lg = os.path.join(HERE, "..", "..", "..", "..", "loopguard", "scripts", "loopguard.py")
+        if not os.path.exists(lg):
+            self.skipTest("the loopguard plugin isn't next to this one")
+        cwd = self.repo_dir("acme/widgets", url="http://local_proxy@127.0.0.1:43211/git/acme/widgets")
+        env = dict(self.env, LOOPGUARD_AGENTOPS=TOOL, LOOPGUARD_HOME=os.path.join(self.tmp, "lg"),
+                   LOOPGUARD_WARN="", LOOPGUARD_ESCALATE="", LOOPGUARD_OFF="")
+
+        def hook(event):
+            event = dict(event, session_id="lg-1", cwd=cwd)
+            r = subprocess.run([sys.executable, lg, "hook"], input=json.dumps(event), env=env, capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        run = {"tool_name": "Bash", "tool_input": {"command": "python3 -m pytest tests/test_calc.py -q"}}
+        fail = dict(run, hook_event_name="PostToolUseFailure",
+                    error="Exit code 1\nFAILED tests/test_calc.py::test_divide - ZeroDivisionError: division by zero")
+        outs = []
+        for n in range(5):
+            if n:
+                hook({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {
+                    "file_path": cwd + "/src/calc.py", "old_string": f"try {n}", "new_string": f"try {n + 1}"}})
+            outs.append(hook(fail))
+        self.assertEqual([bool(o.strip()) for o in outs], [False, False, True, False, True])
+        hook(dict(run, hook_event_name="PostToolUse",
+                  tool_response={"stdout": "3 passed", "stderr": "", "interrupted": False}))
+        log = os.path.join(self.tmp, "lg", "hook.log")
+        types = []
+        for p in self.events():
+            with open(p) as f:
+                types.append(json.load(f)["type"])
+        if sorted(types) != ["loop.cleared", "loop.detected", "loop.escalated"] and os.path.exists(log):
+            with open(log) as f:
+                print("loopguard's hook.log:\n" + f.read(), file=sys.stderr)
+        self.assertEqual(sorted(types), ["loop.cleared", "loop.detected", "loop.escalated"])
+        loops = json.loads(self.ops("metrics", "--json").stdout)["loops"]
+        each = {"detected": 1, "escalated": 1, "cleared": 1}
+        self.assertEqual(loops, dict(each, by_kind={"command": each}, by_repo={"acme/widgets": each}))
+        text = self.ops("metrics").stdout
+        self.assertIn("1 noticed (a first note), 1 escalated (told to stop), 1 cleared", text)
+        self.assertIn("| acme/widgets | 1 | 1 | 1 |", text)
+
+    def test_metrics_count_loops_by_kind_and_repo_over_the_period(self):
+        def loop(etype, kind, repo, at=None):
+            data = {"kind": kind, "sig": "s-" + kind, "repo": repo}
+            data.update(attempts=4) if etype == "loop.cleared" else data.update(level=1, count=3)
+            if not at:
+                self.ops("event", etype, "--data", json.dumps(data))
+                return
+            eid = at.replace("-", "").replace(":", "") + "000000-0000aaaa"
+            path = os.path.join(self.reg, "events", at[:4], at[5:7], eid + ".json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump({"id": eid, "type": etype, "at": at + ".000000Z", "session": "old", "run": None,
+                           "data": data}, f)
+        self.assertNotIn("## Loops", self.ops("metrics").stdout)  # no loops: no section
+        loop("loop.detected", "command", "me/tools")
+        loop("loop.detected", "ci", "me/tools")  # a kind loopguard v2 writes: counted as it is
+        loop("loop.escalated", "ci", "me/tools")
+        loop("loop.detected", "edit", None)  # outside a GitHub repo
+        loop("loop.cleared", "command", "me/tools")
+        loop("loop.detected", "command", "me/old", at="2020-01-01T10:00:00")  # long before the period asked
+        loops = json.loads(self.ops("metrics", "--json", "--days", "7").stdout)["loops"]
+        self.assertEqual((loops["detected"], loops["escalated"], loops["cleared"]), (3, 1, 1))
+        self.assertEqual(loops["by_kind"], {"ci": {"detected": 1, "escalated": 1, "cleared": 0},
+                                            "command": {"detected": 1, "escalated": 0, "cleared": 1},
+                                            "edit": {"detected": 1, "escalated": 0, "cleared": 0}})
+        self.assertEqual(list(loops["by_repo"]), ["me/tools", "none"])
+        self.assertEqual(json.loads(self.ops("metrics", "--json").stdout)["loops"]["by_repo"]["me/old"]["detected"], 1)
+        self.assertIn("| ci | 1 | 1 | 0 |", self.ops("metrics", "--days", "7").stdout)
 
     # ---------------------------------------------------------------- orchestration
 
@@ -1363,6 +1460,26 @@ class FreshCheckRules(unittest.TestCase):
         self.assertEqual(re.findall(r"^(?:model|effort): (\w+)$", agent, re.M), list(self.ops.ARBITER))
         # read-only, with no shell: it can't run digest.py --audit-key, and the blind hook covers what it reads
         self.assertEqual(re.search(r"^tools: (.*)$", agent, re.M).group(1), "Read, Grep, Glob")
+
+    def test_parse_repo_takes_github_and_a_cloud_sessions_proxy(self):
+        cases = {"https://github.com/me/tools.git": "me/tools", "https://github.com/me/tools": "me/tools",
+                 "git@github.com:me/tools.git": "me/tools", "ssh://git@github.com/me/tools": "me/tools",
+                 "https://x-access-token:t@github.com/me/tools.git": "me/tools",
+                 "http://local_proxy@127.0.0.1:43211/git/me/tools": "me/tools",
+                 "http://local_proxy@127.0.0.1:43211/git/me/tools.git\n": "me/tools",
+                 "https://gitlab.com/me/tools.git": None, "http://127.0.0.1:43211/me/tools": None,
+                 "https://github.com.evil.example/me/tools": None, "": None, None: None}
+        for url, want in cases.items():
+            self.assertEqual(self.ops.parse_repo(url), want, url)
+        # loopguard names the repo of each loop it records with its own copy of this rule: the two must agree, or
+        # metrics would count one repo under two names
+        lg = os.path.join(HERE, "..", "..", "..", "..", "loopguard", "scripts")
+        if not os.path.exists(os.path.join(lg, "loopguard.py")):
+            self.skipTest("the loopguard plugin isn't next to this one")
+        sys.path.insert(0, lg)
+        import loopguard
+        for url in cases:
+            self.assertEqual(loopguard.parse_repo(url), self.ops.parse_repo(url), url)
 
     def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
         steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")

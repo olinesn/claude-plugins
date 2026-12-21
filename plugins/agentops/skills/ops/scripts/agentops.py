@@ -262,8 +262,7 @@ def cmd_publish(a):
         sys.exit(f"not publishing {src}: {why}. Publish what was merged, or pass --allow-unreleased.")
     remote = subprocess.run(["git", "-C", src, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
     commit = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", remote)
-    source = {"repo": m.group(1) if m else os.path.basename(src), "commit": commit or None}
+    source = {"repo": parse_repo(remote) or os.path.basename(src), "commit": commit or None}
     results = Counter()
     conflicts = []
 
@@ -535,11 +534,24 @@ def policy(reg):
     return read_json(os.path.join(reg, POLICY), {}) or {}
 
 
+def parse_repo(url):
+    """owner/name from a git remote: GitHub over https or ssh, or a cloud session's local proxy to GitHub
+    (http://local_proxy@127.0.0.1:<port>/git/<owner>/<name>). None for anything else. The same rule as loopguard's
+    parse_repo, so both name a cloud session's repo the same way in the registry."""
+    url = (url or "").strip()
+    m = (re.match(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                  r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+         or re.match(r"^https?://(?:[^@/]+@)?(?:127\.0\.0\.1|localhost)(?::\d+)?/git/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
+                     url))
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
 def github_repo(cwd):
-    """owner/name of the GitHub repo cwd is in, or None (no repo, or another host)."""
+    """owner/name of the GitHub repo cwd is in, or None (no repo, or another host). A cloud session's remote is a
+    local proxy to GitHub: matching github.com alone made every cloud session "outside a GitHub repo", so a
+    trace_repos policy that doesn't list "none" left every one of them untraced."""
     r = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True)
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", r.stdout.strip()) if r.returncode == 0 else None
-    return m.group(1) if m else None
+    return parse_repo(r.stdout) if r.returncode == 0 else None
 
 
 def traced(reg, repo):
@@ -556,9 +568,8 @@ def git_info(cwd):
     def g(*args):
         r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
-    remote = g("remote", "get-url", "origin") or ""
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", remote)
-    return {"repo": m.group(1) if m else (os.path.basename(cwd) if cwd else None),
+    repo = parse_repo(g("remote", "get-url", "origin"))
+    return {"repo": repo or (os.path.basename(cwd) if cwd else None),
             "branch": g("rev-parse", "--abbrev-ref", "HEAD"), "commit": g("rev-parse", "HEAD")}
 
 
@@ -1054,6 +1065,9 @@ def record_event(reg, etype, data):
 REVIEW_VERDICTS = ("adopt", "decline", "needs-your-call")
 FOLLOWUP_STATUSES = ("done", "not done", "not followed", "answered", "still open", "moot")
 REDTEAM_VERDICTS = ("confirmed", "rejected", "duplicate", "needs-human")
+LOOP_ALARM = {"kind": str, "level": int, "count": int, "sig": str, "err_sig?": str, "label?": str, "repo?": str,
+              "also?": str}
+LOOP_TYPES = ("loop.detected", "loop.escalated", "loop.cleared")
 EVENT_FIELDS = {
     "review.run": {"architect": str, "mode": str, "focus?": str, "reviewer": {"model": str, "effort": str},
                    "second_opinion?": dict,
@@ -1066,6 +1080,12 @@ EVENT_FIELDS = {
     "redteam.finding": {"id": str, "lens": str, "severity": str, "verdict": REDTEAM_VERDICTS, "area": str},
     # a review that was a test (a fresh-session check's), left out of `agentops reviews`, metrics and retros
     "review.exclude": {"review": str, "reason": str},
+    # loopguard's records (its handle(), through record()): a loop's first note, its stop, and its end. kind is any
+    # text: loopguard adds kinds of loop over time, and metrics count each one it writes. repo is null outside a
+    # GitHub repo; err_sig is empty when the loop has no error to compare; also names another session's loop event.
+    "loop.detected": LOOP_ALARM,
+    "loop.escalated": LOOP_ALARM,
+    "loop.cleared": {"kind": str, "sig": str, "label?": str, "repo?": str, "attempts": int},
 }
 EVENT_SHAPES = {
     "review.run": '{"architect": "<plugin version>", "mode": "quick|standard|deep|audit", "focus": "<text>" (optional), '
@@ -1080,7 +1100,13 @@ EVENT_SHAPES = {
     "redteam.finding": '{"id": "<lens>-<n>", "lens": "inputs|environment|lifecycle|contract", "severity": "S1..S4", '
                        '"verdict": "confirmed|rejected|duplicate|needs-human", "area": "<the area attacked>"}',
     "review.exclude": '{"review": "<the review.run event id>", "reason": "<why it is not a real review>"}',
+    "loop.detected": '{"kind": "command|tool|error|edit|...", "level": 1|2, "count": n, "sig": "<loop signature>", '
+                     '"err_sig": "<error hash>" (optional), "label": "<short label>" (optional), '
+                     '"repo": "<owner/name>" (optional), "also": "<another session\'s loop event id>" (optional)}',
+    "loop.cleared": '{"kind": "command|tool|error|edit|...", "sig": "<loop signature>", "label": "<short label>" '
+                    '(optional), "repo": "<owner/name>" (optional), "attempts": n}',
 }
+EVENT_SHAPES["loop.escalated"] = EVENT_SHAPES["loop.detected"]
 JSON_KINDS = {str: "a string", dict: "an object", list: "a list", bool: "true/false", int: "a number",
               float: "a number", type(None): "null"}
 
@@ -1241,7 +1267,28 @@ def metrics(reg, days=None):
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
                  "median_wall_s": med([r.get("wall_s") for r in runs])}
     m["reviews"] = review_summary(review_records(reg, days))
+    m["loops"] = loop_summary(events)
     return m
+
+
+def loop_summary(events):
+    """loopguard's records over the period: how many loops got a first note (detected), a stop (escalated) and
+    came to an end (cleared), in all and by kind and repo. A loop that reaches its stop has both a first note and a
+    stop, except one that went straight to its stop because another session never got past the same error."""
+    counts = {"detected": 0, "escalated": 0, "cleared": 0}
+    by_kind, by_repo = defaultdict(lambda: dict.fromkeys(counts, 0)), defaultdict(lambda: dict.fromkeys(counts, 0))
+    for e in events:
+        if e.get("type") not in LOOP_TYPES:
+            continue
+        what = e["type"].split(".", 1)[1]
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        counts[what] += 1
+        by_kind[str(d.get("kind") or "?")][what] += 1
+        by_repo[str(d.get("repo") or "none")][what] += 1
+
+    def order(table):
+        return dict(sorted(table.items(), key=lambda kv: (-sum(kv[1].values()), kv[0])))
+    return dict(counts, by_kind=order(by_kind), by_repo=order(by_repo))
 
 
 # ---------------------------------------------------------------- architect reviews
@@ -1417,6 +1464,15 @@ def cmd_metrics(a):
         L += [f"PRs opened: {m['prs']['opened']} (" + ", ".join(f"{k} {v}" for k, v in m["prs"]["by_source"]) + ")", ""]
     if m["runs"]["count"]:
         L += [f"Workflow runs: {m['runs']['count']} (" + ", ".join(f"{k} {v}" for k, v in m["runs"]["status"]) + ")"]
+    lp = m["loops"]
+    if lp["detected"] or lp["escalated"] or lp["cleared"]:
+        L += ["", "## Loops (loopguard)", "",
+              f"{lp['detected']} noticed (a first note), {lp['escalated']} escalated (told to stop), "
+              f"{lp['cleared']} cleared (got past it)", "",
+              "| by kind | noticed | escalated | cleared |", "|---|---|---|---|"]
+        L += [f"| {k} | {v['detected']} | {v['escalated']} | {v['cleared']} |" for k, v in lp["by_kind"].items()]
+        L += ["", "| by repo | noticed | escalated | cleared |", "|---|---|---|---|"]
+        L += [f"| {k} | {v['detected']} | {v['escalated']} | {v['cleared']} |" for k, v in lp["by_repo"].items()]
     rv = m["reviews"]
     if rv["reviews"]:
         L += ["", f"Architect reviews: {rv['reviews']}, {rv['findings']} findings ("
