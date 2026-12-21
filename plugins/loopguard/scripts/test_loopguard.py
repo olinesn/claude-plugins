@@ -427,6 +427,19 @@ class Transcripts(unittest.TestCase):
                          [None, None, ("error", 1, 3), None, None, ("error", 1, 3)])
         self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 5, 5]), [None, None, ("error", 1, 3), None, ("error", 2, 5)])
 
+    def test_turn_ends_dont_count_toward_the_window(self):
+        # the window is 30 tool calls; turn ends between them (each a step since 0.2.0) don't push errors apart.
+        # The replay of 0.2.0's first version lost 2 notes to them
+        err = "fatal: Needed a single revision"
+        det, got = L.Detector(3, 5), []
+        for n in range(3):
+            for j in range(12):
+                det.feed({"k": "pass", "kind": "command", "key": f"git status {j}"})
+                det.feed({"k": "stop", "kind": "stop", "blocks": [], "src": f"end-{n}-{j}"})
+            a = det.feed({"k": "fail", "kind": "command", "key": f"git rev-parse x{n}", "err": err})["alarm"]
+            got.append(a and (a["kind"], a["count"]))
+        self.assertEqual(got, [None, None, ("error", 3)])
+
     def test_replay_compares_error_windows_and_lists_the_stops(self):
         res = L.replay(FIRST_SIX, warns=(3,), escalate=5, home=HOME, windows_at=3)
         self.assertEqual(set(res["windows"]), {"15", "30", "60", "none"})
