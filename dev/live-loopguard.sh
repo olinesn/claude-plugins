@@ -7,6 +7,8 @@
 #   dev/live-loopguard.sh                       # as in cloud sessions (CLAUDE_CODE_REMOTE=1): agentops pushes each turn
 #   dev/live-loopguard.sh --computer            # as on computers: agentops pushes when it's due and at the session's end
 #   dev/live-loopguard.sh [--computer] --cleared  # the first session gets past its loop on the 6th run
+#   dev/live-loopguard.sh --kinds [--keep DIR]  # 0.2.0's loops: a CI check failing run after run, and a Stop
+#                                               # hook blocking with the same message (dev/live_loopguard_kinds.py)
 #
 # Session 1 runs a failing test, piped into tail (so it reaches the hooks as a success), 5 times (6 with --cleared,
 # the 6th passing); session 2, in another checkout of the same GitHub repo, runs it 3 times. This prints each
@@ -23,7 +25,8 @@ for a in "$@"; do
 	case "$a" in
 		--computer) cloud= ;;
 		--cleared) cleared=1 ;;
-		*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+		--kinds) shift; exec python3 "$(dirname "$0")/live_loopguard_kinds.py" "$@" ;;
+		*) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 	esac
 done
 repo=$(cd "$(dirname "$0")/.." && pwd)

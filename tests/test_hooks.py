@@ -157,6 +157,28 @@ class Hooks(unittest.TestCase):
         self.assertIn("this looks like a loop", out["additionalContext"])
 
 
+    def test_loopguard_notes_a_stop_hook_blocking_with_the_same_message_at_the_next_turn_end(self):
+        root = os.path.join(ROOT, "plugins", "loopguard")
+        groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]
+        command = groups["Stop"][0]["hooks"][0]["command"]
+        with open(os.path.join(root, "scripts", "testdata", "stop_loop.jsonl"), encoding="utf-8") as f:
+            lines = f.read().splitlines(keepends=True)
+        ends = [n for n, ln in enumerate(lines) if "stop_hook_summary" in ln]
+        transcript = os.path.join(self.home, "t.jsonl")
+        outs = []
+        for upto in (1, 2, 3):  # each turn end sees the blocks before it
+            with open(transcript, "w", encoding="utf-8") as f:
+                f.writelines(lines[:ends[upto - 1] + 1])
+            stop = json.dumps({"session_id": "s", "cwd": self.home, "hook_event_name": "Stop",
+                               "stop_hook_active": True, "transcript_path": transcript})
+            outs.append(run(command, root, self.home, stop))
+        self.assertEqual([r.returncode for r in outs], [0, 0, 0], outs[-1].stderr)
+        self.assertEqual([r.stdout for r in outs[:2]], ["", ""])
+        out = json.loads(outs[2].stdout)
+        self.assertNotIn("decision", out)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "Stop")
+        self.assertIn("a Stop hook has blocked the end of the turn 3 times", out["hookSpecificOutput"]["additionalContext"])
+
     def pr_standards_log(self):
         """What pr-standards logged, for a failure's message: it logs its own faults rather than fail the session."""
         log = os.path.join(self.home, ".pr-standards", "hook.log")

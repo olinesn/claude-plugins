@@ -1,0 +1,4 @@
+tests-macos	fail	15m2s	https://github.com/olinesn/claude-plugins/actions/runs/50074897465/job/154391125748	
+ruff	pass	14s	https://github.com/olinesn/claude-plugins/actions/runs/50074897465/job/154391128702	
+tests	pass	1m48s	https://github.com/olinesn/claude-plugins/actions/runs/50074897465/job/154391129929	
+tests-windows	pass	22s	https://github.com/olinesn/claude-plugins/actions/runs/50074897465/job/154391129776	

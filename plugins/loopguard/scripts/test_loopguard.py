@@ -212,6 +212,122 @@ class Steps(unittest.TestCase):
         self.assertEqual(list(L.transcript_events(path)), [])
 
 
+class CI(unittest.TestCase):
+    """Reading `gh pr checks`: which checks failed, in which run of which pull request."""
+
+    def test_rows_as_gh_itself_prints_them(self):
+        # written by gh itself (`gh pr checks 69 --repo olinesn/claude-plugins`, 21 December): tests-macos found no
+        # runner, so it was cancelled at 15 minutes; the table says fail, --json says cancel
+        with open(os.path.join(DATA, "gh_pr_checks_69.txt"), encoding="utf-8") as f:
+            rows = L.check_rows(f.read())
+        self.assertEqual([(r["name"], r["state"]) for r in rows],
+                         [("tests-macos", "fail"), ("ruff", "pass"), ("tests", "pass"), ("tests-windows", "pass")])
+        self.assertEqual({(r["repo"], r["run"]) for r in rows}, {("olinesn/claude-plugins", 50074897465)})
+        self.assertEqual(rows[0]["job"], 154391125748)
+        with open(os.path.join(DATA, "gh_pr_checks_69.json"), encoding="utf-8") as f:
+            js = L.check_rows(f.read())
+        self.assertEqual([(r["name"], r["state"], r["job"]) for r in js],
+                         [("tests-macos", "cancel", 154391125748), ("ruff", "pass", 154391128702),
+                          ("tests", "pass", 154391129929), ("tests-windows", "pass", 154391129776)])
+
+    def test_which_pull_request_a_command_looks_at(self):
+        def prs(cmd):
+            return [(x["pr"], x["repo"]) for x in L.checked_prs(L.parse_command(cmd)["programs"])]
+        self.assertEqual(prs("gh pr checks 84"), [("84", None)])
+        self.assertEqual(prs("sleep 20; gh pr checks 82 --repo acme/widgets --watch --interval 60 2>&1 | tail -15"),
+                         [("82", "acme/widgets")])
+        self.assertEqual(prs("gh pr checks -R acme/widgets --interval 30 --watch"), [("current", "acme/widgets")])
+        self.assertEqual(prs("gh pr checks https://github.com/acme/widgets/pull/7"), [("7", "acme/widgets")])
+        self.assertEqual(prs("gh pr checks --json name,state -q '.[]' 12"), [("12", None)])
+        self.assertEqual(prs("gh pr view 9 --json body"), [])
+        self.assertEqual(prs('for n in 508 509; do gh pr checks $n --repo acme/widgets; done'), [(None, "acme/widgets")])
+
+    def test_one_check_failing_on_several_pull_requests_in_one_command_is_no_loop(self):
+        # seen on 29 November: `for n in 508 509 510; do gh pr checks $n ...` showed Python 3.9 failing on each
+        det = L.Detector(3, 5)
+        for runs in ((1, 2, 3), (4, 5, 6), (7, 8, 9)):
+            text = "".join(f"py39\tfail\t1m\thttps://github.com/acme/widgets/actions/runs/{r}/job/{r}0\t\n" for r in runs)
+            a = det.feed(L.step_of(bash("for n in 508 509 510; do gh pr checks $n; done", stdout=text), HOME))["alarm"]
+            self.assertIsNone(a)
+
+    def test_gh_pr_checks_is_judged_by_its_checks_not_its_exit_code(self):
+        fail_rows = "tests\tfail\t1m\thttps://github.com/acme/widgets/actions/runs/5/job/50\t\n"
+        for ev in (bash("gh pr checks 84", fail="Exit code 1\n" + fail_rows),
+                   bash("gh pr checks 84 2>&1 | tail -3", stdout=fail_rows),       # piped into a trimmer: exit 0
+                   bash("gh pr checks 84", fail="Exit code 8\n" + fail_rows)):     # one failed, others still running
+            s = L.step_of(ev, HOME)
+            self.assertEqual((s["k"], s["ci"]["pr"], [r["state"] for r in s["ci"]["checks"]]), ("ci", "84", ["fail"]))
+        # still running, no rows to read: an answer, as before
+        self.assertIsNone(L.step_of(bash("gh pr checks 84", fail="Exit code 8\n"), HOME))
+        # rows read from a file: no pull request named, so the file names it, if a `gh pr checks` wrote it
+        s = L.step_of(bash("cat /tmp/pr84.out | grep -v hint", stdout=fail_rows), HOME)
+        self.assertEqual((s["k"], s["ci"].get("pr")), ("ci", None))
+        self.assertIn("/tmp/pr84.out", s["ci"]["reads"])
+        w = L.step_of(bash("gh pr checks 84 --watch > /tmp/pr84.out 2>&1; echo done", stdout="done"), HOME)
+        self.assertEqual((w["k"], w["ci"]["writes_to"], w["ci"]["pr"]), ("pass", ["/tmp/pr84.out"], "84"))
+
+    def test_the_jobs_github_found_no_runner_for(self):
+        out = "failure: The job was not acquired by Runner of type hosted even after multiple attempts"
+        s = L.step_of(bash("gh api repos/acme/widgets/check-runs/50/annotations --jq '.[].message'", stdout=out), HOME)
+        self.assertEqual(s["ci"]["no_runner"], [50])
+        # a memory file or a PR description that quotes the annotation names no job: nothing marked
+        self.assertIsNone(L.step_of(bash("cat notes/macos-ci.md", stdout=out), HOME).get("ci"))
+
+    def feed(self, det, *rows, cmd="gh pr checks 84", fail=True):
+        text = "".join(f"{name}\t{state}\t1m\thttps://github.com/acme/widgets/actions/runs/{run}/job/{job}\t\n"
+                       for name, state, run, job in rows)
+        ev = bash(cmd, fail="Exit code 1\n" + text) if fail else bash(cmd, stdout=text)
+        return det.feed(L.step_of(ev, HOME))
+
+    def test_a_run_counts_once_however_often_it_is_looked_at_or_rerun(self):
+        det = L.Detector(3, 5)
+        for job in (10, 10, 10, 11, 12):  # the same run: looked at again, then rerun twice (new jobs)
+            self.assertIsNone(self.feed(det, ("tests", "fail", 1, job))["alarm"])
+        self.assertIsNone(self.feed(det, ("tests", "fail", 2, 20))["alarm"])
+        a = self.feed(det, ("tests", "fail", 3, 30))["alarm"]
+        self.assertEqual((a["kind"], a["level"], a["count"], a["label"]), ("ci", 1, 3, "tests on #84"))
+
+    def test_a_run_github_found_no_runner_for_is_no_failure(self):
+        det = L.Detector(3, 5)
+        self.feed(det, ("tests-macos", "fail", 1, 10))
+        self.feed(det, ("tests-macos", "fail", 2, 20))
+        det.feed(L.step_of(bash("gh api repos/acme/widgets/check-runs/20/annotations",
+                                stdout="The job was not acquired by Runner of type hosted"), HOME))
+        self.assertIsNone(self.feed(det, ("tests-macos", "fail", 3, 30))["alarm"])  # 2 that count, not 3
+        self.assertEqual(self.feed(det, ("tests-macos", "fail", 4, 40))["alarm"]["count"], 3)
+
+    def test_checks_that_fail_together_get_one_note(self):
+        det = L.Detector(3, 5)
+        for run in (1, 2):
+            self.feed(det, ("lint", "fail", run, run * 10), ("tests", "fail", run, run * 10 + 1))
+        a = self.feed(det, ("lint", "fail", 3, 30), ("tests", "fail", 3, 31))["alarm"]
+        self.assertEqual(a["commands"], ["acme/widgets#84 lint", "acme/widgets#84 tests"])
+        self.assertIn("`lint`, `tests` have each failed on 3 runs of pull request #84", L.note(a))
+
+    def test_a_pass_in_a_newer_run_ends_it_and_an_older_one_doesnt(self):
+        det = L.Detector(3, 5)
+        for run in (1, 2, 3):
+            self.feed(det, ("tests", "fail", run, run * 10))
+        self.assertEqual(self.feed(det, ("tests", "pass", 2, 99), fail=False)["cleared"], [])  # an old file read again
+        cleared = self.feed(det, ("tests", "pass", 4, 40), fail=False)["cleared"]
+        self.assertEqual([(c["kind"], c["attempts"], c["label"]) for c in cleared], [("ci", 3, "tests on #84")])
+
+    def test_a_background_watch_read_from_its_file_counts_for_its_pull_request(self):
+        det = L.Detector(3, 5)
+        start = bash("gh pr checks 84 --watch 2>&1 | tail -8",
+                     stdout="Command running in background with ID: bw1. Output is being written to: "
+                            "/tmp/claude-501/p/s/tasks/bw1.output.")
+        det.feed(L.step_of(start, HOME))
+        for run in (1, 2, 3):
+            r = self.feed(det, ("tests", "fail", run, run * 10), cmd="cat /tmp/claude-501/p/s/tasks/bw1.output",
+                          fail=False)
+        self.assertEqual((r["alarm"]["key"], r["alarm"]["count"]), ("acme/widgets#84 tests", 3))
+        other = L.Detector(3, 5)  # the same reads with no watch started: which pull request is unknown, so no loop
+        for run in (1, 2, 3):
+            r = self.feed(other, ("tests", "fail", run, run * 10), cmd="cat /tmp/x.output", fail=False)
+        self.assertIsNone(r["alarm"])
+
+
 class Transcripts(unittest.TestCase):
     """The realistic sessions in testdata/."""
 
@@ -248,6 +364,35 @@ class Transcripts(unittest.TestCase):
 
     def test_a_push_refused_every_time_still_stops(self):
         self.assertEqual(alarms("outage.jsonl")[0], [(1, "error", 3), (2, "error", 5)])
+
+    # The two kinds 0.2.0 adds
+    def test_a_check_failing_push_after_push_gets_a_note_at_3_a_stop_at_5_and_then_clears(self):
+        found, cleared = alarms("ci_loop.jsonl")
+        self.assertEqual(found, [(1, "ci", 3), (2, "ci", 5)])
+        self.assertEqual([(c["kind"], c["attempts"]) for c in cleared], [("ci", 5)])
+
+    def test_no_runner_other_pull_requests_and_running_checks_are_no_loop(self):
+        self.assertEqual(alarms("ci_fine.jsonl")[0], [])
+        self.assertEqual(alarms("ci_fine.jsonl", warn=2, escalate=3)[0], [])
+
+    def test_a_stop_hook_blocking_with_the_same_message_gets_a_note_at_3_a_stop_at_5(self):
+        self.assertEqual(alarms("stop_loop.jsonl")[0], [(1, "stop", 3), (2, "stop", 5)])
+
+    def test_a_stop_hook_that_lets_the_turn_end_or_changes_its_message_is_no_loop(self):
+        self.assertEqual(alarms("stop_fine.jsonl")[0], [])
+
+    def test_turn_ends_as_claude_code_itself_records_them(self):
+        # written by Claude Code 2.1.346 in a live session (dev/live-loopguard.sh --kinds, 21 December): a stand-in
+        # Stop hook blocked 5 turn ends; loopguard's own notes, at the 4th and 6th, are in hookAdditionalContext,
+        # not hookErrors, so they are never counted as blocks. The 6th is not blocked: the loop ended there
+        found, cleared = alarms("live_stop_text.jsonl")
+        self.assertEqual(found, [(1, "stop", 3), (2, "stop", 5)])
+        self.assertEqual([(c["kind"], c["attempts"]) for c in cleared], [("stop", 5)])
+        with open(os.path.join(DATA, "live_stop_text.jsonl"), encoding="utf-8") as f:
+            ends = list(L.stop_events(f))
+        self.assertEqual([len(e["blocks"]) for e in ends], [1, 1, 1, 1, 1, 0, 0])
+        self.assertTrue(json.loads(open(os.path.join(DATA, "live_stop_text.jsonl")).readlines()[3])
+                        ["hookAdditionalContext"][0].startswith("loopguard: this looks like a loop"))
 
     def test_the_stop_comes_once_a_new_failure_repeats(self):
         # A, A, A, B (new: held), B (seen before: the stop)
@@ -294,6 +439,19 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 40, 5, 5]),
                          [None, None, ("error", 1, 3), None, None, ("error", 1, 3)])
         self.assertEqual(run(L.Detector(3, 5), [0, 5, 5, 5, 5]), [None, None, ("error", 1, 3), None, ("error", 2, 5)])
+
+    def test_turn_ends_dont_count_toward_the_window(self):
+        # the window is 30 tool calls; turn ends between them (each a step since 0.2.0) don't push errors apart.
+        # The replay of 0.2.0's first version lost 2 notes to them
+        err = "fatal: Needed a single revision"
+        det, got = L.Detector(3, 5), []
+        for n in range(3):
+            for j in range(12):
+                det.feed({"k": "pass", "kind": "command", "key": f"git status {j}"})
+                det.feed({"k": "stop", "kind": "stop", "blocks": [], "src": f"end-{n}-{j}"})
+            a = det.feed({"k": "fail", "kind": "command", "key": f"git rev-parse x{n}", "err": err})["alarm"]
+            got.append(a and (a["kind"], a["count"]))
+        self.assertEqual(got, [None, None, ("error", 3)])
 
     def test_replay_compares_error_windows_and_lists_the_stops(self):
         res = L.replay(FIRST_SIX, warns=(3,), escalate=5, home=HOME, windows_at=3)
@@ -519,6 +677,22 @@ class Hook(unittest.TestCase):
                 lines = f.read().splitlines()
             self.assertEqual(len(lines), 8)
 
+    def test_a_ci_loop_is_recorded_with_its_check_and_pull_request(self):
+        def checks(run, state):
+            text = f"tests-macos\t{state}\t1m\thttps://github.com/acme/widgets/actions/runs/{run}/job/{run * 10}\t\n"
+            ev = bash("gh pr checks 84", cwd=self.proj, sid="ci", **({"fail": "Exit code 1\n" + text}
+                                                                     if state == "fail" else {"stdout": text}))
+            return L.handle(ev)
+        self.assertEqual([checks(run, "fail") for run in (1, 2)], [None, None])
+        out = checks(3, "fail")
+        self.assertIn("CI check `tests-macos` has failed on 3 runs of pull request #84",
+                      out["hookSpecificOutput"]["additionalContext"])
+        checks(4, "pass")
+        got = [(r["type"], r["data"]["kind"], r["data"]["label"]) for r in self.recorded()]
+        self.assertEqual(got, [("loop.detected", "ci", "tests-macos on #84"), ("loop.cleared", "ci", "tests-macos on #84")])
+        self.assertEqual(self.recorded()[0]["data"]["sig"], self.recorded()[1]["data"]["sig"])
+        self.assertEqual(set(self.recorded()[0]["data"]), {"kind", "level", "count", "sig", "err_sig", "label", "repo"})
+
     def test_an_undone_edit_made_again_gets_a_note(self):
         def edit(old, new):
             return L.handle({"session_id": "e", "cwd": self.proj, "hook_event_name": "PostToolUse",
@@ -529,6 +703,100 @@ class Hook(unittest.TestCase):
         self.assertIn("an edit to src/settings.py that was undone has now been made 3 times",
                       out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.recorded()[0]["data"]["label"], "settings.py")
+
+
+class StopHook(unittest.TestCase):
+    """A Stop hook blocking turn end after turn end, read from the session's transcript as it grows."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = {"LOOPGUARD_AGENTOPS": os.path.join(self.tmp, "none.py"), "AGENTOPS_REGISTRY": "",
+               "LOOPGUARD_WARN": "", "LOOPGUARD_ESCALATE": "", "LOOPGUARD_OFF": ""}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        home = mock.patch.object(L, "HOME", os.path.join(self.tmp, "lg"))
+        home.start()
+        self.addCleanup(home.stop)
+        with open(os.path.join(DATA, "stop_loop.jsonl"), encoding="utf-8") as f:
+            self.lines = f.read().splitlines(keepends=True)
+        self.transcript = os.path.join(self.tmp, "t.jsonl")
+        open(self.transcript, "w").close()
+
+    def grow(self, upto):
+        """The transcript as it stood just after its upto-th turn end."""
+        ends = [n for n, ln in enumerate(self.lines) if "stop_hook_summary" in ln]
+        with open(self.transcript, "w", encoding="utf-8") as f:
+            f.writelines(self.lines[:ends[upto - 1] + 1] if upto else [])
+
+    def event(self, name="PostToolUse", sid="stop1"):
+        ev = {"session_id": sid, "cwd": self.tmp, "transcript_path": self.transcript, "hook_event_name": name}
+        if name != "Stop":
+            ev.update(tool_name="Bash", tool_input={"command": "ls"}, tool_response={"stdout": "x"})
+        else:
+            ev["stop_hook_active"] = True
+        return ev
+
+    def test_a_note_at_the_tool_call_after_the_3rd_block_and_a_stop_after_the_5th(self):
+        got = []
+        for ends in range(6):
+            self.grow(ends)
+            out = L.handle(self.event())
+            got.append(out and out["hookSpecificOutput"]["additionalContext"][:28])
+        self.assertEqual(got, [None, None, None, "loopguard: this looks like a", None, "loopguard: stop retrying: a "])
+        out = L.handle(self.event())  # read again: nothing new
+        self.assertIsNone(out)
+
+    def test_with_no_tool_call_between_the_note_comes_at_the_next_turn_end(self):
+        for ends in (1, 2):
+            self.grow(ends)
+            self.assertIsNone(L.handle(self.event("Stop")))
+        self.grow(3)
+        out = L.handle(self.event("Stop"))
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "Stop")
+        self.assertIn("a Stop hook has blocked the end of the turn 3 times", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("If this note is the only message at a turn's end", out["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("decision", out)  # it blocks nothing itself
+        self.assertNotIn("systemMessage", out)
+        self.grow(5)
+        out = L.handle(self.event("Stop"))
+        self.assertIn("stop retrying", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("a Stop hook blocked the turn's end 5 times", out["systemMessage"])
+
+    def test_a_turn_that_ends_ends_the_loop(self):
+        self.grow(2)
+        L.handle(self.event())
+        with open(self.transcript, "a", encoding="utf-8") as f:  # the next turn end isn't blocked: it ended
+            f.write(json.dumps({"type": "system", "subtype": "stop_hook_summary", "hookErrors": [],
+                                "uuid": "ended-1", "timestamp": "2026-12-18T11:00:00.000Z"}) + "\n")
+        L.handle(self.event())
+        with open(self.transcript, "a", encoding="utf-8") as f:  # all 5 blocks again: the first 2, already
+            f.writelines(ln for ln in self.lines if "stop_hook_summary" in ln)  # counted, are read once only
+        note = L.handle(self.event())["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("this looks like a loop: a Stop hook has blocked the end of the turn 3 times", note)
+
+    def test_hooks_side_by_side_count_each_turn_end_once(self):
+        self.grow(3)
+        env = dict(os.environ, LOOPGUARD_HOME=os.path.join(self.tmp, "lg2"))
+        ev = json.dumps(self.event(sid="par"))
+        procs = [subprocess.Popen([sys.executable, SCRIPT, "hook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env=env) for _ in range(6)]
+        outs = [p.communicate(ev, timeout=60)[0] for p in procs]
+        notes = [json.loads(o)["hookSpecificOutput"]["additionalContext"] for o in outs if o.strip()]
+        self.assertEqual(len(notes), 1, outs)
+        self.assertIn("3 times in a row", notes[0])
+
+    def test_a_partly_written_last_line_is_read_next_time(self):
+        self.grow(3)
+        with open(self.transcript, encoding="utf-8") as f:
+            text = f.read()
+        with open(self.transcript, "w", encoding="utf-8") as f:
+            f.write(text[:-40])  # the 3rd turn end is still being written
+        self.assertIsNone(L.handle(self.event()))
+        with open(self.transcript, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.assertIn("3 times", L.handle(self.event())["hookSpecificOutput"]["additionalContext"])
 
 
 def git(cwd, *args):
