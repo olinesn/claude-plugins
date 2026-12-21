@@ -33,6 +33,8 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 - **Separate roles.** Attackers are rewarded for finding breaks, so a verifier that has no stake in them filters what they report before anything turns into a PR.
 - **One PR per finding.** Each fix is small and can be reviewed on its own, and you merge.
 - **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. They revert them (no force-pushes), and the PR stays a draft until its final diff holds only the fix and its test and CI passes. Merge fixer PRs with **squash**, so the reverted commits never reach your base branch; a fixer says so in the PR when the repo also allows merge commits.
+- **Asked, not guessed: how you merge.** Before any fixer starts, the orchestrator asks how you'll merge the PRs (unless the repo allows only one way). Fixes to the same file are stacked only if you merge with merge commits; where you squash, each starts from the base after the one before is merged.
+- **Checked before it's called ready.** The orchestrator runs `ready_check.py` on each PR and tells you it's ready only when nothing is flagged.
 - **PR status after every merge.** With the `agentops` plugin installed, the orchestrator runs `/agentops:prs` each time you say a PR was merged, and brings PRs that fell behind up to date or reports their failing check before you have to.
 
 ## Contents
@@ -43,6 +45,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 | `agents/red-team.md` | The attacker: the lenses, how to prove a break, the findings format |
 | `agents/verifier.md` | The skeptic: reproduce, check realism, deduplicate, give verdicts |
 | `agents/fixer.md` | Red/green fix and one PR, draft until final |
+| `skills/attack/scripts/ready_check.py` | Run by the orchestrator before it calls a PR ready: lists the PR's files and flags a symlink, submodule or gitignored file, a draft, conflict or base it's behind, any check that hasn't passed, and a missing or doubled description footer |
 
 ## License
 

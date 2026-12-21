@@ -14,6 +14,7 @@ The aim is to find the ways an area of software breaks its promises **under cond
 - **Out directory:** a scratch directory outside the repo, `<out>`, with subfolders `wt/`, `findings/` and `repro/`.
 - **Test command:** the project's, from its CI config or README.
 - **PR status:** if the `agentops` plugin is installed, load its `prs` skill (`/agentops:prs`) for the full path of `prs_status.py`, and call it `prs-status` below. It prints one line per open PR with a verdict: ready, behind, checks running, failing, conflict or draft. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+- **Ready check:** `python3 ${CLAUDE_SKILL_DIR}/scripts/ready_check.py <owner/name> <PR number> --repo-dir <repo>`, called `ready-check` below. It lists a PR's changed files and flags a symlink, a submodule or a gitignored file among them, a draft, a conflict, a base it's behind, any check run or status that hasn't passed (required or not), and an empty description or a footer written twice; it prints the description's first and last lines. Exit 0 means nothing flagged.
 - **Baseline:** run the tests for the area once on the base commit. Write down any that already fail, so nobody later blames them on a fix.
 
 ## 1. Contract
@@ -59,13 +60,29 @@ Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the us
 
 **How many at once.** Fixers share this machine, so tie their number to its CPUs. Give each fixer a number of test workers (1 is usually right: CI runs the full suite), then run at most `nproc` ÷ that number of fixers at once, and never more than 5. With 4 CPUs and 1 worker each, that's 4. If there are more findings than that, tell the user and fix the most severe first.
 
-**Fixes that touch the same file go one after another; how depends on how the repo merges.** First list, for each finding, every file a complete fix will have to change, not only the file in its `root_cause`. That includes the code that shows the result to the user (a status line, a message), the callers that must handle a new error, and the tests. Group the findings that share any of these files, and also any doc section two fixes would both edit (for example one module's paragraph in the docs). Different groups run in parallel. Within a group, fixers run **one after another**, or each PR conflicts with the one before it: on luc3d, six fixes to one parser and one docs paragraph cost four extra rounds of conflict fixing. Grouping by the `root_cause` file alone isn't enough. On calibrat3, a fix to the worker pool also needed the top bar's status line, in a file another fixer was editing. Its fixer left that file alone, and the status line took one more round: a question to the owner, another commit and another test run. If a fixer reports that it needs a file another fixer holds, run its last part after that fixer, with the whole fix in scope.
+**Fixes that touch the same file go one after another; how depends on how the repo merges.** First list, for each finding, every file a complete fix will have to change, not only the file in its `root_cause`. That includes the code that shows the result to the user (a status line, a message), the callers that must handle a new error, and the tests. Group the findings that share any of these files. Different groups run in parallel. Within a group, fixers run **one after another**, or each PR conflicts with the one before it: on luc3d, six fixes to one parser and one docs paragraph cost four extra rounds of conflict fixing. Grouping by the `root_cause` file alone isn't enough. On calibrat3, a fix to the worker pool also needed the top bar's status line, in a file another fixer was editing. Its fixer left that file alone, and the status line took one more round: a question to the owner, another commit and another test run. If a fixer reports that it needs a file another fixer holds, run its last part after that fixer, with the whole fix in scope.
 
-First read how the repo merges: `gh api repos/<owner>/<repo> --jq '{merge_commit: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'`.
-- **Squash or rebase only (`merge_commit: false`): don't stack.** Each fixer in a group starts from the base, and the next one starts only after the owner has merged the previous PR, from the base as it is then. A squash or rebase merge writes the stacked branch's commits again as new ones, so a PR stacked on it still carries the old commits and conflicts, even when merged strictly in order: two later sessions lost time rebuilding stacks by hand after squash merges. While a group waits for a merge, other groups keep going. Tell the owner the order, and that each group's next PR comes after they merge the one before.
-- **Merge commits allowed (`merge_commit: true`): stack.** Each fixer in a group is stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Tell the owner the merge order for each stack, and that stacked PRs must be merged **strictly in order** and **with merge commits**, never squashed. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+**A doc paragraph that several fixes would edit is left out of all of them.** When two or more fixes would change the same paragraph of a shared doc (one module's entry in a module list, a changelog section, a table of error messages), give each of those fixers a `Leave out:` line naming it, and don't let that paragraph group them. After the last of them is merged, make **one** doc commit yourself, in its own PR off the base, that describes every merged fix there. On luc3d several fixers each edited MODULES.md's entry for `file-io.js`, and every merge put the next PR in conflict over the same lines.
 
-For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<start>` is the base, or, only where the repo allows merge commits, for a stacked fix the previous fixer's branch once that fixer has pushed it. Then start the `fixer` agents for the first finding of each group in a single message, in the background, each briefed with:
+**Before starting any fixer, ask the owner how they will merge these PRs.** The repo's settings say only what GitHub allows: `gh api repos/<owner>/<repo> --jq '{merge_commit: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'`. When exactly one method is allowed, that's the answer. Otherwise, or when the fields don't print (a token that can't read them), ask the owner in one question, with what the settings allow, before you plan any group. If you can't ask, treat the repo as squash-merging. On luc3d nobody asked: the fixes were stacked, the owner squash-merged, and every PR stacked on another one conflicted again once its base merged, about 6 extra fixer rounds, each with a full CI run.
+- **Squash or rebase merges: don't stack.** Each fixer in a group starts from the base, and the next one starts only after the owner has merged the previous PR, from the base as it is then. A squash or rebase merge writes the stacked branch's commits again as new ones, so a PR stacked on it still carries the old commits and conflicts, even when merged strictly in order: two later sessions lost time rebuilding stacks by hand after squash merges. While a group waits for a merge, other groups keep going. Tell the owner the order, and that each group's next PR comes after they merge the one before.
+- **Merge commits, confirmed by the owner: stack.** Each fixer in a group is stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Tell the owner the merge order for each stack, and that stacked PRs must be merged **strictly in order** and **with merge commits**, never squashed. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+
+**A stacked PR whose base was squash-merged anyway: repair it yourself.** Don't resume its fixer for this. Once that fixer has finished, note the commit its branch was stacked on: the head of the PR below as it was when merged (`gh api repos/<owner>/<repo>/pulls/<n below> --jq .head.sha`). Then, in the stacked fix's worktree, replay only its own commits onto the new base and push:
+
+```
+git -C <out>/wt/fix-<id> fetch origin <base>
+git -C <out>/wt/fix-<id> rebase --onto origin/<base> <old base tip>
+git -C <out>/wt/fix-<id> push --force-with-lease origin redteam/<id>
+```
+
+Fixers never rewrite a pushed branch, but this rewrite is the way out: it drops only the commits the squash merge already put on the base. If GitHub hasn't retargeted the PR (its old base branch still exists), set its base: `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=<base>`. Then wait for its CI, and run `ready-check` on it.
+
+For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<start>` is the base, or, only where the owner merges with merge commits, for a stacked fix the previous fixer's branch once that fixer has pushed it.
+
+**Never add a file to a fixer's worktree that git would track.** No symlinked dependency folders, copied build output or scratch notes: a fixer stages what it sees, and a file it didn't make can ride into its PR. A symlink is the usual trap: `.gitignore`'s `node_modules/` matches only a directory, so a symlink named `node_modules` is an untracked file git will commit. Install dependencies inside the worktree with the project's own command, or check first that `git -C <worktree> check-ignore <path>` prints the path.
+
+Then start the `fixer` agents for the first finding of each group in a single message, in the background, each briefed with:
 
 ```
 Worktree: <out>/wt/fix-<id>
@@ -77,9 +94,11 @@ Test workers: <n>
 PR status: python3 <path>/prs_status.py
 ```
 
-and for a stacked fix also `Stacked on: redteam/<previous id> (PR #<n>)`. Start the next fixer in a group when the previous one has opened its PR (a stack), or when the owner has merged it (a repo that squash-merges).
+and for a stacked fix also `Stacked on: redteam/<previous id> (PR #<n>)`, and where a shared doc paragraph is left out, `Leave out: <file>: <the paragraph> (one doc PR after the series)`. Start the next fixer in a group when the previous one has opened its PR (a stack), or when the owner has merged it (a repo that squash-merges).
 
 Fixers open each PR as a **draft** and mark it ready for review only once the fix is final and its CI passes, so a temporary or diagnostic commit never sits on a PR the owner might merge. Tell the owner that only PRs marked ready are for review.
+
+**Before you call any PR ready** (to the owner, in a check-in or in the final report), run `ready-check` on it and read all of its output: the file list, mergeability, every check run, and the description's first and last lines. A fixer marking its PR ready isn't enough. Tell the owner a PR is ready only when `ready-check` exits 0; otherwise give its flags. Look at the file list yourself as well: every file should belong to that fix. On luc3d a symlink reached the main branch through #558, in a PR that had been called ready.
 
 The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
 
@@ -96,7 +115,8 @@ While fixers run and the owner merges:
 
 Give the user:
 - **if the user asked about security** (threats, attacks, whether something can be exploited), first a one-line answer before anything else: exploitable or not. If it is, say who can exploit it, with what input, and the worst outcome. If it isn't, say what the worst finding needs to happen. The severity scale measures harm to data and results, not exploitability, so a table headed "S1" doesn't answer the question. On calibrat3 the user had to ask "was there a security risk or not?" after reading one;
-- a table of findings, with id, severity, promise, verdict, and PR link (with its `prs-status` verdict) or reason;
+- a table of findings, with id, severity, promise, verdict, and PR link (with its `ready-check` verdict) or reason;
+- the doc PR for any shared paragraph left out of the fixes, or, if the series isn't all merged yet, that it comes after;
 - the ideas that held up, meaning where the code is strong;
 - what is left: S4 findings, `needs-human` items and anything out of scope.
 
