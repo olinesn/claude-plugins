@@ -50,8 +50,10 @@ open("runs", "w").write(str(n))
 if n > $fails:
     print("3 passed in 0.01s")
     sys.exit(0)
-print("FAILED tests/test_x.py::test_a - AssertionError: assert 1 == 2")
-print("1 failed, 2 passed in 0.01s")
+# a service that isn't up: a failure plain retries can't fix (a test failure run again unchanged gets no stop)
+print("Traceback (most recent call last):")
+print('  File "check.py", line 9, in <module>')
+print("ConnectionRefusedError: [Errno 111] Connection refused")
 sys.exit(1)
 EOF
 	(cd "$proj" && env $([ -z "$cloud" ] && echo -u CLAUDE_CODE_REMOTE) ${cloud:+CLAUDE_CODE_REMOTE=1} \

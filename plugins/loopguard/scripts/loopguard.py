@@ -9,20 +9,25 @@ A loop is the same thing tried again and again without success:
 
 At the warn threshold (3 by default) the session gets a note: it is looping, and how to change approach. At the
 escalate threshold (5), or when another session in the same repo hit the same loop in the last 14 days, it is told
-to stop and tell the user, and the user sees a line in the app too. Each loop is recorded in the agent registry
+to stop and tell the user, and the user sees a line in the app too. Not every repeat is stuck, so some only get
+the note, never the stop: a failure unlike the loop's earlier ones (the session is getting somewhere), and a
+test failure when no file in the project changed since the last one (a run to compare, not a fix that failed).
+An edit Claude Code refused because the file wasn't read first never ran, and isn't counted at all. Each loop is recorded in the agent registry
 through agentops' `event` command (loop.detected, loop.escalated, loop.cleared), when agentops has a registry.
 It never blocks or denies anything, and it never fails the session: problems go to ~/.loopguard/hook.log.
 
 Commands:
   hook     entry point for the PostToolUse and PostToolUseFailure hooks: reads the event on stdin
-  replay   run the detector over past session transcripts and count the notes each threshold would give
+  replay   run the detector over past session transcripts and count the notes each threshold would give;
+           with --compare OLD.py, list every note and stop this version gives that OLD.py doesn't, and the reverse
 
 Settings (environment, e.g. under "env" in ~/.claude/settings.json): LOOPGUARD_WARN (default 3),
 LOOPGUARD_ESCALATE (default 5), LOOPGUARD_OFF=1 to turn it off.
 
 Standard library only; Python 3.9 or later; macOS, Linux and Windows (Git Bash).
 """
-import argparse, bisect, datetime as dt, glob, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time, uuid
+import argparse, bisect, datetime as dt, glob, hashlib, importlib.util, json, os, re, shlex, subprocess, sys
+import tempfile, time, uuid
 from collections import Counter
 
 HOME = os.environ.get("LOOPGUARD_HOME") or os.path.join(os.path.expanduser("~"), ".loopguard")
@@ -203,6 +208,76 @@ def parse_command(cmd, cwd="", home=""):
             "piped": piped, "echoes_status": echoes}
 
 
+# Commands that change files named in their arguments, git commands that change the working tree, and a script's
+# file writes (`python3 - <<'EOF' ... open(p, "w").write(s)`, as sessions often fix code through Bash)
+FILE_WRITERS = {"mv", "cp", "rm", "touch", "mkdir", "rmdir", "ln", "patch", "install", "rsync", "truncate"}
+GIT_WRITERS = {"apply", "checkout", "restore", "switch", "stash", "reset", "merge", "rebase", "pull", "cherry-pick",
+               "revert", "am", "mv", "rm"}
+SCRIPT_WRITE = re.compile(r"""\bopen\([^()]*,\s*['"][wax]|\.write_(?:text|bytes)\(|writeFileSync\(|\bfs\.writeFile""")
+
+
+def writes_project(cmd, cwd="", home=""):
+    """Whether a shell command may change the project's files: a redirection or `tee` into the working folder, an
+    in-place edit (`sed -i`, `perl -i`), a file command on a path in it, a git command that changes the working tree,
+    or a script that writes files. Writing to a temporary folder, a log (.log, .out) or /dev/null doesn't count."""
+    if not cmd:
+        return False
+    if SCRIPT_WRITE.search(cmd):
+        return True
+    names = {m.group(1): m.group(2).strip("'\"") for m in
+             re.finditer(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|\"[^\"]*\"|[^\s;&|]+)", cmd)}
+
+    def in_project(path):
+        for name, value in names.items():
+            path = path.replace("${%s}" % name, value).replace("$" + name, value)
+        if not path or path.startswith(("$", "&", "/dev/")) or path.endswith((".log", ".out")):
+            return False
+        if path.startswith("~") and home:
+            path = home + path[1:]
+        if os.path.isabs(path) or re.match(r"[A-Za-z]:[\\/]", path):
+            root = (cwd or "").rstrip("/\\")
+            return bool(root) and (path == root or path.startswith(root + "/") or path.startswith(root + "\\"))
+        return not path.startswith("..")
+
+    for _op, text in split_segments(cmd):
+        try:
+            toks = shlex.split(text, posix=True)
+        except ValueError:
+            toks = text.split()
+        for j, w in enumerate(toks):
+            m = re.fullmatch(r"\d*&?>>?(.*)", w)
+            if m:
+                target = m.group(1) or (toks[j + 1] if j + 1 < len(toks) else "")
+                if not target.startswith("&") and in_project(target):
+                    return True
+        ws = words_of(text)
+        if not ws:
+            continue
+        prog, flags = ws[0], [w for w in ws[1:] if w.startswith("-")]
+        args = [w for w in ws[1:] if not w.startswith("-")]
+        if prog in ("sed", "gsed") and any(f.startswith(("-i", "--in-place")) for f in flags):
+            return True
+        if prog == "perl" and any(not f.startswith("--") and "i" in f[1:] for f in flags):
+            return True
+        if prog in ("cp", "install", "rsync", "ln"):  # only the destination changes
+            args = args[-1:]
+        if prog in FILE_WRITERS or prog == "tee":
+            if any(in_project(a) for a in args):
+                return True
+        if prog == "git":
+            rest = ws[1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+            if rest and rest[0] in GIT_WRITERS:
+                return True
+    return False
+
+
+def in_project_path(path):
+    """For a path as rel_path gives it: whether it is in the working folder (not ~/..., an absolute path or ../)."""
+    return bool(path) and not path.startswith(("~", "/", "\\", "..")) and not re.match(r"[A-Za-z]:", path)
+
+
 def command_label(programs):
     """A short label for the registry: the main (last) command's program and up to two of its words that are
     subcommands or files and tests (`pytest tests/test_calc.py`, `gh pr checks`). A quoted argument with spaces
@@ -244,7 +319,7 @@ def expected_exit(parsed, code):
 FAIL_MARKS = re.compile("|".join((
     r"^=+ .*\b\d+ (failed|errors?)\b.*=+\s*$",           # pytest's summary bar
     r"^\d+ failed\b", r"^FAILED \S", r"^ERROR \S+::",       # pytest -q; its short summary; unittest's FAILED (...)
-    r"^Tests?:\s+\d+ failed", r"^Test Files\s+\d+ failed",  # jest, vitest
+    r"^\s*Tests?:?\s+\d+ failed", r"^\s*Test Files\s+\d+ failed",  # jest; vitest, whose labels are indented
     r"^--- FAIL: ", r"^FAIL\s+\S",                         # go
     r"test result: FAILED",                                # cargo
     r"^\s*\d+ failing\s*$",                                # mocha
@@ -281,6 +356,19 @@ def output_verdict(out, parsed):
 
 
 ERROR_LINE = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Failure|Interrupt)\b")
+# A test runner's report of failing tests, for each runner FAIL_MARKS knows (a test pins the two together)
+TEST_FAIL = re.compile("|".join((
+    r"^(?:FAILED|ERROR) \S+::\S+", r"^=+ .*\b\d+ failed\b.*=+\s*$", r"^\d+ failed\b",  # pytest
+    r"^FAILED \((?:failures|errors)=\d+", r"^FAIL: test\w*",                           # unittest
+    r"^\s*Tests?:?\s+\d+ failed", r"^\s*Test Files\s+\d+ failed",                    # jest, vitest
+    r"^--- FAIL: \S+", r"^FAIL\s+\S",                                                  # go, and jest's file line
+    r"test result: FAILED",                                                            # cargo
+    r"^\s*\d+ failing\s*$",                                                            # mocha
+)), re.M)
+# Claude Code's refusal of an edit before it runs: one Read fixes it, and a batch of edits sent together is refused
+# all at once (seen on 14 October: 7 edits of one file, all refused, then a Read and they worked). No hook fires for
+# it (tried on 21 December), but a transcript records it as a failed call, so the replay leaves it out as well
+REFUSED_EDIT = re.compile(r"File has not been read yet|File has been (?:modified since read|unexpectedly modified)")
 
 
 def error_signature(text, cwd="", home=""):
@@ -352,12 +440,14 @@ def step_of(event, home=None):
         if not p["key"]:
             return None
         base = {"kind": "command", "key": p["key"], "label": command_label(p["programs"])}
+        if writes_project(cmd, cwd, home):
+            base["writes"] = True
         if failed:
             err = str(event.get("error") or "")
             m = re.match(r"(?:Error: )?Exit code (-?\d+)", err)
             if m and expected_exit(p, int(m.group(1))):
                 return None
-            return dict(base, k="fail", err=error_signature(err, cwd, home))
+            return dict(base, k="fail", err=error_signature(err, cwd, home), test=bool(TEST_FAIL.search(err)))
         resp = event.get("tool_response")
         if isinstance(resp, dict) and resp.get("interrupted"):
             return None
@@ -367,14 +457,19 @@ def step_of(event, home=None):
             if verdict is None:
                 return None
             if verdict == "fail":
-                return dict(base, k="fail", err=error_signature(out, cwd, home))
+                return dict(base, k="fail", err=error_signature(out, cwd, home), test=bool(TEST_FAIL.search(out)))
         return dict(base, k="pass")
     if name in EDIT_TOOLS:
         path = rel_path(inp.get("file_path") or inp.get("notebook_path") or "", cwd, home)
         if not path:
             return None
         if failed:  # a later edit of the same file that works ends the streak
+            text = str(event.get("error") or "")
+            if REFUSED_EDIT.search(text):  # refused before it ran: not a try
+                return None
+            first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
             return {"k": "fail", "kind": "tool", "key": "file:" + path, "err": None,
+                    "why": mask(re.sub(r"</?tool_use_error>", "", first))[:160] or None,
                     "label": mask(os.path.basename(path))}
         pairs, write = [], None
         if name == "Edit":
@@ -399,7 +494,13 @@ def step_of(event, home=None):
 
 class Detector:
     """Feeds on steps, in order; says when a loop reaches the warn or the escalate threshold, once per level.
-    A pass of a command ends its streak, and that of every error it produced."""
+    A pass of a command ends its streak, and that of every error it produced.
+
+    A loop past the escalate threshold is held at the note, not the stop, while it doesn't look stuck: when this
+    failure is unlike every earlier one in the streak (it fails somewhere new: progress), or when it is a test
+    failure and nothing in the project changed since the loop's last failure (a run to compare, such as the same
+    known failures on another Python, not a fix that didn't work). The stop comes at the next failure that is
+    neither. Plain retries of anything else, such as a push GitHub keeps refusing, still reach the stop."""
 
     def __init__(self, warn=WARN, escalate=ESCALATE, window=ERROR_WINDOW):
         self.warn, self.escalate, self.window = warn, escalate, window
@@ -412,9 +513,20 @@ class Detector:
         self.applied = {}    # file -> [(a, b)] edits made, in order
         self.first_made = {}  # (file, a, b) -> the step that first made that edit
         self.content = {}    # file -> hash of what Write last put there
+        self.fail_whys = {}  # key -> the failures' errors since it last passed, in order
+        self.changes = []    # the steps that changed the project's files
 
-    def lvl(self, n):
-        return 2 if n >= self.escalate else 1 if n >= self.warn else 0
+    def lvl(self, n, held=False):
+        """The level n repeats reach; held at the note when the loop doesn't look stuck."""
+        level = 2 if n >= self.escalate else 1 if n >= self.warn else 0
+        return min(level, 1) if held and n >= self.warn else level
+
+    def unchanged_test(self, step, before):
+        """A test failure with no change to the project's files since the step before (the loop's last failure)."""
+        if not step.get("test") or before is None:
+            return False
+        now = len(self.steps) - 1
+        return not any(before < c <= now for c in self.changes)
 
     def feed(self, step):
         """-> {"alarm": {...} or None, "cleared": [...]}"""
@@ -424,6 +536,8 @@ class Detector:
         if k == "mark":  # a level raised outside the detector (another session's loop)
             self.level[step["loop"]] = max(self.level.get(step["loop"], 0), step.get("level", 0))
             return {"alarm": None, "cleared": []}
+        if step.get("writes") or (k == "edit" and in_project_path(step.get("file"))):
+            self.changes.append(i)
         if step.get("key") and step.get("label"):
             self.labels[step["key"]] = step["label"]
         if k in ("pass", "edit"):
@@ -436,6 +550,10 @@ class Detector:
         streak = self.fails.setdefault(key, [])
         streak.append(i)
         err = step.get("err")
+        why = err or step.get("why")
+        whys = self.fail_whys.setdefault(key, [])
+        new = why is not None and len(whys) > 0 and why not in whys
+        whys.append(why)
         if err and step.get("kind") == "command":  # a tool's error is kept only to compare with other sessions
             hits = self.errs.setdefault(err, [])
             if self.window:  # only the hits of the last `window` tool calls: the same error far apart is no loop
@@ -447,9 +565,11 @@ class Detector:
             hits.append((i, key))
         n = len(streak)
         e = self.errs.get(err) or []
-        loops = [(self.lvl(n), "command" if step.get("kind") == "command" else "tool", key, n, streak[0])]
+        held = new or self.unchanged_test(step, streak[-2] if n > 1 else None)
+        loops = [(self.lvl(n, held), "command" if step.get("kind") == "command" else "tool", key, n, streak[0])]
         if err and step.get("kind") == "command":
-            loops.append((self.lvl(len(e)), "error", err, len(e), e[0][0]))
+            held = self.unchanged_test(step, e[-2][0] if len(e) > 1 else None)
+            loops.append((self.lvl(len(e), held), "error", err, len(e), e[0][0]))
         level, kind, lkey, count, first = max(loops, key=lambda x: (x[0], x[1] != "error"))
         ids = [f"command|{key}", f"tool|{key}"] + ([f"error|{err}"] if err else [])
         if level <= max(self.level.get(x, 0) for x in ids):
@@ -465,6 +585,7 @@ class Detector:
 
     def passed(self, key):
         cleared = []
+        self.fail_whys.pop(key, None)
         if key and self.fails.get(key):
             n = len(self.fails.pop(key))
             for kind in ("command", "tool"):
@@ -1113,6 +1234,129 @@ def replay(paths, warns=(2, 3, 4, 5, 6), escalate=None, home=None, progress=None
     return out
 
 
+def load_loopguard(path):
+    """Another version of this script, loaded as a module of its own, to compare its rules with these."""
+    spec = importlib.util.spec_from_file_location("loopguard_" + short_hash(path, 8), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def alarms_in(step_of_fn, detector, events, home=None):
+    """{(event index, level): alarm} that a detector gives on one transcript's events."""
+    out = {}
+    for i, ev in enumerate(events):
+        s = step_of_fn(ev, home)
+        if s:
+            a = detector.feed(s)["alarm"]
+            if a:
+                out[(i, a["level"])] = a
+    return out
+
+
+def said_in(path):
+    """[(timestamp, "USER" | "SAID", text)]: the user's typed messages and the session's replies."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("type") not in ("user", "assistant") or e.get("isMeta"):
+                continue
+            content = (e.get("message") or {}).get("content")
+            parts = [content] if isinstance(content, str) else [
+                b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
+            for t in parts:
+                if t.strip() and not t.lstrip().startswith(("<command-", "<local-command", "<system-reminder")):
+                    out.append((str(e.get("timestamp") or ""), "USER" if e["type"] == "user" else "SAID", t))
+    return out
+
+
+def context(path, events, i, said, home=None, before=8, after=4):
+    """What happened around a transcript's i-th tool call, for a person to judge whether it was a loop: the calls
+    (what ran, and whether it failed) with the user's and the session's words between them. Not masked: it is
+    printed only on the machine that has the transcripts."""
+    lo, hi = max(0, i - before), min(len(events) - 1, i + after)
+    t0, t1 = str(events[lo].get("at") or ""), str(events[hi].get("at") or "")
+    if hi == len(events) - 1:
+        t1 = "9999"
+    rows = [(str(events[n].get("at") or ""), 0, n) for n in range(lo, hi + 1)]
+    rows += [(ts, 1, (who, t)) for ts, who, t in said if t0 <= ts <= t1]
+    first = next((t for _ts, who, t in said if who == "USER"), "")
+    out = [f"  The session's first request: {clip(first, 200)}"]
+    for _ts, kind, item in sorted(rows, key=lambda x: (x[0], x[1])):
+        if kind:
+            out.append(f"     {item[0]}: {clip(item[1], 240)}")
+            continue
+        ev = events[item]
+        inp = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
+        did = inp.get("command") or inp.get("file_path") or inp.get("url") or json.dumps(inp)
+        step = step_of(ev, home)
+        if ev.get("hook_event_name") == "PostToolUseFailure":
+            lines = [x for x in str(ev.get("error") or "").splitlines() if x.strip()]
+            result = "FAILED: " + clip(lines[-1] if lines else "", 100)
+        elif step and step.get("k") == "fail":
+            result = "failed (by its output): " + clip(step.get("err") or "", 100)
+        else:
+            result = "ok"
+        changed = " (changes the project)" if step and (step.get("writes") or (
+            step.get("k") == "edit" and in_project_path(step.get("file")))) else ""
+        out.append(f"  {'>>' if item == i else '  '} {item:>4} {ev.get('tool_name')}: {clip(did, 110)}{changed}")
+        out.append(f"            -> {result}")
+    return out
+
+
+def compare(paths, old_path, warn=WARN, escalate=ESCALATE, home=None, progress=None, with_context=False):
+    """The notes and stops this version gives over transcripts against another version's (old_path), at the same
+    thresholds: how many each gives, and every one only one of them gives, with where it is (and what happened
+    around it, with_context)."""
+    old = load_loopguard(old_path)
+    files = list(transcripts(paths))
+    totals, changed = {"old": Counter(), "new": Counter()}, []
+    for n, p in enumerate(files):
+        if progress:
+            progress(n, len(files))
+        events = list(transcript_events(p))
+        found = {"old": alarms_in(old.step_of, old.Detector(warn, escalate), events, home),
+                 "new": alarms_in(step_of, Detector(warn, escalate), events, home)}
+        for name, alarms in found.items():
+            for _i, level in alarms:
+                totals[name]["stops" if level == 2 else "notes"] += 1
+        said = None
+        for key in sorted(set(found["old"]) ^ set(found["new"])):
+            only = "old" if key in found["old"] else "new"
+            a, ev = found[only][key], events[key[0]]
+            x = {"transcript": p, "index": key[0], "level": key[1], "only": only, "kind": a["kind"],
+                 "count": a["count"], "label": label(a), "at": str(ev.get("at") or "")[:16],
+                 "folder": os.path.basename(str(ev.get("cwd") or "").rstrip("/\\"))}
+            if with_context:
+                said = said if said is not None else said_in(p)
+                x["context"] = context(p, events, key[0], said, home)
+            changed.append(x)
+    return {"transcripts": len(files), "old": dict(totals["old"]), "new": dict(totals["new"]), "changed": changed}
+
+
+def print_compare(res, old_path, warn, escalate):
+    o, n = res["old"], res["new"]
+    print(f"loopguard replay --compare: {res['transcripts']} transcripts, a note at {warn} and a stop at {escalate}")
+    print(f"- {old_path} (old): {o.get('notes', 0)} notes, {o.get('stops', 0)} stops")
+    print(f"- this version (new): {n.get('notes', 0)} notes, {n.get('stops', 0)} stops")
+    gone = [x for x in res["changed"] if x["only"] == "old"]
+    new = [x for x in res["changed"] if x["only"] == "new"]
+    print(f"Only the old rules give {len(gone)} ({sum(x['level'] == 2 for x in gone)} stops); only the new give "
+          f"{len(new)} ({sum(x['level'] == 2 for x in new)} stops). Each one, for you to judge (folders and commands "
+          "are your own, so keep them out of anything you share):")
+    for x in res["changed"]:
+        what_ = "stop" if x["level"] == 2 else "note"
+        print(f"\n=== {'Only the old' if x['only'] == 'old' else 'Only the new'} rules give a {what_}: {x['at']}  "
+              f"{x['folder']}  {os.path.basename(x['transcript'])[:8]}: {x['kind']} loop, {x['count']} times: "
+              f"{x['label']}")
+        for line in x.get("context") or []:
+            print(line)
+
+
 def cmd_replay(a):
     warn, esc = thresholds()
     paths = a.paths or [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
@@ -1122,6 +1366,13 @@ def cmd_replay(a):
         if sys.stderr.isatty() and time.time() - shown[0] > 5:
             shown[0] = time.time()
             print(f"loopguard replay: read {n} of {total} transcripts…", file=sys.stderr, flush=True)
+    if a.compare:
+        res = compare(paths, a.compare, warn, a.escalate or esc, progress=progress, with_context=a.context)
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print_compare(res, a.compare, warn, a.escalate or esc)
+        return
     res = replay(paths, escalate=a.escalate or esc, progress=progress, windows_at=warn)
     if a.json:
         print(json.dumps(res, indent=2))
@@ -1169,6 +1420,11 @@ def main():
     p.add_argument("--list", action="store_true", help="also list each note at the current threshold, masked")
     p.add_argument("--stops", action="store_true",
                    help="also list each stop at the current thresholds, with its date and folder, to look at yourself")
+    p.add_argument("--compare", metavar="OLD.py",
+                   help="another loopguard.py (an installed or older version): list every note and stop only one "
+                        "of the two gives, at the current thresholds")
+    p.add_argument("--context", action="store_true",
+                   help="with --compare: what happened around each one that differs (the calls, and the words)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_replay)
     a = ap.parse_args()
