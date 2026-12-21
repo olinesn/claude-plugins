@@ -1,6 +1,6 @@
 ---
 name: ops
-description: The agent registry and its tools. Publish agents, skills, workflows and policies as versioned entries; look up or compare their versions; see session traces and metrics (sessions, tokens, agents, mutation scores, red-team verdicts, PRs); record an outcome; run a workflow from the registry. Use when the user says /agentops:ops, asks about the registry, traces, metrics or how agents have been doing, wants to publish or compare agent versions, or wants to run a registered workflow.
+description: The agent registry and its tools. Publish agents, skills, workflows and policies as versioned entries; look up or compare their versions; see session traces and metrics (sessions, tokens, agents, mutation scores, red-team verdicts, PRs, loops); record an outcome; run a workflow from the registry. Use when the user says /agentops:ops, asks about the registry, traces, metrics or how agents have been doing, wants to publish or compare agent versions, or wants to run a registered workflow.
 ---
 
 # agentops
@@ -33,7 +33,7 @@ It clones the registry (or starts it if empty) and writes the config. In a cloud
 ## Traces
 
 **Which sessions are traced** is set in the registry's `agentops.json`, so every machine follows the same rule:
-- `agentops policy --trace-repos "olinesn/*"` traces only sessions in those repos. Patterns work as in a shell, and `none` stands for sessions outside a GitHub repo.
+- `agentops policy --trace-repos "olinesn/*"` traces only sessions in those repos. Patterns work as in a shell, and `none` stands for sessions outside a GitHub repo. A cloud session's repo is read from its remote, a local proxy to GitHub (`http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>`), so it is named as on GitHub.
 - `agentops policy --trace-all` traces everything, which is also what happens when there's no policy.
 - `agentops prune` removes the traces of sessions the policy no longer covers. Git history keeps them.
 - **Every session start pulls the registry**, so a policy set on one machine applies on the others from their next session. A sync after a prune elsewhere accepts the deletions.
@@ -65,7 +65,8 @@ Each trace also keeps, for every subagent, the effort it was asked to run at (`e
 - tool use and the tool error rate;
 - each agent's runs, median time, output tokens and error rate;
 - how often each skill was used;
-- outcome metrics from events.
+- outcome metrics from events;
+- loopguard's records: first notes, stops (told the session to stop) and clears (the session got past the loop), in all and by kind and repo (`unknown` outside a GitHub repo). These count records; `/architect:retro` counts the loops themselves.
 
 ## Recording outcomes (events)
 
@@ -77,11 +78,13 @@ Tools and skills record their outcomes so metrics can follow them over time:
 | `redteam.finding` | **all required:** `id` (e.g. `inputs-1`), `lens`, `severity` (S1–S4), `verdict` (`confirmed`, `rejected`, `duplicate` or `needs-human`), `area` (the area attacked) | `/redteam:attack`, after the verifier |
 | `review.run` | **required:** `architect` (its version), `mode`, `reviewer` (`{"model", "effort"}`), `findings` (each with `id`, `kind`, `severity`, `confidence`, `claim` and `verdict`: `adopt`, `decline` or `needs-your-call`); **when there is one:** `focus`, `second_opinion` (deep reviews), `grades` (audits: one per reviewer the arbiter judged, each with `model`, `effort` and the counts `findings`, `upheld`, `overturned` and `unique_upheld`, where upheld plus overturned is at most findings and unique_upheld at most upheld; `reviewer`, its letter, optional; an outside opinion's grade has its model's name as `model` and `outside` as `effort`), `followup` (each with `finding` and `status`: `done`, `not done`, `not followed`, `answered`, `still open` or `moot`) | `/architect:review`, after its report |
 | `review.exclude` | **all required:** `review` (a `review.run` event's id), `reason` | `agentops fresh-check`, for the test reviews it checked; by hand for any other test review |
+| `loop.detected`, `loop.escalated` | **required:** `kind` (any text: `command`, `tool`, `error`, `edit` and kinds loopguard adds later), `level`, `count`, `sig` (the loop's signature); **when there is one:** `err_sig`, `label`, `repo` (`owner/name`), `also` (another session's loop event) | loopguard's hook, at a loop's first note and at its stop |
+| `loop.cleared` | **required:** `kind`, `sig`, `attempts`; **when there is one:** `label`, `repo` | loopguard's hook, when the session gets past the loop |
 | `pr.opened` | `url`, `repo`, `source` (mutation, redteam, …) | whoever opened it |
 
 Record one with `agentops event <type> --set key=value ...`, or pass `--data '<json>'` or `--data-file <file>`. Then run `agentops sync`.
 
-**`redteam.finding`, `review.run` and `review.exclude` are checked**, because metrics and `agentops reviews` count them: a record that lacks a required field, has one of the wrong type, or a verdict or status not in the lists above is refused, nothing is recorded, and the command exits non-zero with a message naming each field (`findings[1].verdict`) and the shape the type takes. Fix the data and record it again. Other event types are free-form. Findings recorded before this check may have no verdict: metrics shows them as `no verdict` and leaves them out of the confirm rate.
+**`redteam.finding`, `review.run`, `review.exclude` and the `loop.*` types are checked**, because metrics and `agentops reviews` count them: a record that lacks a required field, has one of the wrong type, or a verdict or status not in the lists above is refused, nothing is recorded, and the command exits non-zero with a message naming each field (`findings[1].verdict`) and the shape the type takes. Fix the data and record it again. Other event types are free-form. Findings recorded before this check may have no verdict: metrics shows them as `no verdict` and leaves them out of the confirm rate.
 
 ## Open pull requests
 
