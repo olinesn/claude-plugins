@@ -31,7 +31,7 @@ Skip code whose behavior depends on hardware, real time or another process. Thos
 
 Each property is a test function named after the rule: `test_frame_times_read_back_as_written`.
 
-**A property that checks for hangs** ("returns within 10 s") needs a time limit it can enforce, and Hypothesis's shrinking makes that hard. Run the code in a thread with `join(10)`, and a loop that never ends leaves the thread running: Python can't stop a thread. When Hypothesis then shrinks the input, it replays the failure dozens of times, each replay waits out the limit and leaves one more spinning thread, and the run lasts until CI's own limit kills the job. Do one of two things:
+**A property that checks for hangs** ("returns within 10 s") needs a time limit it can enforce, and Hypothesis's shrinking makes that hard. Run the code in a thread with `join(10)`, and a loop that never ends leaves the thread running: Python can't stop a thread. When Hypothesis then shrinks the input, it replays the failure many times. Each replay of an input that still hangs waits out the limit and leaves one more thread spinning. That goes on for up to Hypothesis's 5-minute shrinking cap on each failing test, which can use up much of a CI job's time limit. Do one of two things:
 - **Turn shrinking off on that test alone:** `@settings(phases=set(Phase) - {Phase.shrink})` above the `@given`. The failure it reports is the first one found, not the smallest: shorten it by hand before pinning it.
 - **Run the code in a subprocess** with `subprocess.run(..., timeout=10)`. A subprocess can be killed, so shrinking works, but each example pays for starting a process.
 
