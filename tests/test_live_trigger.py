@@ -196,6 +196,32 @@ class Hooks(unittest.TestCase):
         self.assertEqual(set(trigger.changes(log)), {"a1", "b1", "b2", "b3"})
 
 
+CLAUDE = """import json, os, signal, sys
+for n, line in enumerate(sys.stdin, 1):
+    print(json.dumps({"type": "system", "session_id": "s1"}))
+    if os.environ["ENDS"] == "early":
+        sys.exit(3)
+    print(json.dumps({"type": "result", "total_cost_usd": n / 2, "heard": json.loads(line)["message"]["content"]}), flush=True)
+if os.environ["ENDS"] == "never":
+    signal.pause()
+"""
+
+
+class Talk(unittest.TestCase):
+    def test_each_message_waits_for_the_turn_before_and_a_session_that_stays_is_ended(self):
+        # a stand-in for time_limit.py and the claude it starts; "never" stays until it is told to end
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "time_limit.py"), "w") as f:
+                f.write(CLAUDE)
+            for ends, want in (("itself", (0, "s1", 2, 1.0)), ("never", (0, "s1", 2, 1.0)), ("early", (3, "s1", 0, 0.0))):
+                out = os.path.join(tmp, ends)
+                with mock.patch.object(trigger, "HERE", tmp), mock.patch.object(trigger, "GRACE", 0.2):
+                    self.assertEqual(trigger.talk(["one", "two"], tmp, out, [], {"ENDS": ends}), want)
+                with open(out + ".jsonl") as f:
+                    heard = [e["heard"] for e in map(json.loads, f) if "heard" in e]
+                self.assertEqual(heard, ["one", "two"] if ends != "early" else [])
+
+
 class Program(unittest.TestCase):
     def test_its_own_tests_pass_and_fail_only_where_a_task_says_so(self):
         for task, fails in (("c1", False), ("s1", False), ("s2", True)):

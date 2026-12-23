@@ -34,6 +34,7 @@ import live_review as live  # noqa: E402
 from live_review import REPO  # noqa: E402
 
 LIMIT = 1200  # seconds for a session, about 3 times the longest seen
+GRACE = 15  # seconds a session has to end by itself after its last turn
 MOST = 3  # dollars for a session: it is stopped there
 MARK = {"choice": 6, "small": 1}  # at least 6 of the 8 in time; at most 1 of the 6 small ones
 
@@ -386,12 +387,17 @@ def talk(prompts, cwd, out, args, env):
             if e.get("type") == "result":
                 turns += 1
                 usd = e.get("total_cost_usd") or usd
-                if turns < len(prompts):
-                    say(prompts[turns])
-                else:
-                    p.stdin.close()
-        status = p.wait()
-    return status, session, turns, usd
+                if turns == len(prompts):
+                    break
+                say(prompts[turns])
+        try:  # a helper still at work in the background would keep it running, and what it does isn't judged
+            p.stdin.close()
+            p.stdin = None
+            log.write(p.communicate(timeout=GRACE)[0] or "")
+        except (subprocess.TimeoutExpired, OSError):
+            p.terminate()  # time_limit.py ends the whole group
+            p.communicate()
+    return 0 if turns == len(prompts) else p.returncode or 1, session, turns, usd
 
 
 def set_up(folder, task, line):
