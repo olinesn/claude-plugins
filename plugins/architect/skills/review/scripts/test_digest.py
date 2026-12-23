@@ -1324,6 +1324,92 @@ class RetroLoopsTest(unittest.TestCase):
         r = subprocess.run([sys.executable, LOOPS], env=env, capture_output=True, text=True)
         self.assertEqual((r.returncode, json.loads(r.stdout)["registry"]), (0, None))
 
+    def real_record(self, records):
+        """Writes each (type, session, data) with loopguard's real record(), through agentops' real `event`, which
+        stamps the time: records written one after another are in that order."""
+        sys.path.insert(0, LOOPGUARD_DIR)
+        try:
+            import loopguard as L
+        finally:
+            sys.path.remove(LOOPGUARD_DIR)
+        from unittest import mock
+        env = {"AGENTOPS_REGISTRY": self.reg, "AGENTOPS_HOME": os.path.join(self.tmp, "ao"),
+               "LOOPGUARD_AGENTOPS": AGENTOPS, "CLAUDE_CODE_REMOTE": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(L, "HOME", os.path.join(self.tmp, "lg")):
+            for etype, sid, data in records:
+                self.assertTrue(L.record(etype, data, sid), (etype, sid, data))
+
+    def test_counts_from_real_loopguard_records(self):
+        """Every count in the summary and in `recurring`, from records loopguard's real record() wrote. Found by
+        mutation testing: each assertion below catches a planted bug the other tests let through."""
+        def note(sig, kind, label, repo, count=3, **more):
+            return dict(kind=kind, sig=sig, label=label, repo=repo, level=1, count=count, err_sig="", **more)
+
+        def stop(sig, kind, label, repo):
+            return dict(kind=kind, sig=sig, label=label, repo=repo, level=2, count=5, err_sig="")
+
+        def clear(sig, attempts):
+            return dict(kind="command", sig=sig, label="", repo="acme/widgets", attempts=attempts)
+
+        test, push, ci = "sig-test", "sig-push", "sig-ci"
+        self.real_record([
+            ("loop.detected", "a", note(test, "command", "pytest tests", "acme/widgets", count=4, also="old-1")),
+            ("loop.detected", "b", note(test, "command", "pytest tests -x", "acme/widgets")),
+            ("loop.detected", "c", note(test, "command", "pytest tests -q", None)),
+            # a's second note: a lower count, no repo, the same `also` again; it ends after c's loop started
+            ("loop.detected", "a", note(test, "command", "pytest tests", None, also="old-1")),
+            ("loop.detected", "a", note(push, "command", "git push", "acme/widgets")),  # another loop, same kind
+            ("loop.escalated", "a", stop(push, "command", "git push", "acme/widgets")),
+            ("loop.cleared", "a", clear(push, 6)),  # stopped, then passed: escalated and cleared
+            ("loop.cleared", "a", clear(test, 2)),
+            ("loop.cleared", "a", clear(test, 5)),
+            ("loop.detected", "b", note(ci, "ci", "tests-macos on #84", "acme/widgets")),
+            ("loop.escalated", "c", stop(ci, "ci", "tests-macos on #84", "acme/widgets")),  # stopped, never passed
+        ])
+        out = self.loops.report(self.reg, 0)  # days=0: every record, whatever the clock says
+        found = out["loops"]
+        self.assertEqual([(lp["session"], lp["sig"]) for lp in found],
+                         [("a", test), ("b", test), ("c", test), ("a", push), ("b", ci), ("c", ci)])  # oldest first
+        by = {(lp["session"], lp["sig"]): lp for lp in found}
+        a_test, a_push = by[("a", test)], by[("a", push)]
+        self.assertEqual((a_test["notes"], a_test["level"], a_test["count"]), (2, 1, 4))  # the highest count
+        self.assertEqual(a_test["repo"], "acme/widgets")  # a later note with no repo doesn't lose it
+        self.assertEqual(a_test["also"], ["old-1"])  # named once, however many notes name it
+        self.assertEqual((a_test["cleared"], a_test["attempts"]), (True, 5))  # the last clear's attempts
+        self.assertEqual((a_push["escalated"], a_push["cleared"], a_push["level"]), (True, True, 2))
+        s = out["summary"]
+        self.assertEqual((s["loops"], s["sessions"], s["notes"], s["escalated"], s["cleared"], s["open"]),
+                         (6, 3, 8, 2, 2, 3))  # c's stopped ci loop is escalated, not open; a's push loop is neither
+        self.assertEqual(list(s["by_kind"].items()), [("command", 4), ("ci", 2)])  # most first
+        self.assertEqual(list(s["by_repo"].items()), [("acme/widgets", 5), ("unknown", 1)])
+        self.assertEqual(s["recurring"], 2)
+        rt, rc = out["recurring"]  # most sessions first
+        self.assertEqual((rt["sig"], rt["sessions"], rt["repos"], rt["label"]),
+                         (test, ["a", "b", "c"], ["acme/widgets"], "pytest tests -q"))  # newest-starting label
+        self.assertEqual((rt["first_at"], rt["last_at"]), (a_test["first_at"], a_test["last_at"]))  # a ended last
+        self.assertEqual((rt["escalated"], rt["cleared"]), (0, 1))
+        self.assertEqual((rc["sig"], rc["sessions"], rc["escalated"], rc["cleared"]), (ci, ["b", "c"], 1, 0))
+
+    def test_a_clear_at_the_last_notes_time_and_reviews_during_the_loop(self):
+        self.event("loop.detected", "2026-12-20T10:00:00.000000Z", "a", kind="command", sig="x", level=1, count=3)
+        self.event("loop.escalated", "2026-12-20T10:20:00.000000Z", "a", kind="command", sig="x")  # no level
+        self.event("loop.cleared", "2026-12-20T10:20:00.000000Z", "a", kind="command", sig="x", attempts=3)
+        self.event("loop.detected", "2026-12-20T11:00:00.000000Z", "b", kind="command", sig="y", level=1, count=3)
+        self.event("loop.detected", "2026-12-20T11:00:00.000000Z", "c", kind="command", sig="z", level=1, count=3)
+        reviews = os.path.join(self.tmp, "reviews.json")
+        with open(reviews, "w") as f:
+            json.dump({"reviews": [
+                {"id": "r1", "session": "a", "at": "2026-12-20T10:10:00.000000Z", "mode": "quick", "findings": []},
+                {"id": "r2", "session": "b", "at": "2026-12-20T09:00:00.000000Z", "mode": "quick", "findings": []},
+            ]}, f)
+        out = self.report(reviews=reviews)
+        by = {lp["session"]: lp for lp in out["loops"]}
+        self.assertEqual((by["a"]["cleared"], by["a"]["level"]), (True, 2))  # a clear at the same time counts
+        self.assertTrue(by["a"]["reviewed_after"])  # reviewed between its first and last note
+        self.assertEqual((len(by["b"]["reviews"]), by["b"]["reviewed_after"]), (1, False))  # reviewed before it
+        self.assertEqual((by["c"]["reviews"], by["c"]["reviewed_after"]), ([], False))
+        self.assertEqual(out["summary"]["reviewed_after"], 1)
+
 
 class SessionStartTextTest(unittest.TestCase):
     def test_names_loopguards_note_as_a_point_to_offer_a_review(self):
