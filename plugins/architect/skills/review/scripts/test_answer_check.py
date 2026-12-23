@@ -1677,6 +1677,53 @@ class BlindDigest(unittest.TestCase):
                 for report in ("END OF REPORT 1.0", "END OF REPORT 1.1", "END OF REPORT 2.0"):
                     self.assertIn(report, out)
 
+    def test_a_report_handed_back_before_its_result_is_hidden_where_it_came(self):
+        # contract-1 (23 December): a reviewer's hand-back can come while its Agent call is still open, before its
+        # result (here the two results are written once both reviewers have ended). It was kept as an event, its
+        # first 600 characters (300 when queued) where it came, and only the report step at its result was hidden:
+        # the arbiter could match that preview to a lettered report and learn which came back first and when, and
+        # the other reviewer, still working, could read the start of the report
+        fable = "## Verdict\nFABLE REPORT BODY " + "x" * 2000 + " FABLE REPORT END"
+        message = handed_back("a1000000000000001", fable, "2026-01-01T00:04:00Z")
+        queued = {"type": "attachment", "timestamp": "2026-01-01T00:04:00Z", "attachment": {
+            "type": "queued_command", "prompt": message["message"]["content"], "commandMode": "task-notification",
+            "origin": {"kind": "task-notification"}}}
+        # another agent's report, handed back after its result while the reviewers work, is no reviewer's
+        helper = [review_call("t9", "2026-01-01T00:02:00Z", "m2", agent="general-purpose"),
+                  delivered("t9", "a1000000000000009", "2026-01-01T00:03:00Z"),
+                  handed_back("a1000000000000009", "## Verdict\nHELPER REPORT", "2026-01-01T00:03:01Z")]
+        for form, early in (("message", message), ("queued", queued)):
+            start = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                     reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                     *helper, early]
+            fable_in = start + [delivered("t1", "a1000000000000001", "2026-01-01T00:09:00Z")]
+            done = fable_in + [delivered("t2", "a1000000000000002", "2026-01-01T00:09:01Z"),
+                               handed_back("a1000000000000002", "## Verdict\nOPUS REPORT BODY", "2026-01-01T00:09:02Z")]
+            with self.subTest(form):
+                # the arbiter: each report once, whole, at the end, and none of it in the timeline
+                timeline, _, end = self.digest(done).partition("# Reports to judge")
+                self.assertEqual([end.count("FABLE REPORT BODY"), end.count("FABLE REPORT END"),
+                                  end.count("OPUS REPORT BODY")], [1, 1, 1])
+                self.assertNotIn("REPORT BODY", timeline)
+                self.assertEqual(timeline.count("a report this audit judges"), 2)
+                # the opus reviewer, still working, before the fable reviewer's result and after it: the fable
+                # reviewer's report is hidden from it, the other agent's isn't
+                for name, entries in (("no result yet", start), ("its result in", fable_in)):
+                    with self.subTest(name):
+                        out = self.digest(entries, "--max-chars", "150000")
+                        self.assertNotIn("FABLE REPORT", out)
+                        self.assertIn("HELPER REPORT", out)
+                        self.assertIn("this review is number 1 in this session", out)
+                # once both have reported, each report is shown once, whole, where it came
+                out = self.digest(done + [entry("user", "Next.", "2026-01-01T00:20:00Z")], "--max-chars", "150000")
+                self.assertEqual([out.count("FABLE REPORT BODY"), out.count("FABLE REPORT END"),
+                                  out.count("OPUS REPORT BODY")], [1, 1, 1])
+                self.assertRegex(out, r"\[\d+\] \(\+59s\) REVIEW \(architect's report\): <agent-message[^\n]*\n"
+                                      r"\[Subagent hand-back\] The report follows:\n  ## Verdict\nFABLE REPORT BODY")
+                self.assertLess(out.index("FABLE REPORT BODY"), out.index('message from "a1000000000000001"'))
+                self.assertIn("earlier architect reviews in this session: 1 ", out)
+                self.assertIn("this review is number 2 in this session", out)
+
 
 class CompareHolds(unittest.TestCase):
     """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""

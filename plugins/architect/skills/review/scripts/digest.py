@@ -382,6 +382,9 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     # reply, and they are one review), the call still waiting for its report under its agent id, the ids whose
     # report is already a step, and hand-back messages seen before their call's result
     groups, waiting, reported, handbacks = {}, {}, set(), {}
+    # the agent ids whose call has returned, and each report-shaped hand-back that came before its call's result, by
+    # agent id: (its step's index, its text). It can't be told from another agent's until that result comes
+    ended, early = set(), {}
     # each review call by its tool_use id: kind (architect or arbiter), review group, input, CALL step and agent id;
     # and each report that became a step. An audit's arbiter starts in a later reply than the two reviewers it
     # judges: its call joins the latest architect call's group, so the three are one review with one number
@@ -393,12 +396,20 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     background, reading, read_done = {}, {}, set()
     arbiter_runs, arbiter_cmds = stats.setdefault("arbiter_runs", []), {}
 
-    def add_report(dt, text, call):
+    def add_report(dt, text, call, at=None):
+        """The report as a REVIEW step: a new one, or the step at index at (where its hand-back came, before its
+        call's result)."""
         call["empty"] = False
         who = "the outside opinion" if call["kind"] == "outside" else call["kind"]
-        steps.append((dt, "REVIEW", f"REVIEW ({who}'s report): {clip(text, REVIEW_CHARS)}"))
-        reports.append({"step": len(steps), "group": call["group"], "kind": call["kind"], "aid": call["aid"],
-                        "tid": call["tid"], "text": text})
+        step = (dt, "REVIEW", f"REVIEW ({who}'s report): {clip(text, REVIEW_CHARS)}")
+        if at is None:
+            steps.append(step)
+        else:
+            steps[at] = step
+        r = {"step": len(steps) if at is None else at + 1, "group": call["group"], "kind": call["kind"],
+             "aid": call["aid"], "tid": call["tid"], "text": text}
+        # in the order they came: one placed where its hand-back came goes before those that came after it
+        reports.insert(sum(x["step"] < r["step"] for x in reports), r)
         reported.add(call["aid"])
 
     def handback(dt, text):
@@ -408,7 +419,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
         if not m:
             return False
         aid = m.group(1) or m.group(2).strip()
-        if aid in reported:
+        if aid in reported or early.get(aid, (None, None))[1] == text:
             return True
         if aid in waiting and "Verdict" in text:
             add_report(dt, text, waiting.pop(aid))
@@ -418,6 +429,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
             # failed, was stopped, or could not find the transcript), it may be started again, as a foreground call
             # that ended so may. A message that only quotes its task id ends nothing
             waiting[aid]["empty"] = True
+        if m.group(1) and "Verdict" in text and aid not in ended and aid not in early:
+            # an agent's report handed back before its call's result: the step it now takes (an event, showing its
+            # first lines) becomes the report's step if that result is a reviewer's
+            early[aid] = (len(steps), text)
         handbacks[aid] = text
         return False
     # a line cut mid-character (the app was still writing it) is replaced, not fatal
@@ -566,6 +581,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                                 c["group"] == call["group"] and c["kind"] == "architect" for c in review_calls.values()):
                             call["group"] = last_group[0]
                     review = tool in ("Agent:architect", "Agent:arbiter") and not err
+                    # the agent whose call this result ends: a hand-back from it from now on is no early one
+                    agent = as_key(as_dict(e.get("toolUseResult")).get("agentId"))
+                    ended.add(agent)
+                    placed = None  # the step of its report, when its hand-back came before this result
                     if err and tid in review_calls:
                         review_calls[tid]["failed"] = True  # no report will come
                         # its agent id, which its error's footer can show, is hidden as a reviewer's is
@@ -579,11 +598,20 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                         hb = meta.get("handbackReport")
                         hb = hb.get("text") if isinstance(hb, dict) else hb
                         hb = hb if isinstance(hb, str) else None
-                        if "Verdict" not in text:
+                        if aid in early:
+                            # its report was handed back before this result: the step where it came becomes the
+                            # report's, in place of the event that showed its first lines, and this result is its
+                            # call's end, as when the hand-back comes after it
+                            placed, report = early.pop(aid)
+                            handbacks.pop(aid, None)
+                            add_report(steps[placed][0], report, call, placed)
+                        elif "Verdict" not in text:
                             text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
-                    if outside or (review and "Verdict" in text):
-                        add_report(dt, text, call)
                     else:
+                        early.pop(agent, None)  # another agent's hand-back stays an event
+                    if outside or (review and placed is None and "Verdict" in text):
+                        add_report(dt, text, call)
+                    elif placed is None or "Verdict" not in text:
                         # a reviewer whose report is already a step stays reported: its result line written again
                         # (the app can write one twice) doesn't make it one that ended without a report, which the
                         # next review with its description would be taken to rerun
@@ -604,6 +632,8 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                 dt = 0
             if len(steps) == before:
                 prev = last_step_time
+    # the report-shaped hand-backs whose call has not returned (steps numbered from 1)
+    stats["early"] = sorted(at + 1 for at, _ in early.values())
     return steps
 
 
@@ -1080,7 +1110,7 @@ def main():
     main_models = model_summary(stats)  # before any subagent transcript is added to the same stats
     main_usage = usage_summary(stats)
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
-    calls, reports = dict(stats["review_calls"]), list(stats["reports"])
+    calls, reports, early = dict(stats["review_calls"]), list(stats["reports"]), list(stats["early"])
     runs = list(stats["arbiter_runs"])
     join_reruns(calls, reports, steps, audit=a.arbiter or a.audit_key)
     # the key reads the audit the arbiter's digest judged: that of the latest --arbiter run since the latest reviewer
@@ -1113,6 +1143,14 @@ def main():
             if r["group"] == newest:
                 steps[r["step"] - 1] = (steps[r["step"] - 1][0], "REVIEW", "REVIEW: another reviewer's report in "
                                         "this same review (hidden: the reviewers of one review work on their own)")
+        # and a report handed back since this review started whose call has not returned: until it does, it can't
+        # be told from another reviewer's
+        start = min(c["call_step"] for c in calls.values() if c["group"] == newest and c["call_step"])
+        for s in early:
+            if s > start:
+                steps[s - 1] = (steps[s - 1][0], "REVIEW", "REVIEW: a report handed back while this review's "
+                                "reviewers work, before its call returned, so it may be another reviewer's (hidden: "
+                                "the reviewers of one review work on their own)")
     keyed, unread = [], []
     if a.arbiter:
         group, judged = latest_audit(calls, reports)
