@@ -816,6 +816,21 @@ def finished(tid, aid, text, t, err=False):
                  toolUseResult={"agentId": aid, "status": "completed"})
 
 
+def launched(tid, aid, t):
+    """A reviewer started in the background: its Agent result only says it was launched."""
+    return entry("user", [{"type": "tool_result", "tool_use_id": tid,
+                           "content": f"Async agent launched successfully. agentId: {aid}"}], t,
+                 toolUseResult={"agentId": aid, "status": "async_launched"})
+
+
+def notified(tid, aid, status, result, t):
+    """A background reviewer's task notification, as the app writes it when the reviewer ends."""
+    body = f"<result>{result}</result>\n" if result else ""
+    return entry("user", f"<task-notification>\n<task-id>{aid}</task-id>\n<tool-use-id>{tid}</tool-use-id>\n"
+                 f"<status>{status}</status>\n<summary>Agent \"Audit reviewer\" {status}</summary>\n{body}"
+                 "<usage><duration_ms>90000</duration_ms></usage>\n</task-notification>", t)
+
+
 class BlindDigest(unittest.TestCase):
     """The red team's breaks of digest.py --arbiter (21 December). (Here because the review's digest tests are
     another session's to change today; CI runs this file.)"""
@@ -967,6 +982,62 @@ class BlindDigest(unittest.TestCase):
                 self.assertIn("this review is number 1 in this session, an audit", out)
                 self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
                 self.assertNotIn("FABLE REPORT", timeline)
+
+    def background_audit(self, status, result):
+        """An audit whose reviewers ran in the background: the fable one ended without a report, the opus one
+        reported."""
+        return [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                launched("t1", "c1000000000000001", "2026-01-01T00:01:01Z"),
+                launched("t2", "c1000000000000002", "2026-01-01T00:01:02Z"),
+                notified("t1", "c1000000000000001", status, result, "2026-01-01T00:04:00Z"),
+                notified("t2", "c1000000000000002", "completed", "## Verdict\nOPUS REPORT", "2026-01-01T00:08:00Z"),
+                entry("assistant", "One reviewer stopped without a report; starting it again.", "2026-01-01T00:08:10Z",
+                      "m2"),
+                reviewers("2026-01-01T00:08:20Z", "m3", ("t4", "fable", "architect")),
+                launched("t4", "c1000000000000004", "2026-01-01T00:08:21Z")]
+
+    def test_a_background_reviewer_run_again_stays_in_its_audit(self):
+        # lifecycle-1: a reviewer started in the background (SKILL.md step 3 allows it) that failed, was stopped or
+        # could not find the transcript ends in a task notification, not a result; its rerun opened a review of its
+        # own, so the arbiter judged the rerun's report alone, with the other's report and both calls' models in its
+        # timeline
+        ended = {"failed": ("failed", ""), "killed": ("killed", ""), "stopped": ("stopped", ""),
+                 "no transcript": ("completed", "I could not find the transcript for this session.")}
+        for how, (status, result) in ended.items():
+            with self.subTest(how=how):
+                out = self.digest(self.background_audit(status, result) + [
+                    notified("t4", "c1000000000000004", "completed", "## Verdict\nFABLE REPORT",
+                             "2026-01-01T00:15:00Z")])
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertIn("this review is number 1 in this session, an audit", out)
+                self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                for secret in ("OPUS REPORT", '"model"', "c1000000000000001", "c1000000000000002"):
+                    self.assertNotIn(secret, timeline)
+
+    def test_a_background_reviewer_still_running_works_on_its_own(self):
+        # a reviewer still running (launched, no notification yet, only another task's, or a message that quotes its
+        # task id) hasn't ended: it is no rerun's place to take, and the other reviewer's report stays hidden from it.
+        # Its rerun, once it ended without a report, is in the same review, and works on its own too
+        start = self.background_audit("failed", "")[:4] + [
+            notified("t2", "c1000000000000002", "completed", "## Verdict\nOPUS REPORT", "2026-01-01T00:08:00Z"),
+            entry("user", "<task-notification>\n<task-id>b9tests</task-id>\n<status>completed</status>\n<summary>"
+                  "Background command finished</summary>\n</task-notification>", "2026-01-01T00:08:05Z"),
+            entry("user", "Another Claude session sent a message: is <task-id>c1000000000000001</task-id> yours? "
+                  "<status>failed</status>", "2026-01-01T00:08:06Z")]
+        for name, entries in (("still running", start), ("run again", self.background_audit("failed", ""))):
+            with self.subTest(name):
+                out = self.digest(entries, "--max-chars", "150000")
+                self.assertIn("this review is number 1 in this session", out)
+                self.assertNotIn("OPUS REPORT", out)
+                self.assertIn("another reviewer's report in this same review", out)
+        # and a new review asked for after the one whose background reviewer failed is still its own
+        for how, request in self.asked_again().items():
+            with self.subTest(how=how):
+                out = self.digest(self.background_audit("failed", "")[:6] + request + [
+                    reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "fable", "architect"))], "--max-chars", "150000")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("OPUS REPORT", out)
 
     def asked_again(self):
         """The ways a new review is asked for: the person's command (its own message), or the session's own Skill

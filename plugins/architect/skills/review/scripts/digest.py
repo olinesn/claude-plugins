@@ -350,6 +350,11 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
         if aid in waiting and "Verdict" in text:
             add_report(dt, text, waiting.pop(aid))
             return True
+        if aid in waiting and text.startswith("<task-notification>") and "<status>" in text:
+            # a background call's task notification, with its status, comes when it ends: without a report (it
+            # failed, was stopped, or could not find the transcript), it may be started again, as a foreground call
+            # that ended so may. A message that only quotes its task id ends nothing
+            waiting[aid]["empty"] = True
         handbacks[aid] = text
         return False
     # a line cut mid-character (the app was still writing it) is replaced, not fatal
