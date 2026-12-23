@@ -17,6 +17,7 @@ Keep the user posted with one short line as each step starts and ends. They shou
   - Remove in-run parallelism such as `-n`. The harness runs mutants in parallel instead.
   - Keep the project's marker filters, e.g. `-m "not alone"`.
   - Use the interpreter the project installs into, e.g. its venv's `python`.
+  - **Check it can run the tests before you queue anything:** `<python> -c "import pytest"`, plus `coverage` if you will pass `--coverage`. It takes a second, so on a machine with a rig lock add `# rig: skip import check` to it rather than queuing it. If the import fails (a Homebrew `python3` often has no pytest), make a scratch venv outside the repo, e.g. `uv venv <scratch>/venv && uv pip install --python <scratch>/venv/bin/python pytest coverage` plus whatever the tests import, and use its `python` in the test command. A baseline that fails on a missing import only does so after waiting its turn in the queue.
   - **Node:** chain the test files with `&&`, so the run stops at the first failing file: `node tests/test-parse.mjs && node tests/test-io.mjs`. With the built-in runner, `node --test --test-concurrency=1 tests/test-parse.mjs tests/test-io.mjs` also works, but it runs every file before it reports, so `&&` is faster per mutant.
 - **Shared folders:** the workspace copies leave out `node_modules` (and `.venv`, `venv`), so a JS test that loads a package, such as a Playwright browser tier, fails there. Pass `--link node_modules` to `baseline` to symlink the repo's own folder into each workspace instead. Linked folders are shared, so the target must not be inside one.
 - **Out directory:** a scratch directory **outside the repo**, e.g. `<scratchpad>/mutation/<repo>-<file stem>/`. The harness never writes into the repo.
@@ -25,15 +26,20 @@ Keep the user posted with one short line as each step starts and ends. They shou
 
 On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 
+**Run it from a clean snapshot of the code under test**, not the checkout you work in. `baseline` copies `--root` when it starts, which can be long after you queued it, so tests you draft in your own checkout while it waits would end up in the "before" score.
+- Make the snapshot with `git worktree add --detach <scratch>/snapshot <commit>`. For work on a branch, `<commit>` is `HEAD` (commit first). To score the base branch as it is, `git fetch` and use `origin/<base>`.
+- A new worktree has none of the repo's untracked files. Before queuing, link or install what the tests need, e.g. `ln -s <repo>/node_modules <scratch>/snapshot/node_modules` (`--link node_modules` accepts the link), built extensions, or gitignored fixtures.
+- Bring new tests in later with `--sync` (step 7), which copies from `--root`: copy each new test file into the snapshot first.
+
 ```bash
-python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target <file> \
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <snapshot> --target <file> \
   --tests "<test command>" --out <out> --jobs <N> --rounds 2 --coverage
 ```
 
 Node example:
 
 ```bash
-python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <repo> --target src/parse.mjs \
+python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py baseline --root <snapshot> --target src/parse.mjs \
   --tests "node tests/test-parse.mjs && node tests/test-loader.mjs" --out <out> --jobs <N> --rounds 2 \
   --link node_modules
 ```
@@ -85,7 +91,7 @@ Show the user the score and the survivors, each with its diff and gap. Call it a
 
 For each real gap, write a test in the project's style that checks **behavior**, not the mutated line itself. Then verify it:
 1. It passes on the real code: run it in the repo.
-2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`. `--sync` takes paths relative to the repo root or absolute paths inside it. If the new test lives in a file the test command doesn't run yet, pass `--tests` with it added.
+2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`. `--sync` takes paths relative to the baseline's `--root` or absolute paths inside it, and copies the file from there, so if that is a snapshot (step 2), copy the test file into it first. If the new test lives in a file the test command doesn't run yet, pass `--tests` with it added.
 
 Then run `report` again: its **Rounds** table shows the score before and after, and which mutants the new tests killed.
 
@@ -99,4 +105,10 @@ If the `agentops` plugin is installed, which you can tell because `~/.agentops/c
 python3 <agentops plugin>/skills/ops/scripts/agentops.py event mutation.run --set target=<file> score=<0..1> caught=<n> scored=<n> survived=<n>
 ```
 
-Record it again after the gap-closing tests are in, and record each PR you open as `pr.opened` with `source=mutation`.
+Record it again after the gap-closing tests are in.
+
+Record each PR as `pr.opened` with `source=mutation` **right after `gh pr create`**, in the same step, not as a chore for later, where it gets forgotten:
+
+```bash
+python3 <agentops plugin>/skills/ops/scripts/agentops.py event pr.opened --set url=<pr url> repo=<owner/repo> source=mutation
+```
