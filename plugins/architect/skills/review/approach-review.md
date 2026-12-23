@@ -61,15 +61,18 @@ Otherwise the line is **No change to the approach.** That is a full answer, and 
 Digest: <path>
 
 ## Approach
-**The one change:** <one sentence: what to do instead, in words the user knows>
-(or, alone on the line: **No change to the approach.**)
+<the first line: one of the two below>
 - **The need:** <step 1's line>
 - **Why:** <two or three lines: what the chosen way runs into or gives up, what the other way does about it, and the evidence>
 - **Cheapest test:** <only when you are unsure: what to run, how long it takes, and which result settles it>
 - **Read:** <the notes, the manuals (how many pages) and the searches>. **Not read:** <titles that might matter, and anything you couldn't open>
 ```
 
-- The section's first line is one of those two, word for word up to the colon or the full stop. Give no other verdict: not stay, switch, go or stop. The user reads this section exactly as you write it, so keep it under about 150 words.
+- **The section's first line** is one of these two, never both and never mixed:
+  - `**The one change:** <one sentence: what to do instead, in words the user knows>`
+  - `**No change to the approach.**` with nothing else on the line
+
+  Give no other verdict: not stay, switch, go or stop. The user reads this section exactly as you write it, so keep it under about 150 words.
 - If the manuals couldn't be read (no web tools, a refusal, no network), say so under **Not read**.
 - The one change is also your first course correction, `R<n>.C1`: one line that points to it, with its severity and confidence, so that it can be answered and followed up.
 - Then the rubric's other findings, at most five, about the way and the plan. Leave out speed-ups in work already done, and the Model and effort section, unless one is critical.

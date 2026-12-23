@@ -263,7 +263,8 @@ class Collect(Folder):
 
     def test_an_approach_report_opens_with_one_of_its_two_lines(self):
         for line, right in (("**The one change:** let the camera write the file.", True),
-                            ("**No change to the approach.**", True), ("Stay with it.", False), ("**Switch.**", False)):
+                            ("**No change to the approach.**", True), ("**The one change:** No change to the approach.", False),
+                            ("**No change to the approach.** But do test it.", False), ("Stay with it.", False), ("**Switch.**", False)):
             self.assertEqual(replay.opening(f"Digest: d\n\n## Approach\n{line}\n- **The need:** x", "approach"),
                              line if right else None)
         self.assertIsNone(replay.opening("## Verdict\nFine.", "approach"))

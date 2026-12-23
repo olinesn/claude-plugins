@@ -62,7 +62,7 @@ SHOWN = {"WebSearch": ("query",), "WebFetch": ("url",), "Bash": ("command",), "R
 COLUMNS = ("case", "transcript", "cut", "topic")
 TOKENS = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")  # in costs.tokens_of()'s order
 VERDICT = re.compile(r"^#+[ \t]*Verdict\b.*\n\s*(\S.*)", re.M)
-APPROACH = re.compile(r"^#+[ \t]*Approach\b.*\n\s*(\*\*(?:The one change:|No change to the approach\.)\*\*.*)", re.M)
+APPROACH = re.compile(r"^#+[ \t]*Approach\b.*\n\s*((?:\*\*The one change:\*\*(?!\W*No change).*|\*\*No change to the approach\.\*\*))[ \t]*$", re.M)
 BRIEF = """Working directory: {work}
 Digest script: {digest}
 Mode: {mode}

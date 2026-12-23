@@ -218,7 +218,7 @@ def problems(mode, f, split=True, version=None):
     closing = "\n".join(t for reply, t in f["said"] if reply not in beside_a_call)
     need("Executor response" in closing, "the closing message has no Executor response")
     if mode == "approach":
-        section = re.search(r"^#+ Approach\n+(\*\*(?:The one change:|No change to the approach\.)\*\*.*?)(?=\n#|\Z)",
+        section = re.search(r"^#+ Approach\n+((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n#|\Z)",
                             "\n".join(calls[i][2] for i in reviewers), re.M | re.S)
         need(section, "the report doesn't open with an Approach section and one of its two lines")
         need(not section or squeeze(section.group(1)).strip() in squeeze(closing),
