@@ -330,6 +330,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     last_group = [None]
 
     def add_report(dt, text, call):
+        call["empty"] = False
         who = "the outside opinion" if call["kind"] == "outside" else call["kind"]
         steps.append((dt, "REVIEW", f"REVIEW ({who}'s report): {clip(text, REVIEW_CHARS)}"))
         reports.append({"step": len(steps), "group": call["group"], "kind": call["kind"], "aid": call["aid"],
@@ -472,6 +473,8 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                     review = tool in ("Agent:architect", "Agent:arbiter") and not err
                     if err and tid in review_calls:
                         review_calls[tid]["failed"] = True  # no report will come
+                        # its agent id, which its error's footer can show, is hidden as a reviewer's is
+                        review_calls[tid]["aid"] = as_key(as_dict(e.get("toolUseResult")).get("agentId")) or tid
                     if review:
                         meta = as_dict(e.get("toolUseResult"))
                         aid = as_key(meta.get("agentId")) or tid
@@ -488,6 +491,8 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                     else:
                         if review:
                             waiting[aid] = call  # its report may still arrive as a hand-back message
+                            # until it does, a call that finished without one may be started again
+                            call["empty"] = meta.get("status") != "async_launched"
                         # subagent reports are the substance of delegated work: keep more of them
                         n = max(result_chars, 4000) if tool.startswith("Agent") else result_chars
                         tag = f"RESULT[{tool}{' ERROR' if err else ''}]"
@@ -504,16 +509,49 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     return steps
 
 
+def join_reruns(calls, reports):
+    """A reviewer started again in a later reply (it failed, or reported it could not find the transcript, and
+    SKILL.md step 3 says to run it again) belongs to the review it replaces, not a new one: otherwise an audit's
+    arbiter judges only the rerun's report, and the other's call and report stay in its timeline. A reply's reviewer
+    calls join the review before them when that review has no arbiter, as many calls that ended without a report as
+    the reply starts, and one with the same kind and description."""
+    def key(c):
+        return (c["kind"], str((c.get("input") or {}).get("description") or ""))
+    order = []
+    for c in sorted((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
+                    key=lambda c: c["call_step"]):
+        if c["group"] not in order:
+            order.append(c["group"])
+    moved, prev = {}, None
+    for g in order:
+        mine = [c for c in calls.values() if c["group"] == g and c["kind"] == "architect"]
+        if prev is not None:
+            theirs = [c for c in calls.values() if c["group"] == prev]
+            missing = [c for c in theirs if c["kind"] == "architect" and (c.get("failed") or c.get("empty"))]
+            if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= len(missing)
+                    and {key(c) for c in mine} <= {key(c) for c in missing}):
+                moved[g] = prev
+                for c in calls.values():
+                    if c["group"] == g:
+                        c["group"] = prev
+                continue
+        prev = g
+    for r in reports:
+        r["group"] = moved.get(r["group"], r["group"])
+
+
 def hide(text, words):
     for w in words:
         text = text.replace(w, "<hidden>")
     return text
 
 
-NOTIFIED = re.compile(r"<result>(.*?)(?:</result>|\Z)", re.S)
+# a report can quote these tags (a review of hook or digest work does): the notification's result runs to its last
+# </result>, and the footer is the last <usage> block alone
+NOTIFIED = re.compile(r"<result>(.*)(?:</result>|\Z)", re.S)
 
 
-FOOTER = re.compile(r"\s*(?:\nagentId: [^\n]*)?\s*<usage>.*?</usage>\s*$", re.S)
+FOOTER = re.compile(r"\s*(?:\nagentId: [^\n]*)?\s*<usage>(?:(?!<usage>).)*</usage>\s*$", re.S)
 
 
 def report_body(text):
@@ -522,7 +560,9 @@ def report_body(text):
     which reviewer wrote it. A foreground reviewer's result ends the same way, with its agent id and a usage footer
     (tokens, tool calls, run time), which go too. A hand-back message's only attribute is its agent id, which
     hide() replaces."""
-    m = NOTIFIED.search(text) if "<task-notification>" in text[:400] else None
+    m = None
+    if "<task-notification>" in text[:400]:
+        m = re.search(r"<result>(.*)</result>", text, re.S) or NOTIFIED.search(text)
     return FOOTER.sub("", m.group(1).strip() if m else text)
 
 
@@ -680,14 +720,14 @@ def subagent_line(sf, hidden=()):
 
 
 def latest_audit(calls, reports):
-    """The latest audit: (its review group, the reviewers' reports it judges, each with a label: A, B…). Its
-    arbiter's call is the latest one still waiting for its report, or else the latest one; with no arbiter call, the
-    latest review is the one judged. The labels follow a hash of the group and each reviewer's agent id: an order
-    no one chose, and the same on every run, so the arbiter's digest and the session's --audit-key agree."""
-    arbiters = [c for c in calls.values() if c["kind"] == "arbiter"]
-    done = {r["aid"] for r in reports}
-    call = ([c for c in arbiters if c["aid"] not in done] or arbiters or [None])[-1]
-    group = call["group"] if call else reports[-1]["group"] if reports else None
+    """The latest audit: (its review group, the reviewers' reports it judges, each with a label: A, B…). It is the
+    review of the latest reviewer call: the session writes the arbiter's digest before it starts the arbiter (step
+    4b), so an earlier audit's arbiter, finished or failed, is no guide. With no reviewer call, the latest review.
+    The labels follow a hash of the group and each reviewer's agent id: an order no one chose, and the same on
+    every run, so the arbiter's digest and the session's --audit-key agree."""
+    latest = max((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
+                 key=lambda c: c["call_step"], default=None)
+    group = latest["group"] if latest else reports[-1]["group"] if reports else None
     judged = [r for r in reports if r["group"] == group and r["kind"] in JUDGED]
     judged.sort(key=lambda r: hashlib.sha256(f"{group}\0{r['aid']}".encode()).hexdigest())
     return group, [dict(r, label=chr(ord("A") + i)) for i, r in enumerate(judged)]
@@ -769,6 +809,7 @@ def main():
     main_usage = usage_summary(stats)
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
+    join_reruns(calls, reports)
     order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path, earlier, stats.get("tool_ids", ()))
@@ -783,7 +824,7 @@ def main():
                  key=lambda c: c["call_step"], default={}).get("group")
     have = {r["tid"] for r in reports}
     pending = [c for c in calls.values() if c["group"] == newest and c["kind"] == "architect"
-               and c["tid"] not in have and not c.get("failed")]
+               and c["tid"] not in have and not c.get("failed") and not c.get("empty")]
     if pending and not a.arbiter:
         for r in reports:
             if r["group"] == newest:
@@ -804,8 +845,9 @@ def main():
             d = steps[r["step"] - 1][0]
             steps[r["step"] - 1] = (d, "REVIEW", "REVIEW: a report this audit judges, shown at the end as Reviewer "
                                     "A or Reviewer B")
-        # what the session wrote while its reviewers worked ("the second reviewer's report is in") can say which
-        # report came first, and so which is which: from the first reviewer's call to the arbiter's
+        # what the session wrote while its reviewers worked ("the second reviewer's report is in"), or a compaction's
+        # summary of it ("the fable reviewer's verdict: …"), can say which report came first, or which model wrote
+        # it: from the first reviewer's call to the arbiter's
         starts = [c["call_step"] for c in hidden.values() if c["call_step"]]
         ends = [c["call_step"] for c in calls.values()
                 if c["group"] == group and c["kind"] == "arbiter" and c["call_step"]]
@@ -815,6 +857,9 @@ def main():
                 if steps[i][1] == "AGENT":
                     steps[i] = (steps[i][0], "AGENT", "AGENT: (what the session wrote while its reviewers worked is "
                                 "hidden: it could say which report came first)")
+                elif steps[i][1] == "SUMMARY":
+                    steps[i] = (steps[i][0], "SUMMARY", "SUMMARY: (the app compacted the session while its reviewers "
+                                "worked; the summary is hidden: it could say which model wrote which report)")
         words = secrets(hidden.values())
         steps = [(d, k, hide(s, words)) for d, k, s in steps]
     if a.include_subagents:

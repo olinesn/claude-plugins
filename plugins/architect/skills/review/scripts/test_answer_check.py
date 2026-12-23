@@ -699,6 +699,208 @@ class BlindCheck(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""), stdin)
 
 
+    # the red team's breaks of blind_check.py (21 December): a folder inside projects/, and the same folder spelled
+    # another way or reached through a link
+
+    def ask_from(self, cwd, tool, **tool_input):
+        repo, self.repo = self.repo, cwd
+        try:
+            return self.ask(tool, **tool_input)
+        finally:
+            self.repo = repo
+
+    def test_from_a_session_above_the_config_folder_projects_cant_be_searched(self):
+        # environment-1: a session started in ~ (here the config folder's parent) has projects/ inside its working
+        # directory, and a folder inside projects/ passed, so Grep printed the transcripts' lines with their models
+        home = os.path.dirname(self.config)
+        session = os.path.join(self.config, "projects", "-repo", "sid", "subagents")
+        for tool, kw in (("Grep", dict(pattern="model", path=session, output_mode="content")),
+                         ("Grep", dict(pattern="model", path=os.path.join(self.config, "projects", "-repo"))),
+                         ("Glob", dict(pattern="**/*", path=session))):
+            self.assertIn("The audit is blind", self.ask_from(home, tool, **kw) or "", kw)
+        self.assertIsNone(self.ask_from(home, "Grep", pattern="def main", path=self.repo))
+
+    def test_the_same_folder_spelled_another_way_is_still_refused(self):
+        # environment-2, inputs-5: on macOS's case-insensitive disk, PROJECTS is projects, and /System/Volumes/Data
+        # is the same disk as /
+        result = os.path.join(self.config, "projects", "-repo", "sid", "tool-results", "x.txt")
+        os.makedirs(os.path.dirname(result))
+        open(result, "w").close()
+        upper = result.replace(os.sep + "projects" + os.sep, os.sep + "PROJECTS" + os.sep)
+        data = "/System/Volumes/Data" + result
+        spellings = [p for p in (upper, data) if os.path.exists(p)]
+        if not spellings:
+            self.skipTest("a case-sensitive disk with no /System/Volumes/Data")
+        self.assertIn("The audit is blind", self.ask("Read", file_path=result))
+        for path in spellings:
+            self.assertIn("The audit is blind", self.ask("Read", file_path=path) or "", path)
+        if os.path.exists(upper):  # a session above the config folder may not search it by another spelling
+            shouted = self.config[:-len("config")] + "CONFIG"
+            self.assertIn("The audit is blind", self.ask_from(os.path.dirname(self.config), "Grep", pattern="model",
+                                                              path=shouted) or "")
+
+    def test_a_projects_folder_that_is_a_link_is_still_refused(self):
+        # environment-3: projects/ moved to another disk with a link left in its place
+        archive = os.path.join(os.path.dirname(self.config), "archive")
+        os.rename(os.path.join(self.config, "projects"), os.path.join(archive + "-tmp"))
+        os.makedirs(archive)
+        os.rename(archive + "-tmp", os.path.join(archive, "projects"))
+        try:
+            os.symlink(os.path.join(archive, "projects"), os.path.join(self.config, "projects"))
+        except (OSError, NotImplementedError):
+            self.skipTest("this machine can't make symbolic links")
+        result = os.path.join(self.config, "projects", "-repo", "sid", "tool-results", "x.txt")
+        os.makedirs(os.path.dirname(result))
+        open(result, "w").close()
+        self.assertIn("The audit is blind", self.ask("Read", file_path=result) or "")
+        home = os.path.dirname(self.config)
+        self.assertIn("The audit is blind", self.ask_from(home, "Grep", pattern="model", path=archive) or "")
+
+
+def entry(role, content, t, msg_id=None, **kw):
+    m = {"role": role, "content": content}
+    if msg_id:
+        m["id"] = msg_id
+    return dict({"type": role, "timestamp": t, "message": m}, **kw)
+
+
+def reviewers(t, msg_id, *calls_):
+    """One reply starting reviewers, as an audit does: (tool id, model, kind) each, all described "Audit reviewer"."""
+    return entry("assistant", [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+        "subagent_type": f"architect:{kind}", "model": model, "effort": "high" if kind == "architect" else "xhigh",
+        "description": "Audit reviewer" if kind == "architect" else "Audit arbiter", "prompt": "Mode: deep"}}
+        for tid, model, kind in calls_], t, msg_id)
+
+
+def finished(tid, aid, text, t, err=False):
+    """A foreground Agent result as the app writes it: the text, its agent id and a usage footer."""
+    text += (f"\nagentId: {aid} (use SendMessage with to: '{aid}' to continue this agent)\n"
+             "<usage>subagent_tokens: 1000\ntool_uses: 3\nduration_ms: 9000</usage>")
+    return entry("user", [{"type": "tool_result", "tool_use_id": tid, "is_error": err,
+                           "content": [{"type": "text", "text": text}]}], t,
+                 toolUseResult={"agentId": aid, "status": "completed"})
+
+
+class BlindDigest(unittest.TestCase):
+    """The red team's breaks of digest.py --arbiter (21 December). (Here because the review's digest tests are
+    another session's to change today; CI runs this file.)"""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.path = os.path.join(self.home, ".claude", "projects", "-w", "sid.jsonl")
+        os.makedirs(os.path.dirname(self.path))
+
+    def digest(self, entries, *args):
+        with open(self.path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        out = os.path.join(self.home, "arbiter-digest-t.md")
+        env = dict(os.environ, HOME=self.home)
+        for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "ARCHITECT_OUTSIDE_REVIEWER"):
+            env.pop(k, None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "digest.py"), self.path,
+                            *(args or ("--arbiter", "--out", out))], env=env, cwd=self.home, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if args:
+            return r.stdout
+        with open(out, encoding="utf-8") as f:
+            return f.read()
+
+    def first_audit(self, arbiter_failed=False):
+        return [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                finished("t1", "a1000000000000001", "## Verdict\nOLD REPORT ONE", "2026-01-01T00:05:00Z"),
+                finished("t2", "a1000000000000002", "## Verdict\nOLD REPORT TWO", "2026-01-01T00:05:01Z"),
+                reviewers("2026-01-01T00:06:00Z", "m2", ("t3", "fable", "arbiter")),
+                finished("t3", "a1000000000000003",
+                         "[Request interrupted by user for tool use]" if arbiter_failed else "## Verdict\nARBITER",
+                         "2026-01-01T00:10:00Z", err=arbiter_failed),
+                entry("user", "Later: /architect:review audit", "2026-01-01T01:00:00Z")]
+
+    def test_a_second_audit_judges_its_own_reports(self):
+        # lifecycle-1, contract-3: step 4b writes the digest before the new arbiter starts, and the earlier audit's
+        # arbiter (finished, or stopped) was taken for this one's
+        for failed in (False, True):
+            second = [reviewers("2026-01-01T01:01:00Z", "m3", ("t5", "fable", "architect"), ("t6", "opus", "architect")),
+                      finished("t5", "a2000000000000005", "## Verdict\nNEW REPORT FIVE", "2026-01-01T01:08:00Z"),
+                      finished("t6", "a2000000000000006", "## Verdict\nNEW REPORT SIX", "2026-01-01T01:08:01Z")]
+            with self.subTest(arbiter_failed=failed):
+                out = self.digest(self.first_audit(failed) + second)
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertIn("this review is number 2 in this session, an audit, and you are its arbiter", out)
+                self.assertEqual([end.count(r) for r in ("NEW REPORT FIVE", "NEW REPORT SIX", "OLD REPORT")], [1, 1, 0])
+                later = timeline[timeline.index("Later:"):]
+                for secret in ('"model": "fable"', '"model": "opus"', "NEW REPORT"):
+                    self.assertNotIn(secret, later)
+                # and the key, once this arbiter has reported, names the letters it read
+                key = self.digest(self.first_audit(failed) + second + [
+                    reviewers("2026-01-01T01:09:00Z", "m4", ("t7", "fable", "arbiter")),
+                    finished("t7", "a2000000000000007", "## Verdict\nNEW ARBITER", "2026-01-01T01:15:00Z")],
+                    "--audit-key")
+                self.assertIn("review 2 is an audit", key)
+                a = "fable" if end.index("NEW REPORT FIVE") < end.index("## Reviewer B") else "opus"
+                self.assertIn(f"Reviewer A: model {a}, effort high", key)
+
+    def test_a_reviewer_run_again_stays_in_its_audit(self):
+        # contract-2, lifecycle-2: SKILL.md step 3 runs again a reviewer that could not find the transcript (or
+        # that failed); its new call, in a later reply, opened a review of its own
+        for first in (finished("t2", "a3000000000000002", "I could not find the session transcript.",
+                               "2026-01-01T00:05:01Z"),
+                      finished("t2", "a3000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True)):
+            with self.subTest(first=first["message"]["content"][0]["content"][0]["text"][:20]):
+                out = self.digest([
+                    entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                    reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                    finished("t1", "a3000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"), first,
+                    reviewers("2026-01-01T00:06:00Z", "m2", ("t4", "opus", "architect")),
+                    finished("t4", "a3000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T00:12:00Z")])
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertIn("this review is number 1 in this session, an audit", out)
+                self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                for secret in ("FABLE REPORT", '"model"', "a3000000000000002"):
+                    self.assertNotIn(secret, timeline)
+        # a new audit after a finished one, two calls in a later reply, is a review of its own
+        out = self.digest(self.first_audit() + [
+            reviewers("2026-01-01T01:01:00Z", "m3", ("t5", "fable", "architect"), ("t6", "opus", "architect")),
+            finished("t5", "a2000000000000005", "## Verdict\nNEW REPORT FIVE", "2026-01-01T01:08:00Z"),
+            finished("t6", "a2000000000000006", "## Verdict\nNEW REPORT SIX", "2026-01-01T01:08:01Z")])
+        self.assertIn("this review is number 2", out)
+
+    def test_a_report_that_quotes_its_footers_tags_reaches_the_arbiter_whole(self):
+        # inputs-3, contract-5: a review of hook or digest work quotes `<usage>` or `</result>`, and the report was
+        # cut at the quote, its later findings gone
+        tail = "**R1.C2** [important · checked] LAST FINDING"
+        quoting = "## Verdict\n**R1.C1** report_body() strips `<usage>…</usage>` and `<result>` … `</result>`"
+        out = self.digest([
+            reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+            finished("t1", "a4000000000000001", f"{quoting}\n{tail}", "2026-01-01T00:05:00Z"),
+            entry("user", [{"type": "tool_result", "tool_use_id": "t2", "content": "Async agent launched successfully. "
+                            "agentId: a4000000000000002"}], "2026-01-01T00:01:01Z",
+                  toolUseResult={"agentId": "a4000000000000002", "status": "async_launched"}),
+            entry("user", "<task-notification>\n<task-id>a4000000000000002</task-id>\n<tool-use-id>t2</tool-use-id>\n"
+                  f"<status>completed</status>\n<summary>Agent \"Audit reviewer\" finished</summary>\n<result>{quoting}"
+                  f"\n{tail}</result>\n<usage><duration_ms>9</duration_ms></usage>\n</task-notification>",
+                  "2026-01-01T00:06:00Z")])
+        end = out.partition("# Reports to judge")[2]
+        self.assertEqual(end.count(tail), 2, end)
+        for secret in ("duration_ms", "subagent_tokens", "a4000000000000001", "<summary>"):
+            self.assertNotIn(secret, end)
+
+    def test_a_compaction_while_the_reviewers_worked_is_hidden(self):
+        # lifecycle-3: the app's summary of the turn named each model beside its verdict
+        out = self.digest([
+            entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+            reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+            finished("t1", "a5000000000000001", "## Verdict\nONE", "2026-01-01T00:05:00Z"),
+            finished("t2", "a5000000000000002", "## Verdict\nTWO", "2026-01-01T00:05:01Z"),
+            entry("user", "This session is being continued from a previous conversation. The fable reviewer's verdict: "
+                  "ONE. The opus reviewer's verdict: TWO.", "2026-01-01T00:06:00Z", isCompactSummary=True)])
+        self.assertEqual(out.partition("# Reports to judge")[2].count("## Reviewer "), 2)
+        for secret in ("fable reviewer", "opus reviewer"):
+            self.assertNotIn(secret, out)
+        self.assertIn("the summary is hidden", out)
+
+
 class CompareHolds(unittest.TestCase):
     """compare_holds.py: which past commands naming the recording two versions of answer_check.py would hold."""
 

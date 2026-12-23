@@ -150,7 +150,7 @@ def data_files(command, cwd):
         if path is None:
             continue
         for var, value in sets.items():
-            path = re.sub(r"\$(?:" + var + r"\b|\{" + var + r"\})", lambda _: value, path)
+            path = re.sub(r"\$(?:" + var + r"\b|\{" + var + r"\})", lambda _, v=value: v, path)
         paths = [path.rstrip("`)")]  # `… --data-file f` in backticks, `$(… --data-file f)`
         for var, values in loops.items():
             pattern = re.compile(r"\$(?:" + var + r"\b|\{" + var + r"\})")
