@@ -80,6 +80,8 @@ Follow "Triage" in `properties.md`: is it a **real bug**, a **wrong property**, 
 - **Write it as a finding**, in `redteam`'s format, in `<out>/findings/fuzz.json`: id `fuzz-<n>`, title, severity S1–S4, the promise it breaks, `realistic`, a reproducer path, `run`, `observed` and `expected`. The reproducer is the pinned property.
 - **Hand it on:** if the `redteam` plugin is installed, give the findings to its `verifier`, then one `fixer` per confirmed S1–S3 finding, as `/redteam:attack` steps 3–4 describe. Write a one-paragraph contract naming the promises if the repo has none. Without `redteam`, report the bugs to the user, and fix one only if they ask.
 
+**A PR that fixes a bug found by fuzzing stays a draft until a `fuzz explore` run with new seeds has finished on the fixed code with no failure.** The pinned example and CI aren't enough: on crab-robot, a gait fix marked ready early needed another round, after a later exploring run found a planted foot 61 mm out of place (limit 50 mm). A `fixer` marks its own PR ready, so add `Keep it a draft` to its brief, and mark it ready yourself after that run. `explore` starts at seed 1 every time, so give it `--first-seed` above the last seed already used. Run it on the fix together with the properties (a scratch merge when they're in another PR), with any filter for this bug removed; at least one round must finish.
+
 ## 6. The properties PR
 
 Open one tests-only PR per module: the properties, any pinned examples, and the `xfail` marks with their finding ids. It's green in CI by construction. If it's the repo's first one, it also carries step 0's setup. Describe each property in one plain sentence, list what exploring found, and give its seeds.
