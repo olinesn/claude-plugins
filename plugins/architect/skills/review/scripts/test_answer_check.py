@@ -1045,10 +1045,14 @@ class BlindDigest(unittest.TestCase):
                 self.assertIn("this review is number 1 in this session", out)
                 self.assertNotIn("OPUS REPORT", out)
                 self.assertIn("another reviewer's report in this same review", out)
-        # and a new review asked for after the one whose background reviewer failed is still its own
+        # and a new review asked for after a deep review whose background reviewer failed is still its own. (After an
+        # audit, the reviewer started again after the request is the audit's rerun, and works on its own:
+        # test_a_reviewer_run_again_after_the_review_was_asked_for_again_works_on_its_own)
+        deep = [entry("user", "/architect:review deep", "2026-01-01T00:00:00Z"),
+                *self.background_audit("failed", "")[1:6]]
         for how, request in self.asked_again().items():
             with self.subTest(how=how):
-                out = self.digest(self.background_audit("failed", "")[:6] + request + [
+                out = self.digest(deep + request + [
                     reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "fable", "architect"))], "--max-chars", "150000")
                 self.assertIn("this review is number 2 in this session", out)
                 self.assertIn("OPUS REPORT", out)
