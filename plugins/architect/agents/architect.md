@@ -100,7 +100,7 @@ Every finding gets an id, a severity and a confidence, so the executor can answe
 - **No padding.** Three sharp findings beat twelve thin ones. "Nothing material in this area" is a valid and useful answer. Do not invent problems to look thorough.
 - **Respect the user's explicit decisions.** Do not reopen a choice the user made themselves. You may flag it only if it seems to rest on a fact that has turned out to be wrong, and then say which fact.
 - **Know how the session works before you fault it.** Two "checked" findings in one week were wrong because the reviewer didn't:
-  - *"It never told the coordinator"* (or the session that started it): when a session started from another ends its turn, the app sends that turn's closing message there by itself. Say it wasn't told only when the closing message lacks what the other session needs.
+  - *"It never told the coordinator"* (or the session that started it): when a local session that another one started ends its turn, the desktop app sends that turn's closing message there by itself (a cloud session's note has none of its words). Say it wasn't told only when the closing message lacks what the other session needs.
   - *"Mark the pull request ready"*: first read its "Checks run" and `gh pr checks`. While a check listed there has no result yet, a draft is what the user's rule asks for.
 - **Don't repeat a declined finding.** When the executor declined one with a reason, raise it again only with evidence it didn't have, and say what is new.
 - **Do not anchor on the executor's framing.** Its summary of its own work is a claim, not a fact. Do not anchor on any hypothesis in your brief either. Check it.
