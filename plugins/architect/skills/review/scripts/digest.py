@@ -510,15 +510,31 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
     return steps
 
 
-def join_reruns(calls, reports):
+# a request for a new review: the person's /architect:review (a command is its own message: a mention of it in what
+# they write, "the /architect:review failed, run it again", is none), the session's own Skill call for it, or the
+# text the app loads the skill with (the first time, or again)
+REVIEW_REQUEST = re.compile(r"CALL Skill: .*\barchitect:review\b|(?:USER[^:]*|EVENT): (?:/architect:review\b|.*"
+                            r"<command-name>/architect:review</command-name>|Skill /architect:review\b|"
+                            r"Base directory for this skill: [^\n]*[/\\]skills[/\\]review(?:\s|$))", re.S)
+
+
+def join_reruns(calls, reports, steps=()):
     """A reviewer started again in a later reply (it failed, or reported it could not find the transcript, and
     SKILL.md step 3 says to run it again) belongs to the review it replaces, not a new one: otherwise an audit's
     arbiter judges only the rerun's report, and the other's call and report stay in its timeline. A reply's reviewer
     calls join the review before them when that review has no arbiter, as many calls that ended without a report as
     the reply starts are still missing from it (its first reply's calls, less those that reported, a rerun's
-    included), and the same kind and description."""
+    included), the same kind and description, and no step between the two asked for a review (REVIEW_REQUEST): a
+    rerun is part of the same run of the skill, and a new review after one whose reviewer failed or was stopped is a
+    new request. Not any word from the person: what they send while the reviewers work, or "run it again" after a
+    failure, still leaves a rerun in its review."""
     def key(c):
         return (c["kind"], str((c.get("input") or {}).get("description") or ""))
+
+    def asked(theirs, mine):
+        after = max((c["call_step"] for c in theirs if c["call_step"]), default=0)
+        before = min((c["call_step"] for c in mine if c["call_step"]), default=after + 1)
+        return any(REVIEW_REQUEST.match(s) for _, _, s in steps[after:before - 1])
     started = Counter(c["group"] for c in calls.values() if c["kind"] == "architect")
     order = []
     for c in sorted((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
@@ -533,7 +549,7 @@ def join_reruns(calls, reports):
             missing = [c for c in theirs if c["kind"] == "architect" and (c.get("failed") or c.get("empty"))]
             done = sum(1 for c in theirs if c["kind"] == "architect" and not (c.get("failed") or c.get("empty")))
             if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= started[prev] - done
-                    and {key(c) for c in mine} <= {key(c) for c in missing}):
+                    and {key(c) for c in mine} <= {key(c) for c in missing} and not asked(theirs, mine)):
                 moved[g] = prev
                 for c in calls.values():
                     if c["group"] == g:
@@ -835,7 +851,7 @@ def main():
     main_usage = usage_summary(stats)
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
-    join_reruns(calls, reports)
+    join_reruns(calls, reports, steps)
     order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path, earlier, stats.get("tool_ids", ()))

@@ -947,6 +947,89 @@ class BlindDigest(unittest.TestCase):
             "150000")
         self.assertIn("earlier architect reviews in this session: 2 ", out)
 
+    def test_a_reviewer_run_again_after_the_person_spoke_stays_in_its_audit(self):
+        # what the person writes while the reviewers work, or "run it again" after a failure, even one that names the
+        # command, asks for no new review
+        queued = {"type": "queued_command", "prompt": "Also look at the retry code.", "origin": {"kind": "human"}}
+        for said in (entry("user", "Run it again.", "2026-01-01T00:05:30Z"),
+                     entry("user", "The /architect:review hit a 529: run that reviewer again.", "2026-01-01T00:05:30Z"),
+                     {"type": "attachment", "timestamp": "2026-01-01T00:05:30Z", "attachment": queued}):
+            with self.subTest(said=str(said.get("message") or said.get("attachment"))[:60]):
+                out = self.digest([
+                    entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                    reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                    finished("t1", "a8000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"),
+                    finished("t2", "a8000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True),
+                    said,
+                    reviewers("2026-01-01T00:06:00Z", "m2", ("t4", "opus", "architect")),
+                    finished("t4", "a8000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T00:12:00Z")])
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertIn("this review is number 1 in this session, an audit", out)
+                self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                self.assertNotIn("FABLE REPORT", timeline)
+
+    def asked_again(self):
+        """The ways a new review is asked for: the person's command (its own message), or the session's own Skill
+        call, and the text the app loads the skill with, the first time or again."""
+        t = "2026-01-01T01:30:00Z"
+        return {"command": [entry("user", "<command-message>architect:review</command-message>\n<command-name>"
+                                  "/architect:review</command-name>\n<command-args>audit</command-args>", t)],
+                "Skill call": [entry("assistant", [{"type": "tool_use", "id": "s1", "name": "Skill", "input": {
+                                   "skill": "architect:review", "args": "audit"}}], t, "ms"),
+                               entry("user", [{"type": "tool_result", "tool_use_id": "s1",
+                                               "content": "Launching skill: architect:review"}], t)],
+                "skill loaded": [entry("user", "Base directory for this skill: C:\\Users\\Ada Lovelace\\.claude\\"
+                                       "plugins\\cache\\t\\architect\\0.1.32\\skills\\review\n\n# Architect review",
+                                       t, isMeta=True)],
+                "skill loaded again": [entry("user", "Skill /architect:review is already loaded above; instructions "
+                                             "unchanged. Arguments: audit", t)]}
+
+    def test_a_new_review_after_one_whose_reviewer_failed_is_its_own(self):
+        # lifecycle-3: a deep review's second opinion stopped on an API error and the session answered the first
+        # report; a later review with the same description was taken for its rerun, so its reviewer was told it is
+        # review 1 (its ids collided with review 1's) and review 1's report, to follow up, was hidden from it
+        half = [entry("user", "/architect:review deep", "2026-01-01T00:00:00Z"),
+                reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                finished("t2", "a9000000000000002", "API Error: 529 overloaded", "2026-01-01T00:02:00Z", err=True),
+                finished("t1", "a9000000000000001", "## Verdict\nFIRST REVIEW REPORT", "2026-01-01T00:08:00Z"),
+                entry("assistant", "The second opinion stopped on an API error. Executor response: R1.C1 adopt.",
+                      "2026-01-01T00:08:30Z", "m2"),
+                entry("user", "OK, carry on with the rest.", "2026-01-01T00:09:00Z"),
+                entry("assistant", "Done with the rest.", "2026-01-01T01:00:00Z", "m3")]
+        for how, request in self.asked_again().items():
+            with self.subTest(how=how):
+                # the new reviewer, still running, reads the session
+                out = self.digest(half + request + [
+                    reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect"))], "--max-chars", "150000")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("FIRST REVIEW REPORT", out)
+                self.assertNotIn("another reviewer's report in this same review", out)
+
+    def test_a_stopped_audit_leaves_the_work_before_the_next_one_to_its_arbiter(self):
+        # lifecycle-2: the person stopped an audit while its reviewers ran and asked for it again after more work;
+        # the new audit was taken for the stopped one's rerun, and its arbiter's digest hid everything the session
+        # wrote in between, the very work it judges
+        stopped = "[Request interrupted by user for tool use]"
+        before = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                  reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                  finished("t1", "b1000000000000001", stopped, "2026-01-01T00:01:30Z", err=True),
+                  finished("t2", "b1000000000000002", stopped, "2026-01-01T00:01:30Z", err=True),
+                  entry("user", stopped, "2026-01-01T00:01:31Z"),
+                  entry("user", "Not yet: finish the retry logic first.", "2026-01-01T00:02:00Z"),
+                  entry("assistant", "SESSION WORK ONE: retries now back off.", "2026-01-01T00:10:00Z", "m2"),
+                  entry("assistant", "SESSION WORK TWO: the tests pass.", "2026-01-01T00:20:00Z", "m3")]
+        for how, request in self.asked_again().items():
+            with self.subTest(how=how):
+                out = self.digest(before + request + [
+                    reviewers("2026-01-01T01:31:00Z", "m4", ("t4", "fable", "architect"), ("t5", "opus", "architect")),
+                    finished("t4", "b1000000000000004", "## Verdict\nFABLE REPORT", "2026-01-01T01:40:00Z"),
+                    finished("t5", "b1000000000000005", "## Verdict\nOPUS REPORT", "2026-01-01T01:40:01Z")])
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertIn("this review is number 1 in this session, an audit", out)
+                self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                for work in ("SESSION WORK ONE", "SESSION WORK TWO"):
+                    self.assertIn(work, timeline)
+
     def test_a_report_that_quotes_its_footers_tags_reaches_the_arbiter_whole(self):
         # inputs-3, contract-5: a review of hook or digest work quotes `<usage>` or `</result>`, and the report was
         # cut at the quote, its later findings gone
