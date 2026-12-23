@@ -312,12 +312,13 @@ def last_reply(path):
 
 def finished(path):
     """Whether an agent's transcript ends as one that is done: its last reply calls no tool, or only hands its report
-    back. A message then starts it again; to one still working, a message is only read."""
-    last = last_reply(path)
-    content = ((last or {}).get("message") or {}).get("content")
+    back. A message then starts it again; to one still working, a message is only read. A reply's text is written before
+    its tool calls, as a line of its own: only why the reply stopped tells that line from an agent's last."""
+    message = (last_reply(path) or {}).get("message") or {}
+    content = message.get("content")
     calls = [b.get("name") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] \
         if isinstance(content, list) else []
-    return last is not None and all(name == "SubagentHandback" for name in calls)
+    return all(name == "SubagentHandback" for name in calls) if calls else message.get("stop_reason") not in (None, "", "tool_use")
 
 
 def running(path, now):
@@ -360,6 +361,15 @@ def woken(transcript, tool_name, tool_input):
         if to in (os.path.basename(p)[len("agent-"):-len(".jsonl")], agent_meta(p).get("name")):
             return p if finished(p) else None
     return None
+
+
+def waiting_on(transcript, caller):
+    """The files of the agent making a call and of those that started it: none can finish before the call does."""
+    kin = []
+    while caller and f"agent-{caller}.jsonl" not in kin:
+        kin.append(f"agent-{caller}.jsonl")
+        caller = next((agent_meta(p).get("parentAgentId") for p in agent_files(transcript) if p.endswith(os.sep + kin[-1])), None)
+    return kin
 
 
 def outlook(transcript, starts, now):
@@ -425,8 +435,9 @@ def gate(home, sid, transcript, tool, tool_name="Agent", tool_input=None, call_i
         at_work, done, keep = outlook(transcript, budget.get("starts") or [], now)
         kind = kind_of(agent_meta(again) if again else tool_input or {})
         one, rest = expected(kind, done), sum(usd for _, usd in at_work)
-        others = [name for name, _ in at_work if not caller or name != f"agent-{caller}.jsonl"]
-        if others and cost["total"] + rest + one > limit:  # with none at work, one always may start
+        kin = waiting_on(transcript, caller)
+        # with none at work that it could wait for, one always may start
+        if any(name not in kin for name, _ in at_work) and cost["total"] + rest + one > limit:
             return deny(
                 f"Not yet: {said}. {at_work_text(at_work)}, and this "
                 f"one about ${one:.2f}, which could pass the limit. The user needn't decide anything now: wait until some "

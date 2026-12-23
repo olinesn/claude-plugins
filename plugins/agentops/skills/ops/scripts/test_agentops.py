@@ -894,8 +894,9 @@ class AgentOps(unittest.TestCase):
         with open(path, "w") as f:
             f.write(json.dumps(self.reply("m1", "claude-opus-5-6", at, {"output_tokens": int(usd * 50_000)})) + "\n")
         with open(os.path.join(sub, "agent-1.jsonl"), "w") as f:
-            f.write(json.dumps(self.reply("a1", "claude-sonnet-5-6", at, {"output_tokens": int(usd * 50_000)},
-                                          effort="high")) + "\n")
+            reply = self.reply("a1", "claude-sonnet-5-6", at, {"output_tokens": int(usd * 50_000)}, effort="high")
+            reply["message"]["stop_reason"] = "end_turn"
+            f.write(json.dumps(reply) + "\n")
         with open(os.path.join(sub, "agent-1.meta.json"), "w") as f:
             json.dump({"agentType": "redteam:red-team", "description": "Attack: inputs"}, f)
         return path
@@ -1027,7 +1028,8 @@ class AgentOps(unittest.TestCase):
         def says(*tools):
             with open(agent, "a") as f:
                 f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {
-                    "id": "x", "content": [{"type": "tool_use", "name": t} for t in tools]}}) + "\n{\"type\": \"user\"}\n")
+                    "id": "x", "stop_reason": "tool_use" if tools else "end_turn",
+                    "content": [{"type": "tool_use", "name": t} for t in tools]}}) + "\n{\"type\": \"user\"}\n")
         for tools, held in (((), True), (("Bash",), False), (("SubagentHandback",), True)):
             says(*tools)
             for to in ("1", "1 [3fa9c1]"):
@@ -1054,7 +1056,8 @@ class AgentOps(unittest.TestCase):
         """An agent of session s-cost that has cost `usd` so far; done: its last reply calls no tool."""
         path = os.path.join(self.home, ".claude", "projects", "-w", "s-cost", "subagents", f"agent-{name}.jsonl")
         reply = self.reply(name, "claude-opus-5-6", at.strftime("%Y-%m-%dT%H:%M:%SZ"), {"output_tokens": int(usd * 50_000)})
-        reply["message"]["content"] = [] if done else [{"type": "tool_use", "name": "Bash"}]
+        reply["message"].update(content=[{"type": "text", "text": "Done."}] if done else [{"type": "tool_use", "name": "Bash"}],
+                                stop_reason="end_turn" if done else "tool_use")
         with open(path, "w") as f:
             f.write(json.dumps(reply) + "\n")
         with open(path[:-len(".jsonl")] + ".meta.json", "w") as f:
@@ -1118,6 +1121,22 @@ class AgentOps(unittest.TestCase):
         os.utime(meta, (now,) * 2)
         self.assertTrue(costs.running(p, now + 9))
 
+    def test_an_agent_in_the_middle_of_a_reply_is_at_work(self):
+        # its text is written before its tool call, as a line of its own: read as finished, what it had cost so far became
+        # the estimate for its kind (the architect's review of #109, R8.C1)
+        path, at, start = self.limited(23)
+        for n in range(5):
+            p = self.agent_at_work(f"r{n}", 0.1, at, f"Reviewer rubric, P{n}")
+        for stop in ("tool_use", None):
+            reply = self.reply("r4", "claude-opus-5-6", at.strftime("%Y-%m-%dT%H:%M:%SZ"), {"output_tokens": 5_000})
+            reply["message"].update(content=[{"type": "text", "text": "Let me look."}], stop_reason=stop)
+            with open(p, "w") as f:
+                f.write(json.dumps(reply) + "\n")
+            os.utime(p, (at.timestamp(),) * 2)
+            self.assertFalse(costs.finished(p), stop)
+            self.assertIn("5 agents at work, expected to cost about $19.50 more, and this one about $4.00",
+                          start("a", description="Reviewer rubric, P9"))
+
     def test_a_finished_agent_started_again_counts_what_it_will_cost_anew(self):
         path, at, start = self.limited(10)
         p = self.agent_at_work("w", 3, at, "Write it", done=True)
@@ -1136,12 +1155,16 @@ class AgentOps(unittest.TestCase):
         path, at, start = self.limited(1)
         self.assertEqual(start("a", description="Try it"), "")
         self.assertIn("Not yet", start("b", 1, description="Try it"))
-        # an agent that starts its own is no reason to hold them: it can't wait for itself
-        path, at, start = self.limited(1)
-        self.agent_at_work("w", 0.5, at, "Lead")
-        got = costs.gate(os.path.join(self.home, ".agentops"), "s-cost", path, "T", "Agent", {}, "c", caller="w",
-                         now=at.timestamp())
-        self.assertIsNone(got)
+        # an agent that starts its own can't wait for itself, nor for the one that started it (R8.C2)
+        for others, held in (((), False), (("x",), True)):
+            path, at, start = self.limited(1)
+            for name, parent in (("w", None), ("v", "w")) + tuple((x, None) for x in others):
+                p = self.agent_at_work(name, 0.2, at, "Lead")
+                with open(p[:-len(".jsonl")] + ".meta.json", "w") as f:
+                    json.dump({"agentType": "general-purpose", "parentAgentId": parent}, f)
+            got = costs.gate(os.path.join(self.home, ".agentops"), "s-cost", path, "T", "Agent", {}, "c", caller="v",
+                             now=at.timestamp())
+            self.assertEqual(bool(got), held)
 
     def test_what_an_agent_is_expected_to_cost(self):
         kinds = [costs.kind_of({"subagent_type": "general-purpose", "model": "opus", "description": d})
