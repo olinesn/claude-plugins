@@ -55,6 +55,18 @@ class Claims(unittest.TestCase):
         self.assertEqual(self.claim(*mine, "inputs-c1, inputs-c2")[0], 0)
         self.assertEqual(self.claim("contract", "store.py:save", "x", "--new", "names none")[0], 3)
 
+    def test_the_same_cause_named_by_another_function_is_shown(self):
+        # the second trial: a setting overwritten in save() and lost in load() was claimed once in each
+        self.claim("inputs", "store.py:load", "a user's own saved_at is popped")
+        self.claim("inputs", "other.py:load", "x")
+        code, out = self.claim("contract", "store.py:save", "save overwrites a user's saved_at")
+        self.assertEqual(code, 0)
+        self.assertIn("elsewhere in this file:\n- inputs-c1 [being proved] store.py:load: a user's own saved_at is popped", out)
+        self.assertNotIn("other.py", out)
+        self.assertIn("drop contract-c1 --why", out)
+        self.run_it("drop", "contract-c1", "--why", "same as inputs-c1")
+        self.assertNotIn("contract-c1", self.claim("contract", "store.py:delete", "y")[1])
+
     def test_what_held_up_is_shown_and_stands_in_nobodys_way(self):
         self.claim("inputs", "a.py:f", "NaN gets through")
         self.assertIn("dropped: the caller checks it", self.run_it("drop", "inputs-c1", "--why", "the caller checks it")[1])

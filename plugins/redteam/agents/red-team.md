@@ -33,7 +33,7 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
    ```
    claim --lens <your lens> --at <file>:<function> --cause "<the root cause, in one sentence>"
    ```
-   - **Claimed:** go on and prove it. When it's proven, `proven <claim> --finding <your finding's id>`. When it holds up after all, `drop <claim> --why "<why it holds>"`, so nobody tries it again.
+   - **Claimed:** it also lists the claims elsewhere in that file. If one of them is your root cause seen from another function (a value written in one and lost in the other, say), drop yours and go on to your next idea. Otherwise prove it. When it's proven, `proven <claim> --finding <your finding's id>`. When it holds up after all, `drop <claim> --why "<why it holds>"`, so nobody tries it again.
    - **Refused (exit 3):** it prints who has a claim there, and on what. If yours has the same root cause, leave it, even if your lens reaches it another way, and go on to your next idea. If it's a different cause in the same place, claim it again with `--not <the ids it prints> --new "<what makes it different>"`: one function can hold several bugs. If it refuses again, somebody has claimed something there since: read that one too.
    - **Any other failure of the command:** carry on without it, and say so in your summary with what it printed.
    - Read the code and form your own ideas first. The list is for checking an idea you have, not for getting one, and it says nothing about where bugs aren't.

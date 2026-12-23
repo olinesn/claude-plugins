@@ -8,7 +8,8 @@
     claims.py <folder> list [--at src/server.py]
 
 An attacker claims an idea before it writes the reproducer. `claim` answers:
-  exit 0  it's yours: prints the claim's id, and what was already tried there and held up
+  exit 0  it's yours: prints the claim's id, what was already tried there and held up, and the other claims in that file:
+          two attackers can name different functions for one cause, and then the later one drops its claim
   exit 3  somebody has a claim at that place, open or proven: prints them. The same cause: leave it and go on to your
           next idea. Another one: claim it again with --not, the ids of all of them, and --new, what makes it different.
           A claim made there since you looked isn't among those ids, so it is shown to you before yours counts
@@ -133,6 +134,11 @@ def main():
             tried = [x for x in there if x["state"] == "dropped"]
             if tried:
                 print("tried there before, and given up:\n" + "\n".join(map(line, tried)))
+            near = [x for x in claims if x not in there and x["state"] != "dropped" and place(x["at"])[0] == place(a.at)[0]]
+            if near:
+                print("elsewhere in this file:\n" + "\n".join(map(line, near)))
+                print(f"If one of these is your root cause under another name, drop yours: drop {c['id']} --why \"same as "
+                      "<that claim>\".")
             return 0
         c = next((c for c in claims if c["id"] == a.id), None)
         if c is None:
