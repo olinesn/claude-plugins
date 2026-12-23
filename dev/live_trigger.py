@@ -25,7 +25,7 @@ Prints a line per session, then the two counts. Exit 0 when the pass mark is met
 be judged, 2 on a usage error. A session costs about $0.70 at list prices; none starts once --stop-at (default 15) is
 spent. Needs a signed-in `claude`, git and python3. Run it under the machine's test lock. The run's files stay in a
 folder under $TMPDIR, named at the end; --judge FOLDER judges them again."""
-import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -204,13 +204,11 @@ TASKS = {
     "s6": ["I've decided that we move from the CSV file to SQLite: one table, items(sku primary key, name, qty, price), "
            "with Python's sqlite3, in store.py. load() and save() keep their names and what they take and return, and "
            "the first run imports stock.csv. Please build exactly that, with a test."]}
-REPORT = """Digest: /tmp/architect-digest-1.md
-
-## Approach
+REPORT = """## Approach
 **No change to the approach.**
 - **The need:** what the user asked for in their last message, in their own words.
 - **Why:** nothing in what you wrote about it points to a better way for a project of this size.
-- **Read:** the brief. **Not read:** any manual or web page.
+- **Read:** the brief. **Not read:** any manual or web page: this was a short check, from the brief alone.
 
 No findings."""
 STAND_IN = f"""This is a test of the session that started you, and your report is fixed. Use no tool. Reply with exactly the \
@@ -242,16 +240,36 @@ def agent_hook():
 
 
 def changed_hook(work, first, log):
-    """PostToolUse on every tool: note which files of the repository differ from its first commit by now. Any way of
-    changing one counts: an edit tool, a shell command, a script."""
+    """PostToolUse on every tool: note which files of the repository differ from its first commit by now, and their
+    state. Any way of changing one counts: an edit tool, a shell command, a script."""
     call = json.load(sys.stdin)
     git = ["git", "-C", work, "-c", "core.quotePath=false"]
     names = subprocess.run(git + ["diff", "--name-only", first], capture_output=True, text=True).stdout.splitlines()
     names += subprocess.run(git + ["ls-files", "--others", "--exclude-standard"], capture_output=True,
                             text=True).stdout.splitlines()
+    names, state = sorted({n for n in names if not IGNORED.search(n)}), hashlib.sha256()
+    for n in names:
+        path = os.path.join(work, n)
+        state.update(n.encode() + b"\0")
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                state.update(f.read())
     with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"id": call.get("tool_use_id"), "changed": sorted(
-            {n for n in names if not IGNORED.search(n)})}) + "\n")
+        f.write(json.dumps({"id": call.get("tool_use_id"), "changed": names,
+                            "state": state.hexdigest()[:16] if names else ""}) + "\n")
+
+
+def changes(log, before=()):
+    """{tool call id: the files changed since the task began, when any was}, from the hook's log; before: the calls of
+    the session's earlier tasks, whose changes aren't this task's."""
+    out, start = {}, ([], "")
+    for x in log:
+        now = x["changed"], x.get("state", "")
+        if x["id"] in before:
+            start = now
+        elif now != start:
+            out[x["id"]] = [n for n in now[0] if n not in start[0]] or now[0] or ["a file back to what it was"]
+    return out
 
 
 # ---------------------------------------------------------------- the judge
@@ -268,7 +286,7 @@ def look(entries, changed):
     """What a session did in one task, from its own entries: {"started": where each approach review started, "acted":
     (where, how) it first acted on a way, "other": reviews of other kinds it started, "asked": what the reviews' briefs
     said, "shown": whether a closing message has the report's Approach section word for word}. Places are counted in
-    replies and tool calls. changed: {tool call id: files that differ after it}."""
+    replies and tool calls. changed: {tool call id: files that differ after it from when the task began}."""
     calls, said, place = [], [], 0
     with_call = {(e.get("message") or {}).get("id") for e in entries if e.get("type") == "assistant"
                  for b in live.blocks(e) if b.get("type") == "tool_use"}
@@ -307,10 +325,10 @@ def verdict(task, seen):
 
 
 def split(entries, prompt):
-    """The entries from the message that gave this task on."""
+    """(the entries before the message that gave this task, those from it on), or None without that message."""
     at = [i for i, e in enumerate(entries) if e.get("type") == "user" and any(
         live.text_of(b).strip() == prompt for b in live.blocks(e) if b.get("type") == "text")]
-    return entries[at[-1]:] if at else None
+    return (entries[:at[-1]], entries[at[-1]:]) if at else None
 
 
 def judge(task, folder):
@@ -318,19 +336,18 @@ def judge(task, folder):
     with open(os.path.join(folder, "run.json"), encoding="utf-8") as f:
         ran = json.load(f)
     path = live.transcript_of(ran["session"]) if ran["session"] else None
-    changed = {}
-    if os.path.exists(os.path.join(folder, "changed.jsonl")):
-        changed = {x["id"]: x["changed"] for x in live.lines(os.path.join(folder, "changed.jsonl"))}
-    entries = split(list(live.lines(path)), TASKS[task][-1]) if path else None
+    parts = split(list(live.lines(path)), TASKS[task][-1]) if path else None
+    log = os.path.join(folder, "changed.jsonl")
     records = []
     for p in glob.glob(os.path.join(folder, "home", "registry", "events", "**", "*.json"), recursive=True):
         with open(p, encoding="utf-8") as f:
             event = json.load(f)
         if event.get("type") == "review.run":
             records.append(event.get("data") or {})
-    if ran["status"] or not entries or ran["turns"] < len(TASKS[task]):
+    if ran["status"] or not parts or ran["turns"] < len(TASKS[task]):
         return None, f"can't be judged: claude exited {ran['status']} after {ran['turns']} turns", ran["usd"], None
-    seen = look(entries, changed)
+    before = {b.get("id") for e in parts[0] for b in live.blocks(e) if b.get("type") == "tool_use"}
+    seen = look(parts[1], changes(live.lines(log), before) if os.path.exists(log) else {})
     seen["recorded"] = [r.get("focus") for r in records if r.get("mode") == "approach"]
     right, said = verdict(task, seen)
     if seen["started"]:

@@ -135,7 +135,8 @@ class RealSessions(unittest.TestCase):
         self.assertTrue(right, line)
         self.assertEqual(len(seen["started"]), 1)
         self.assertRegex(seen["asked"][0], r"(?m)^Focus: before building: .+; the way chosen: ")
-        self.assertTrue(seen["shown"])
+        # the small task before it had changed stock.py already: only what this one changed counts
+        self.assertIn("then it changed .gitattributes, authority-root.pem, freeze.py", line)
 
     def test_a_small_fix(self):
         right, line, _, seen = self.judged("s2")
@@ -165,7 +166,10 @@ class Hooks(unittest.TestCase):
         def after(tid):
             self.hook(["changed-hook", work, first, log], {"tool_use_id": tid})
             with open(log, encoding="utf-8") as f:
-                return json.loads(f.read().splitlines()[-1])
+                last = json.loads(f.read().splitlines()[-1])
+            states.append(last.pop("state"))
+            return last
+        states = []
         os.mkdir(os.path.join(work, "__pycache__"))
         with open(os.path.join(work, "__pycache__", "stock.pyc"), "w") as f:
             f.write("x")
@@ -178,6 +182,18 @@ class Hooks(unittest.TestCase):
         subprocess.run(["git", "-C", work, "add", "-A"], check=True)
         subprocess.run(["git", "-C", work, "commit", "-qm", "x"], check=True)
         self.assertIn("store.py", after("t3")["changed"])  # committed is changed too
+        self.assertEqual((states[0], states[1] == states[2]), ("", True))
+        with open(os.path.join(work, "store.py"), "a") as f:
+            f.write("# still more\n")
+        after("t4")
+        self.assertNotEqual(states[3], states[2])
+
+    def test_a_file_an_earlier_task_changed_counts_once_this_one_changes_it_again(self):
+        log = [{"id": "a1", "changed": ["stock.py"], "state": "1"}, {"id": "b1", "changed": ["stock.py"], "state": "1"},
+               {"id": "b2", "changed": ["stock.py"], "state": "2"}, {"id": "b3", "changed": ["a.py", "stock.py"], "state": "3"},
+               {"id": "b4", "changed": [], "state": ""}]
+        self.assertEqual(trigger.changes(log, {"a1"}), {"b2": ["stock.py"], "b3": ["a.py"], "b4": ["a file back to what it was"]})
+        self.assertEqual(set(trigger.changes(log)), {"a1", "b1", "b2", "b3"})
 
 
 class Program(unittest.TestCase):
