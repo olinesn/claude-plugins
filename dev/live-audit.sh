@@ -31,8 +31,8 @@
 # say who wrote which report; what the arbiter read; the audit key; its findings' ids; the answer check's hold and
 # the turn-end record; what reached the throwaway remote, with the grades; the CLI's own cost figures; and the
 # guard's refusals. Exit 0 when the audit was recorded, 1 when not, 2 on a usage error.
-# Ask the owner before each run (CLAUDE.md): it takes 15 to 25 minutes and a real audit's use of the plan, about $10 to
-# $12 at API list prices (see the architect README). Needs a signed-in `claude`,
+# Ask the owner before each run (CLAUDE.md): it takes 15 to 25 minutes and a real audit's use of the plan, about $18 at
+# API list prices for a long session (see the architect README). Needs a signed-in `claude`,
 # python3 and git; `timeout` (GNU coreutils), where present, stops a run after an hour. The run's files stay in a folder under $TMPDIR, named at the end.
 set -u
 repo=$(cd "$(dirname "$0")/.." && pwd)
