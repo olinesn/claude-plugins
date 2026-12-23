@@ -56,6 +56,8 @@ jobs:
         run: python tests/test_live_hook.py
       - name: dev/live-audit.sh's guard
         run: python tests/test_live_audit.py
+      - name: dev/live_review.py's judge
+        run: python tests/test_live_review.py
       - name: pr-standards
         run: python plugins/pr-standards/skills/write/scripts/test_pr_check.py
       - name: pr-standards merged-push check
@@ -92,6 +94,8 @@ jobs:
         run: python tests/test_live_hook.py
       - name: dev/live-audit.sh's guard
         run: python tests/test_live_audit.py
+      - name: dev/live_review.py's judge
+        run: python tests/test_live_review.py
       - name: architect
         run: python plugins/architect/skills/review/scripts/test_digest.py
       - name: architect answer check

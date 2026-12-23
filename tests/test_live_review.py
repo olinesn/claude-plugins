@@ -1,0 +1,123 @@
+"""dev/live_review.py's judge: a review that did every step of its mode passes, and one that skipped a step fails.
+
+A live check has to fail when what it checks doesn't happen (23 December 2026: one exited 0 although what it checked
+never happened). Each fault here is one step of the review skill left out or done wrong.
+
+Run: python tests/test_live_review.py
+"""
+import copy
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "dev"))
+import live_review as live  # noqa: E402
+
+QUICK = "Mode: quick (at most three findings; none about model or effort unless critical)"
+SPENT = {"write": 0.0, "read": 0.0, "output": 0.0, "calls": 1, "first": 1, "total": 0.0}
+
+
+def agent(kind, model, effort, prompt, reply="m2", **more):
+    return ("Agent", dict({"subagent_type": f"architect:{kind}", "model": model, "effort": effort, "prompt": prompt},
+                          **more), "## Verdict\nfine", reply)
+
+
+def bash(command, result="", reply="m1"):
+    return ("Bash", {"command": command}, result, reply)
+
+
+def facts(calls, record, said="**Executor response**\n- **R1.C1: adopt.**\n- R1.S1: decline, it runs once."):
+    findings = [{"id": "R1.C1"}, {"id": "R1.S1"}]
+    return {"calls": calls, "said": [(len(calls), said)], "loaded": 1, "session": SPENT, "agents": [SPENT],
+            "records": [dict({"findings": findings}, **record)]}
+
+
+class Judge(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        digest = os.path.join(tmp.name, "arbiter-digest-1.md")
+        with open(digest, "w") as f:
+            f.write("## Reviewer A\nquoted in the timeline\n\n# Reports to judge\n\n"
+                    "## Reviewer A\nx\n## Reviewer B\nx\n## Reviewer C\nx\n")
+        read = bash('cat header 2>/dev/null; date +%s; cat "/p/deep-and-audit.md"', "17")
+
+        def pair(**more):
+            return [agent("architect", m, "high", "Mode: deep\nReview id: 17\nFocus: x", **more)
+                    for m in ("fable", "opus")]
+
+        def outside(mode):
+            return bash(f"python3 /p/outside_opinion.py --mode {mode} --review 17", "a crash while it writes", "m2")
+        self.good = {
+            "quick": facts([agent("architect", "sonnet", "medium", QUICK)], {"mode": "quick"}),
+            "standard": facts([agent("architect", "opus", "high", "Mode: standard\nFocus: x")], {"mode": "standard"}),
+            "deep": facts([read, *pair(), outside("deep")], {"mode": "deep", "second_opinion": {"model": "opus"}},
+                          "**Second opinion**\n**Outside opinion**\n**Executor response**\nR1.C1: adopt. R1.S1: adopt."),
+            "audit": facts([
+                read, *pair(description="Audit reviewer"), outside("audit"),
+                bash("python3 /p/digest.py --arbiter --review 17", f"wrote {digest} (9 steps)", "m3"),
+                agent("arbiter", "fable", "xhigh", f"Digest: {digest}\nMode: audit\nReview id: 17", "m4"),
+                bash("python3 /p/digest.py --audit-key --review 17",
+                     "Reviewer A: model opus\nReviewer B: the outside opinion\nReviewer C: model fable", "m5")],
+                {"mode": "audit", "grades": [{}, {}, {}]})}
+
+    def test_a_review_that_did_every_step_passes(self):
+        for mode, f in self.good.items():
+            self.assertEqual(live.problems(mode, f), [], mode)
+
+    def fails(self, mode, words, change):
+        f = copy.deepcopy(self.good[mode])
+        change(f)
+        self.assertIn(words, "\n".join(live.problems(mode, f)), f"{mode}: {words}")
+
+    def test_a_missing_step_fails(self):
+        def drop(i):
+            return lambda f: f["calls"].pop(i)
+
+        def edit(i, key, old, new):
+            def change(f):
+                f["calls"][i][1][key] = f["calls"][i][1][key].replace(old, new)
+            return change
+
+        def result(i, old, new):
+            def change(f):
+                n, inp, out, reply = f["calls"][i]
+                f["calls"][i] = (n, inp, out.replace(old, new), reply)
+            return change
+
+        def silent(f):
+            f["said"] = [(0, f["said"][0][1])]  # said before the last call, not in the closing message
+        for mode in self.good:
+            self.fails(mode, "no Executor response", silent)
+            self.fails(mode, "doesn't answer R1.S1", lambda f: f.update(said=[(len(f["calls"]),
+                                                                               "Executor response R1.C1: adopt")]))
+            self.fails(mode, "0 review records", lambda f: f.update(records=[]))
+        for mode in ("quick", "standard"):
+            self.fails(mode, "never needs", lambda f: f["calls"].insert(0, bash("cat /p/deep-and-audit.md")))
+            self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
+                       else edit(0, "effort", "high", "low"))
+        self.fails("quick", "lacks quick's limits", edit(0, "prompt", " (at most", " (up to"))
+        self.fails("quick", "4 findings", lambda f: f["records"][0].update(
+            findings=[{"id": f"R1.C{n}"} for n in range(4)]))
+        self.fails("quick", "model advice", lambda f: f["records"][0].update(findings=[{"id": "R1.M1"}]))
+        self.fails("deep", "no Second opinion", lambda f: f.update(said=[(len(f["calls"]), "Executor response")]))
+        for mode in ("deep", "audit"):
+            self.fails(mode, "wasn't read before", drop(0))
+            self.fails(mode, "the reviewers aren't the mode's", drop(1))
+            self.fails(mode, "one review id", edit(2, "prompt", "Review id: 17\n", ""))
+            self.fails(mode, "one review id", edit(3, "command", "--review 17", "--review 18"))
+            self.fails(mode, "outside opinion didn't run", result(3, "a crash while it writes", "off"))
+            self.fails(mode, "in one message", lambda f: f["calls"].__setitem__(1, f["calls"][1][:3] + ("m9",)))
+        self.fails("audit", "one review id", edit(5, "prompt", "Review id: 17", "Review id: 16"))
+        self.fails("audit", "0 arbiter calls", drop(5))
+        self.fails("audit", "no arbiter's digest", drop(4))
+        self.fails("audit", "descriptions differ", edit(1, "description", "Audit", "Fable"))
+        self.fails("audit", "the key named", result(6, "Reviewer C", "C"))
+        self.fails("audit", "key wasn't asked for", lambda f: f["calls"].insert(1, f["calls"].pop(6)))
+        self.fails("audit", "three grades", lambda f: f["records"][0].pop("grades"))
+
+
+if __name__ == "__main__":
+    unittest.main()

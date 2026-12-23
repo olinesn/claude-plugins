@@ -2514,12 +2514,27 @@ class BlindDigest(unittest.TestCase):
             self.assertIn("executor responses at none", out)
 
     def test_the_skill_gives_every_call_of_a_review_its_id(self):
-        with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
-            skill = f.read()
-        self.assertEqual(skill.count("\n   Review id: <the review's id"), 2)  # the reviewers' brief and the arbiter's
+        # in deep-and-audit.md, which holds the steps only those two modes have
+        skill, more = self.skill_files()
+        self.assertEqual(more.count("\n   Review id: <the review's id"), 2)  # the reviewers' brief and the arbiter's
         for command in ("outside_opinion.py --mode <deep or audit> --review <id>", "digest.py --arbiter --review <id>",
                         "digest.py --audit-key --review <id>"):
-            self.assertIn(command, skill)
+            self.assertIn(command, more)
+        # the one command that prints the header, the id and that file; its ${...} is filled in only in SKILL.md
+        self.assertIn('date +%s; cat "${CLAUDE_SKILL_DIR}/deep-and-audit.md"', skill)
+        self.assertNotIn("${", more)
+
+    def test_a_quick_review_loads_nothing_only_deep_and_audit_need(self):
+        # SKILL.md is loaded whole in every mode, each time the skill is called: 17,989 characters before the split
+        skill, _ = self.skill_files()
+        for text in ("Review id:", "outside_opinion.py", "--arbiter", "--audit-key", '"grades"', "architect:arbiter"):
+            self.assertNotIn(text, skill)
+        self.assertLess(len(skill.split("\n---\n", 1)[1]), 11000)
+
+    def skill_files(self):
+        for name in ("SKILL.md", "deep-and-audit.md"):
+            with open(os.path.join(HERE, "..", name), encoding="utf-8") as f:
+                yield f.read()
 
 
 PLUGINS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))

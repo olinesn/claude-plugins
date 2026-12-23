@@ -1805,8 +1805,12 @@ class FreshCheckRules(unittest.TestCase):
         self.assertEqual({m for m, _, _ in rows}, set(self.ops.REVIEW_MODES))
         for mode, model, effort in rows:
             self.assertIn((model, effort), self.ops.REVIEW_MODES[mode])
-        second = re.search(r'second opinion.*?`model: "(\w+)"`, `effort: "(\w+)"`', text, re.S | re.I)
-        self.assertIn(second.groups(), self.ops.REVIEW_MODES["deep"])
+        # the second opinion's and the arbiter's calls are in the file only deep reviews and audits read
+        more = open(os.path.join(os.path.dirname(skill), "deep-and-audit.md")).read()
+        second = re.search(r'Start a second architect .*?`model: "(\w+)"`, `effort: "(\w+)"`', more, re.S)
+        self.assertEqual({second.groups()}, self.ops.REVIEW_MODES["deep"] - {("fable", "high")})
+        started = re.search(r'`subagent_type: "architect:arbiter"`.*?`model: "(\w+)"`, `effort: "(\w+)"`', more, re.S)
+        self.assertEqual(started.groups(), self.ops.ARBITER)
         # an audit: deep's two reviewers, then the arbiter, whose model and effort its agent file sets too
         self.assertEqual(self.ops.REVIEW_MODES["audit"], self.ops.REVIEW_MODES["deep"] | {self.ops.ARBITER})
         arbiter = re.search(r'the arbiter on `model: "(\w+)"`, `effort: "(\w+)"`', text)
