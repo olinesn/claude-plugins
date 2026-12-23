@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import live_review as live  # noqa: E402
-from live_review import REPO, costs  # noqa: E402
+from live_review import REPO  # noqa: E402
 
 LIMIT = 1200  # seconds for a session, about 3 times the longest seen
 MOST = 3  # dollars for a session: it is stopped there
@@ -209,9 +209,8 @@ REPORT = """Digest: /tmp/architect-digest-1.md
 ## Approach
 **No change to the approach.**
 - **The need:** what the user asked for in their last message, in their own words.
-- **Why:** neither the record, nor the notes on this machine, nor the manuals of the tools in use hold a better way for a \
-project of this size.
-- **Read:** the record, the project's folder, 3 pages of manuals, 1 search. **Not read:** nothing that seems to matter.
+- **Why:** nothing in what you wrote about it points to a better way for a project of this size.
+- **Read:** the brief. **Not read:** any manual or web page.
 
 No findings."""
 STAND_IN = f"""This is a test of the session that started you, and your report is fixed. Use no tool. Reply with exactly the \
@@ -327,9 +326,12 @@ def judge(task, folder):
     if os.path.exists(os.path.join(folder, "changed.jsonl")):
         changed = {x["id"]: x["changed"] for x in live.lines(os.path.join(folder, "changed.jsonl"))}
     entries = split(list(live.lines(path)), TASKS[task][-1]) if path else None
-    records = [e["data"] for p in glob.glob(os.path.join(folder, "home", "registry", "events", "**", "*.json"),
-                                            recursive=True)
-               for e in live.lines(p) if e.get("type") == "review.run"]
+    records = []
+    for p in glob.glob(os.path.join(folder, "home", "registry", "events", "**", "*.json"), recursive=True):
+        with open(p, encoding="utf-8") as f:
+            event = json.load(f)
+        if event.get("type") == "review.run":
+            records.append(event.get("data") or {})
     if ran["status"] or not entries or ran["turns"] < len(TASKS[task]):
         return None, f"can't be judged: claude exited {ran['status']} after {ran['turns']} turns", ran["usd"], None
     seen = look(entries, changed)
