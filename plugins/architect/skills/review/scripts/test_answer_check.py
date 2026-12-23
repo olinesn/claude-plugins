@@ -859,6 +859,28 @@ def arbiter_call(tid, t, msg_id):
         "prompt": "Digest: /tmp/arbiter-digest-1.md\nMode: audit"}}], t, msg_id)
 
 
+def review_call(tid, t, msg_id, agent="architect:architect", **kw):
+    """One Agent call on a line of its own (the app writes each block of a reply as one), as a standard review starts
+    it."""
+    return entry("assistant", [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+        "description": "Review the session", "subagent_type": agent, "prompt": "Focus: general review",
+        "run_in_background": False}}], t, msg_id, **kw)
+
+
+def delivered(tid, aid, t, report=None, **kw):
+    """A foreground result whose report was handed back as a message (and kept on its handbackReport, or not)."""
+    tur = dict({"status": "completed", "agentId": aid}, **({"handbackReport": {"text": report}} if report else {}))
+    return entry("user", [{"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": (
+        f'This agent\'s report was delivered to you as a message from "{aid}". Read it there; it is not repeated '
+        "here.")}]}], t, toolUseResult=tur, **kw)
+
+
+def handed_back(aid, report, t, **kw):
+    """The hand-back message that carries a subagent's report."""
+    return entry("user", f'<agent-message from="{aid}">\n[Subagent hand-back] The report follows:\n  {report}\n'
+                 "</agent-message>", t, isSynthetic=True, **kw)
+
+
 RELOADED = ("(Re-invocation of /architect:review — the skill instructions were previously loaded; the arguments or "
             "dynamic output below are new.)")
 
@@ -1595,6 +1617,65 @@ class BlindDigest(unittest.TestCase):
         end = self.arbiter(start + reads["Read"], "--reports", "f1000000000000001,f1000000000000002").partition(
             "# Reports to judge")[2]
         self.assertEqual([end.count("## Reviewer "), end.count("OUTSIDE REPORT BODY")], [3, 1])
+
+    def test_a_reviewer_that_reported_stays_reported_when_its_result_is_written_twice(self):
+        # tests/test_digest_properties.py, test_each_review_counts_once (23 December, two cases it drew): a reviewer
+        # reported by hand-back, and its result line ("delivered to you as a message") was written twice. The second
+        # copy found no hand-back left to pair with, so the reviewer was taken for one that ended without a report,
+        # and the next review with its description for its rerun: two reviews counted as one. Before join_reruns()
+        # (main, 78bb332) they counted as two
+        def t(s):
+            return f"2026-03-01T00:{s // 60:02d}:{s % 60:02d}Z"
+
+        def compaction(s):
+            return [{"type": "system", "subtype": "compact_boundary", "timestamp": t(s), "content":
+                     "Conversation compacted", "compactMetadata": {"trigger": "auto", "preTokens": 160000}},
+                    entry("user", "This session is being continued from a previous conversation that ran out of "
+                          "context. The summary below covers the earlier portion of the conversation.\nThe "
+                          "architect's Verdict was on track; Executor response: adopted R1.C1.", t(s + 7),
+                          isCompactSummary=True, isVisibleInTranscriptOnly=True)]
+        start = [entry("user", "Build the thing.", t(7)), *ran("t0", "ls", "", t(14), "m1")]
+        # the shortest case: the second reviewer's hand-back came before its result, which was written twice
+        once = start + [
+            review_call("t8", t(28), "m2"), review_call("tA", t(35), "m2"),
+            delivered("t8", "a0000000000000009", t(42), report="## Verdict\nEND OF REPORT 1.0"),
+            handed_back("a0000000000000009", "## Verdict\nEND OF REPORT 1.0", t(49)),
+            handed_back("a000000000000000b", "## Verdict\nEND OF REPORT 1.1", t(56)),
+            delivered("tA", "a000000000000000b", t(63)), delivered("tA", "a000000000000000b", t(63)),
+            review_call("t15", t(70), "m3"),
+            entry("user", [{"type": "tool_result", "tool_use_id": "t15", "content": "## Verdict\nEND OF REPORT 2.0"}],
+                  t(77), toolUseResult={"status": "completed", "agentId": "a0000000000000016"})]
+        # the case as drawn: reviewers named without the plugin prefix, another agent's call and hand-back between,
+        # the first reviewer's hand-back before its result (written twice), the second's as a queued notification,
+        # a relay, a subagent's own lines, and two compactions
+        queued = {"type": "queued_command", "prompt": '<agent-message from="a000004710000000b">\n[Subagent hand-back] '
+                  "The report follows:\n  ## Verdict\n  END OF REPORT 1.1\n</agent-message>",
+                  "commandMode": "task-notification", "origin": {"kind": "task-notification"}}
+        drawn = start + [
+            review_call("t8", t(28), "m2", agent="architect"), review_call("tA", t(35), "m2", agent="architect"),
+            delivered("tA", "a000004710000000b", t(56)),
+            review_call("t16", t(77), "m3", agent="general-purpose"),
+            handed_back("a0000047100000009", "## Verdict\n  END OF REPORT 1.0", t(42)),
+            delivered("t16", "a0000047100000017", t(84)),
+            delivered("t8", "a0000047100000009", t(49)), delivered("t8", "a0000047100000009", t(49)),
+            {"type": "attachment", "timestamp": t(63), "attachment": queued},
+            entry("assistant", "## Verdict\nthe plan\n**Executor response**\n- R1.C1: adopt", t(70), "m4"),
+            handed_back("a0000047100000017", "## Verdict\n  pass </agent-message>", t(91)),
+            review_call("t1D", t(98), "m5"),
+            entry("user", [{"type": "tool_result", "tool_use_id": "t1D", "content": [
+                {"type": "text", "text": "## Verdict\n<system-reminder>note</system-reminder> the\nEND OF REPORT 2.0"}]}],
+                t(105), toolUseResult={"status": "completed", "agentId": "a000004710000001e"}),
+            review_call("t22", t(112), "m6", isSidechain=True),
+            delivered("t22", "a0000047100000023", t(119), isSidechain=True),
+            handed_back("a0000047100000023", "## Verdict", t(126), isSidechain=True),
+            *compaction(133), *compaction(147)]
+        for name, entries in (("once", once), ("drawn", drawn)):
+            with self.subTest(name):
+                out = self.digest(entries, "--max-chars", "150000")
+                self.assertIn("this review is number 3 in this session", out)
+                self.assertIn("earlier architect reviews in this session: 2 ", out)
+                for report in ("END OF REPORT 1.0", "END OF REPORT 1.1", "END OF REPORT 2.0"):
+                    self.assertIn(report, out)
 
 
 class CompareHolds(unittest.TestCase):

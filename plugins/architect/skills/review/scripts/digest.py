@@ -582,7 +582,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                     if outside or (review and "Verdict" in text):
                         add_report(dt, text, call)
                     else:
-                        if review:
+                        # a reviewer whose report is already a step stays reported: its result line written again
+                        # (the app can write one twice) doesn't make it one that ended without a report, which the
+                        # next review with its description would be taken to rerun
+                        if review and aid not in reported:
                             waiting[aid] = call  # its report may still arrive as a hand-back message
                             # until it does, a call that finished without one may be started again
                             call["empty"] = meta.get("status") != "async_launched"
