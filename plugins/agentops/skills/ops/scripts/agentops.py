@@ -872,8 +872,9 @@ def told(key, newest):
 
 
 def stale_notice(sid, shown=5):
-    """What to tell the user about plugin updates that open sessions don't run yet, or None. This session's own is
-    said once per update in this session; the other sessions', once per update on this machine."""
+    """What to tell the user about plugin updates that open sessions don't run yet, or None. Each session says its
+    own and the other sessions' once per update: a machine-wide "already said" would be used up by whichever
+    session prompted first, a headless one the user never reads included."""
     updates = plugin_updates()
     mine, others = [], []
     for s in open_sessions():
@@ -888,7 +889,7 @@ def stale_notice(sid, shown=5):
     if mine and told(f"own-{sid}", max(u[2] for u in mine)):
         out.append("this session started before these plugin updates, so it still runs the older versions: "
                    f"{versions(mine)}. Start a new session to use them (the app needn't be relaunched).")
-    if others and told("others", max(u[2] for _, missed in others for u in missed)):
+    if others and told(f"others-{sid}", max(u[2] for _, missed in others for u in missed)):
         names = [session_label(s) for s, _ in others]
         more = f", and {len(names) - shown} more" if len(names) > shown else ""
         out.append(f"{len(names)} other open session(s) also run older plugins: "
@@ -978,7 +979,10 @@ def cmd_hook(a):
         try:
             notice = stale_notice(data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
             if notice:
-                print(json.dumps({"systemMessage": notice}))
+                # systemMessage is the app's own line; an app that doesn't show it still gets it from the session
+                print(json.dumps({"systemMessage": notice, "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": f"Tell the user this in one short line, then answer them: {notice}"}}))
         except Exception as e:
             with open(log, "a") as f:
                 f.write(f"{iso()} prompt stale error: {type(e).__name__}: {e}\n")

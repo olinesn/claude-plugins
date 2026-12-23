@@ -1496,7 +1496,12 @@ class StalePlugins(unittest.TestCase):
         r = subprocess.run([sys.executable, TOOL, "hook", "prompt"], input=json.dumps({"session_id": sid}),
                            capture_output=True, text=True, encoding="utf-8", env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)["systemMessage"] if r.stdout else None
+        if not r.stdout:
+            return None
+        answer = json.loads(r.stdout)
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn(answer["systemMessage"], answer["hookSpecificOutput"]["additionalContext"])
+        return answer["systemMessage"]
 
     def test_a_session_behind_is_told_once_per_update(self):
         self.installed(agentops=("0.1.2", 20), fuzz=("0.1.0", 5))
@@ -1509,7 +1514,7 @@ class StalePlugins(unittest.TestCase):
         self.installed(agentops=("0.1.3", 30), fuzz=("0.1.0", 5))
         self.assertIn("agentops 0.1.3", self.prompt("old"))
 
-    def test_other_open_sessions_are_named_once_on_the_machine(self):
+    def test_other_open_sessions_are_named_once_per_session(self):
         self.installed(agentops=("0.1.2", 20))
         self.session("new", 40)
         self.session("newer", 45)
@@ -1523,7 +1528,8 @@ class StalePlugins(unittest.TestCase):
         self.assertIn("and 2 more", said)
         self.assertNotIn("this session", said)
         self.assertNotIn("closed one", said)
-        self.assertIsNone(self.prompt("newer"))  # already said on this machine
+        self.assertIsNone(self.prompt("new"))  # already said in this session
+        self.assertIn("7 other open session(s)", self.prompt("newer"))  # one session's prompt doesn't use it up
         r = subprocess.run([sys.executable, TOOL, "stale"], capture_output=True, text=True, encoding="utf-8",
                            env=self.env)
         self.assertEqual(r.stdout.count("without agentops 0.1.2"), 7, r.stdout + r.stderr)

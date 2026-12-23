@@ -38,10 +38,11 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 A session loads its plugins when its process starts and keeps those versions until it ends, so a long-running session misses later updates. On each prompt the plugin compares when the running sessions started (Claude Code's `~/.claude/sessions/`) with when each user-scope plugin was last installed or updated (`installed_plugins.json`), with or without a registry:
 
 - A session behind is told once per update, in the app, to start a new session. Relaunching the app isn't needed.
-- Other open sessions that are behind are named once per update on the machine.
+- Other open sessions that are behind are named too, once per update in each session.
+- The message is shown by the app and also given to the session to tell you.
 - `agentops stale` lists them all.
 
-Not covered: plugins synced from the claude.ai account, and a marketplace release this machine hasn't installed yet. A session started before this version has no such hook, so it says nothing itself; other sessions name it.
+A session that ran `/reload-plugins` still shows as behind, and a disabled plugin's update still counts. Not covered: plugins synced from the claude.ai account, and a marketplace release this machine hasn't installed yet. A session started before this version has no such hook, so it says nothing itself; other sessions name it.
 
 ## In-lab steps
 
