@@ -286,6 +286,18 @@ class AnswerCheck(unittest.TestCase):
                 self.assertTrue(answer_check.would_record(command))
                 self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
 
+    def test_a_case_inside_a_quoted_substitution_that_records_is_held(self):
+        # fuzz-6 (21 December): the first case pattern's `)` closed the `$(`, so the recording inside went unseen
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        for command in (f'echo "$(case $m in a) {rec} ;; esac)"', f"cat <<EOF\nnote: $(case $m in a|b) {rec};; esac)\nEOF",
+                        f"x=$(case $m in (a) {rec};; esac)"):
+            with self.subTest(command[:50]):
+                self.assertTrue(answer_check.would_record(command))
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
+        # a case pattern that only prints the recording still records nothing
+        self.assertFalse(answer_check.would_record(f'echo "$(case $m in a) echo \'{rec}\' ;; esac)"'))
+
     def test_a_record_quoted_for_another_shell_or_named_by_a_variable_is_read(self):
         # fuzz-2, fuzz-3, fuzz-4 (21 December): each let a recording through with its record unread. 10 of the
         # owner's 324 past recordings named their record only by a variable set in the same command
@@ -432,6 +444,15 @@ class AnswerCheck(unittest.TestCase):
         heredoc = (f"cat > {self.dir}/new.json <<'EOF'\n{json.dumps(RECORD)}\nEOF\n"
                    f"python3 agentops.py event review.run --data-file {self.dir}/new.json")
         self.held_then_saved(command=heredoc)
+        self.stop(started() + [hand_back(REPORT)], last=ANSWER)
+        with open(os.path.join(self.dir, "recorded.json")) as f:
+            self.assertEqual(json.load(f), RECORD)
+
+    def test_an_inline_record_followed_by_a_semicolon_is_saved_too(self):
+        # fuzz-5 (21 December): `--data '{…}'; echo $?` was held, but its record, read as `{…};`, wasn't saved
+        inline = f"python3 agentops.py event review.run --data '{json.dumps(RECORD)}'; echo $?"
+        self.assertEqual(answer_check.inline_record(inline), RECORD)
+        self.held_then_saved(command=inline)
         self.stop(started() + [hand_back(REPORT)], last=ANSWER)
         with open(os.path.join(self.dir, "recorded.json")) as f:
             self.assertEqual(json.load(f), RECORD)

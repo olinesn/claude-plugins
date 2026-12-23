@@ -232,6 +232,11 @@ class Shell:
                     raise ValueError("unclosed " + end)
                 break
             c = s[self.i]
+            if self.pattern and c in "()":  # a `case` pattern's brackets, also in `$(case …)`: no command, no end
+                self.i += 1
+                if c == ")":
+                    self.pattern, cmd = False, Cmd()
+                continue
             if c == end:
                 self.i += 1
                 break
@@ -242,10 +247,6 @@ class Shell:
             elif c == "#":  # a comment, to the line's end
                 nl = s.find("\n", self.i)
                 self.i = len(s) if nl < 0 else nl
-            elif self.pattern and c in "()":  # a `case` pattern's brackets: the pattern is no command
-                self.i += 1
-                if c == ")":
-                    self.pattern, cmd = False, Cmd()
             elif c == "(" or s.startswith(("<(", ">("), self.i):  # a subshell or a process substitution
                 if c == "(" and not [w for w in cmd.words if w not in KEYWORDS]:
                     cmd.subshell = True
@@ -509,10 +510,7 @@ def inline_record(command):
                 return json.loads(m.group(2))
             except ValueError:
                 pass
-    try:
-        words = shlex.split(command, comments=False)
-    except ValueError:
-        return None
+    words = shell_words(command)  # `--data '{…}'; echo $?`: the `;` is a word of its own
     for i, w in enumerate(words):
         value = words[i + 1] if w == "--data" and i + 1 < len(words) else w[7:] if w.startswith("--data=") else None
         if value and '"findings"' in value:
