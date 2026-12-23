@@ -30,6 +30,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 
 - **A failing test is the proof.** Without one, a finding is just an opinion. The reproducer also becomes the regression test, so a break that's been fixed stays fixed.
 - **Realistic faults only.** Faults are injected where the world controls things (the filesystem, subprocesses, the clock, OS errors), not by monkeypatching internals into states real code can't reach.
+- **Separate searches, no double proofs.** The attackers look for breaks on their own, since four views find more than one. But each claims a break in a shared list (`claims.py`) before it proves it, so nobody spends half an hour proving what another is proving, and each attacker's 5 findings go to 5 different breaks. Before this, about half of a first round's findings on a small area were duplicates (9 of 17, and 12 of 19).
 - **Separate roles.** Attackers are rewarded for finding breaks, so a verifier that has no stake in them filters what they report before anything turns into a PR.
 - **One PR per finding.** Each fix is small and can be reviewed on its own, and you merge.
 - **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. They revert them (no force-pushes), and the PR stays a draft until its final diff holds only the fix and its test and CI passes. Merge fixer PRs with **squash**, so the reverted commits never reach your base branch; a fixer says so in the PR when the repo also allows merge commits.
@@ -45,6 +46,7 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 | `agents/red-team.md` | The attacker: the lenses, how to prove a break, the findings format |
 | `agents/verifier.md` | The skeptic: reproduce, check realism, deduplicate, give verdicts |
 | `agents/fixer.md` | Red/green fix and one PR, draft until final |
+| `skills/attack/scripts/claims.py` | The list the attackers of one round share: each claims a break before it proves it, and is shown who already has one at that place |
 | `skills/attack/scripts/ready_check.py` | Run by the orchestrator before it calls a PR ready: lists the PR's files and flags a symlink, submodule or gitignored file, a draft or conflict, a base it must be up to date with, any check that hasn't passed, and a missing or doubled description footer |
 
 ## License

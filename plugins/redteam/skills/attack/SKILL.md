@@ -47,7 +47,10 @@ Lens: <lens>
 Out: <out>
 Test command: <command>
 Budget: 5 findings
+Claims: python3 ${CLAUDE_SKILL_DIR}/scripts/claims.py <out>/claims
 ```
+
+`claims.py` keeps the list the attackers share: each claims a break there before it proves it, so two of them don't prove the same one. Give every round its own folder (`<out>/claims-2` for the second). Before a later round, tell its attackers what is already known: add a line `Known: <out>/verified.json` to the brief, for the breaks already confirmed or left as known gaps.
 
 Don't add your own guesses about where the bugs are. Each agent's independent search is the point. While they work, tell the user which lenses are running.
 
@@ -62,7 +65,7 @@ Findings: <out>/findings/
 Test command: <command>
 ```
 
-Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Rejections are useful too; they show the attackers' ideas that didn't hold.
+Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Say how many were duplicates, and look at any two that share a root cause in `claims.py <out>/claims list`: it shows whether the second attacker claimed it as something different, or never claimed it. Rejections are useful too; they show the attackers' ideas that didn't hold.
 
 ## 4. Fix (one PR per confirmed finding)
 
@@ -142,4 +145,4 @@ Never merge a PR. Then remove the worktrees with `git -C <repo> worktree remove 
 
 ## Record the outcome
 
-If the `agentops` plugin is installed, which you can tell because `~/.agentops/config.json` exists, record one `redteam.finding` event per finding with `id`, `lens`, `severity`, `verdict` and `area`, and one `pr.opened` event per PR with `source=redteam`. Then run `agentops sync`. The same attack can also run unattended as the registered workflow `redteam:attack` (`agentops run redteam:attack --dry-run ...`).
+If the `agentops` plugin is installed, which you can tell because `~/.agentops/config.json` exists, record one `redteam.finding` event per finding with `id`, `lens`, `severity`, `verdict`, `area`, `round` (1 for the first) and, for a duplicate, `duplicate_of`. Record each finding once, at the end of the run: one session recorded its first round twice, and its duplicates counted double. Record one `pr.opened` event per PR with `source=redteam` too. Then run `agentops sync`. The same attack can also run unattended as the registered workflow `redteam:attack` (`agentops run redteam:attack --dry-run ...`).
