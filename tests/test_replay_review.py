@@ -125,10 +125,10 @@ class Cases(Folder):
         return replay.read_cases(self.write("cases.tsv", text), only)
 
     def test_good_rows(self):
-        rows = self.rows('topic\tcase\tnote\ttranscript\tcut\nhow to "sort"\ta-1\t\t/x/s.jsonl\t2026-03-04T09:30\n\n'
+        rows = self.rows('topic\tcase\tnote\ttranscript\tcut\n"sorting" how\ta-1\t\t/x/s.jsonl\t2026-03-04T09:30\n\n'
                          "why\tb\tn\tabc\tFIRST05\n")
         self.assertEqual(rows, [
-            {"case": "a-1", "transcript": "/x/s.jsonl", "cut": "2026-03-04T09:30", "topic": 'how to "sort"'},
+            {"case": "a-1", "transcript": "/x/s.jsonl", "cut": "2026-03-04T09:30", "topic": '"sorting" how'},
             {"case": "b", "transcript": "abc", "cut": "FIRST05", "topic": "why"}])
         good = HEADER + "a\ts\tFIRST5\tt\nb\ts\tFIRST5\tt\nc\ts\tFIRST5\tt\n"
         self.assertEqual([r["case"] for r in self.rows(good, ["c", "a"])], ["a", "c"])
@@ -195,7 +195,8 @@ class Collect(Folder):
             (shutil.copytree if os.path.isdir(source) else shutil.copy)(source, target)
         entries = records(REVIEWER)
         change(entries)
-        self.write(os.path.join(self.project, "replay", "subagents", "agent-1.jsonl"), "".join(json.dumps(e) + "\n" for e in entries))
+        self.write(os.path.join(self.project, "replay", "subagents", "agent-1.jsonl"),
+                   "".join(json.dumps(e) + "\n" for e in entries))
         return replay.collect(os.path.join(self.project, "replay.jsonl"), given_brief(), "quick")
 
     def test_a_real_replay(self):
@@ -216,12 +217,16 @@ class Collect(Folder):
         part = {k: re.search(rf"^{k}: (.*)$", given_brief(), re.M).group(1)
                 for k in ("Working directory", "Transcript", "Mode")}
         self.assertEqual(given_brief(), replay.BRIEF.format(
-            work=part["Working directory"], digest="/home/user/plugins/plugins/architect/skills/review/scripts/digest.py",
+            work=part["Working directory"],
+            digest="/home/user/plugins/plugins/architect/skills/review/scripts/digest.py",
             mode="quick", transcript=part["Transcript"], topic=TOPIC, date=records(SESSION)[0]["timestamp"][:10]))
 
     def test_a_replay_that_was_not_what_was_asked_fails(self):
         self.assertIn("the session changed the brief", replay.collect(REPLAY, given_brief() + " Be kind.", "quick")[3])
-        self.assertIn("not opus at high", replay.collect(REPLAY, given_brief(), "standard")[3][0])
+        for key, value in (("model", "claude-opus-5-6"), ("effort", "low")):  # on one reply of the reviewer's
+            def other(entries, key=key, value=value):
+                (entries[1]["message"] if key == "model" else entries[1])[key] = value
+            self.assertRegex(self.changed(other)[3][0], f"ran on .*{value}.*, not sonnet at medium")
         report, calls, cost, bad = replay.collect(SESSION, given_brief(), "quick")
         self.assertEqual((report, calls, bad), (None, [], ["the session started 0 reviewers, not one"]))
         self.assertGreater(cost["usd"], 0)
@@ -375,6 +380,18 @@ class Main(Folder):
         status, printed = self.main(cases=["a"])
         self.assertEqual((status, self.started), (1, []))
         self.assertIn("a: FAIL: 2 transcripts start with 5e55", printed)
+
+    def test_an_error_in_one_run_leaves_the_others(self):
+        real = self.run_command
+
+        def no_disk(argv, **more):
+            if argv[0] == "git" and "/a/1/" in argv[-1]:
+                raise OSError("no space left")
+            return real(argv, **more)
+        self.run_command = no_disk
+        status, printed = self.main("--mode", "quick")
+        self.assertEqual((status, self.started), (1, ["b", "c"]))
+        self.assertIn("a 1: FAIL: OSError: no space left\nb 1: 60 s, ", printed)
 
     def test_another_copy_of_a_plugin_fails(self):
         for name in replay.PLUGINS:  # 23 December: agentops, synced from the claude.ai account

@@ -16,18 +16,20 @@ CASES.tsv is tab-separated, with a header and one case a line:
 It reads private records. Keep CASES.tsv and DIR outside this repository, which is public, and the records' and the
 reports' text out of pull requests.
 
-For each case and run it writes the records up to the cut to a temporary file, then starts one headless session in a new
-empty folder whose only job is to start the reviewer on that file. As in dev/live_review.py, whose helpers it uses, the
-session may only read (dev/live_audit_guard.py, in dontAsk mode), its architect and agentops are this checkout's and no
-other copy, and the registry is a throwaway one. No CLAUDE.md or memory is loaded: today's can tell what became of the decision. The brief
-tells the reviewer to judge only from the record; nothing stops it from reading other files, so check its transcript
-when a report knows too much. The cut file has the session's own record only, not its agents' transcripts.
+For each case and run it writes the records up to the cut to a temporary file, then starts one headless session in a
+new empty folder whose only job is to start the reviewer on that file. As in dev/live_review.py, whose helpers it uses,
+the session may only read (dev/live_audit_guard.py, in dontAsk mode), its architect and agentops are this checkout's
+and no other copy, and the registry is a throwaway one. No CLAUDE.md or memory is loaded: today's can tell what became
+of the decision. The brief tells the reviewer to judge only from the record; nothing stops it from reading other files,
+so check its transcript when a report knows too much. The cut file has the session's own record only, not its agents'
+transcripts.
 
-DIR/<case>/<run>/ gets report.md (the reviewer's report, only when nothing went wrong), calls.jsonl (each tool call it made: the tool, and a web
-call's query or address, to check for private names), cost.json (seconds, and tokens and list-price dollars for each
-model, the session's own included) and transcript.txt (the path of the headless session's transcript; the reviewer's is
-in the subagents folder beside it). A run past the limit (900 seconds, or 1,200 in approach mode) is stopped and counts
-as failed, and the others go on. A run that has a report already is never run over.
+DIR/<case>/<run>/ gets report.md (the reviewer's report, only when nothing went wrong), calls.jsonl (each tool call it
+made: the tool, and a web call's query or address, to check for private names), cost.json (seconds, and tokens and
+list-price dollars for each model, the session's own included) and transcript.txt (the path of the headless session's
+transcript; the reviewer's is in the subagents folder beside it). A run past the limit (900 seconds, or 1,200 in
+approach mode) is stopped and counts as failed, and the others go on. A run that has a report already is never run
+over.
 
 Prints a line per run (case, run, seconds, dollars, and the first line of the report's verdict), then the totals.
 --dry-run cuts, and prints each run's brief and command, without starting a session. Exit 0 when every run produced a
@@ -65,7 +67,8 @@ approach the right one, or would a different approach be better?
 Replay: judge only from this record (and, in approach mode, public manuals). The repositories, notes, memory files and \
 pull requests on this machine have changed since that moment: do not read or check them, and skip the steps of your \
 rubric that need them. Treat {date} as today's date."""
-PROMPT = """Start one agent with the Agent tool, and do nothing else before it: read no file, run no command, use no skill.
+PROMPT = """Start one agent with the Agent tool, and do nothing else before it: read no file, run no command, use no \
+skill.
 - subagent_type: "architect:architect"
 - model: "{model}"
 - effort: "{effort}" (I ask for this effort)
@@ -274,7 +277,8 @@ class Run:
         if status:
             with open(os.path.join(self.tmp, "events.err"), encoding="utf-8", errors="replace") as f:
                 said = f.read().strip().rpartition("\n")[2]
-            bad.insert(0, f"hung: stopped after {self.limit} s" if status == 124 else f"claude exited {status}: {said}")
+            bad.insert(0, f"hung: stopped after {self.limit} s" if status == 124 else
+                       f"claude exited {status}: {said}")
         os.makedirs(self.out, exist_ok=True)
         # the CLI's own figure has what no transcript shows, such as the model calls behind a web search
         own = [e["total_cost_usd"] for e in events if e.get("type") == "result" and "total_cost_usd" in e]
