@@ -16,7 +16,7 @@ Run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.
 import atexit, base64, glob, hashlib, json, os, re, shlex, shutil, sys, tempfile, threading
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import Phase, given, settings, strategies as st
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "architect", "skills", "review", "scripts"))
@@ -214,6 +214,7 @@ def run_wrapped(draw, inner):
 # shapes that hand the command to another shell as one quoted word (`eval $( ; )` quotes it twice: '…' in "…")
 QUOTING = {"bash -c", "sh -c", "zsh -lc", "eval", "ssh", "echo | sh", "printf | bash", "bash <<<", "tee then run",
            "eval $( ; )"}
+SPACED_PATH = re.compile(r"--data-file[= ]'[^']* [^']*'")  # a quoted path with a space in it
 PATH_THEN_SEMICOLON = re.compile(r"--data-file[= ](?:'[^']*'|\"[^\"]*\"|[^\s;'\"]+);")
 
 
@@ -239,6 +240,8 @@ def pinned_in(inner, shape, quoting, by_file, known):
             known.add("fuzz-2")
         if (quoting or shape == "eval $( ; )") and (by_file or quoting[-1:] == [shape] == ["sh -c"]):
             known.add("fuzz-3")
+        if shape == "eval $( ; )" and by_file and (quoting or SPACED_PATH.search(inner)):
+            known.add("fuzz-7")  # quoted three levels deep: `eval "$(echo '…')"` is two, a path in quotes the third
         quoting.append(shape)
 
 
@@ -394,7 +397,7 @@ def test_a_command_that_records_is_held_while_its_ids_are_unanswered(data, ids):
     command, known = data.draw(recording_commands(ids))
     if "fuzz-6" not in known & OPEN_FINDINGS:  # fuzz-6, pinned below: the command isn't read as recording
         assert answer_check.would_record(command), command
-    if known & OPEN_FINDINGS:  # fuzz-2, fuzz-3, fuzz-4, fuzz-6: pinned below; the record isn't found
+    if known & OPEN_FINDINGS:  # fuzz-2, 3, 4, 6, 7: pinned below; the record isn't found
         return
     assert hook(command, unanswered_transcript(ids)) == set(ids), command
 
@@ -443,9 +446,12 @@ PINNED = {
                f'"$S/{PINNED_RECORD.rsplit("/", 1)[1]}"`'],
     "fuzz-3": [f'bash -c "bash -c \\"python3 agentops.py event review.run --data-file {PINNED_RECORD}\\""',
                "sh -c " + dq("sh -c " + dq("python3 agentops.py event review.run --data "
-                                           + q(json.dumps(record_of(["R1.C1"], "quick", "a claim"))))),
-               # a path with spaces in `eval "$(echo '…'; true)"`: found by exploring the first fix's branch
-               'eval "$(echo ' + q(f"python3 agentops.py event review.run --data-file {q(PINNED_SPACED)}")
+                                           + q(json.dumps(record_of(["R1.C1"], "quick", "a claim")))))],
+    # fuzz-7: a --data-file quoted three levels deep, as `eval "$(echo '…'; true)"` around a quoted path or another
+    # quoting shell; found by exploring the red team's fix of fuzz-3, which reads two levels
+    "fuzz-7": ['eval "$(echo ' + q(f"python3 agentops.py event review.run --data-file {q(PINNED_SPACED)}")
+               + '; true)"',
+               'eval "$(echo ' + q("bash -c " + q(f"python3 agentops.py event review.run --data-file {PINNED_RECORD}"))
                + '; true)"'],
 }
 
@@ -475,6 +481,13 @@ def test_a_record_path_in_a_variable_set_in_the_command_is_read():
                    reason="fuzz-3: a recording quoted two levels deep hides its record")
 def test_a_recording_quoted_two_levels_deep_is_still_held():
     for command in PINNED["fuzz-3"]:
+        assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@pytest.mark.xfail("fuzz-7" in OPEN_FINDINGS, strict=True,
+                   reason="fuzz-7: a --data-file quoted three levels deep hides the record")
+def test_a_record_quoted_three_levels_deep_is_still_held():
+    for command in PINNED["fuzz-7"]:
         assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
 
 
@@ -562,7 +575,13 @@ SHELL_BITS = st.sampled_from(ODD_SPACES + list("'\"`$(){}[];&|<>\\#\n \t*?!") + 
     "git commit -m ", "sh -c ", "for x in a b; do ", "{", "}"])
 
 
+# Without shrinking, where the hook runs under ends_soon: a thread can't be stopped, so each shrink of a loop that
+# came back would wait out the limit and leave one more thread spinning, to CI's 15-minute limit.
+NO_SHRINK = settings(phases=set(Phase) - {Phase.shrink})
+
+
 # no NUL: Bash can't hand one to a command, so no command holds one
+@NO_SHRINK
 @given(st.lists(SHELL_BITS | st.text(st.characters(exclude_characters="\x00"), max_size=4), max_size=30).map("".join))
 def test_no_command_text_makes_it_crash(command):
     assert answer_check.would_record(command + " event review.run") in (True, False)
@@ -672,6 +691,7 @@ def test_a_case_inside_a_quoted_substitution_that_records_is_held():
         assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
 
 
+@NO_SHRINK
 @given(space=st.sampled_from(ODD_SPACES), data=st.data(), ids=IDS)
 def test_a_quoted_recording_with_another_kind_of_space_ends(space, data, ids):
     """A space the shell doesn't split on, beside --data-file in a recording quoted for another shell: the hook
