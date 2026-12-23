@@ -4,7 +4,7 @@
 testdata/web-guard holds a real PreToolUse event of a WebSearch the reviewer made in a headless run (Claude Code
 2.1.357, 23 December 2026), and the start of that reviewer's own transcript as it was at that moment. Only their ids
 and paths are replaced. Most tests change one thing in that pair."""
-import contextlib, glob, io, json, os, re, shutil, sys, tempfile, unittest
+import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,7 +34,8 @@ class Case(unittest.TestCase):
         self.event["transcript_path"] = self.event["transcript_path"].replace(FOLDER, self.project)
         self.transcript = glob.glob(os.path.join(self.project, "*", "subagents", "agent-*.jsonl"))[0]
         self.names = self.write("names.txt", LIST)
-        env = {k: v for k, v in os.environ.items() if k not in ("LOGNAME", "USER", "USERNAME", "LNAME")}
+        env = {k: v for k, v in os.environ.items() if k not in ("LOGNAME", "USER", "USERNAME", "LNAME",
+                                                               "ARCHITECT_SEARCH_NAMES")}
         env.update(PR_STANDARDS_PRIVATE_NAMES=self.names, CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "config"),
                    HOME=self.tmp, USERPROFILE=self.tmp)
         self.enter(mock.patch.dict(os.environ, env, clear=True))
@@ -74,6 +75,9 @@ class Case(unittest.TestCase):
 
     def fetch(self, url, prompt="What does it say about timeouts?"):
         return self.rule("WebFetch", url=url, prompt=prompt)
+
+    def bash(self, command):
+        return self.rule("Bash", command=command, description="Quill Feather")  # its description isn't sent
 
     def main(self, stdin):
         """main() as the hook runs it: (exit status, what it printed)."""
@@ -313,6 +317,134 @@ class Names(Case):
         # known gaps, named in web_guard.py: pinned so that closing one is noticed
         self.allowed("cXVpbGwgZmVhdGhlcg==", "feather, quill", "quil feather", "QF lab", "qui11 feather",
                      "\u0430\u0430 qu\u0456ll feather", "xn--zo-lja.example marsh")
+
+
+class ShellCommands(Case):
+    SENDS = ["curl https://docs.pytest.org/en/stable/", "curl -s example.org/llms.txt | head -50", "wget -qO- https://x.org",
+             "timeout 20 curl -sL https://x.org", "cd /tmp && /usr/bin/curl -o a.html https://x.org",
+             "echo https://x.org | xargs -n1 curl -s", "bash -c 'curl -s https://x.org'", "eval \"wget https://x.org\"",
+             "gh search repos 'ring buffer audio' --limit 5", "gh search code \"x y\"", "gh api 'search/code?q=x'",
+             "gh api -X GET /search/repositories -f q=x", "gh api graphql -f query='{ search(query: \"x\", type: REPOSITORY) "
+             "{ repositoryCount } }'", "npm search queue", "brew search ffmpeg", "x=$(curl -s https://x.org); echo \"$x\"",
+             "for u in a b; do curl -s https://x.org/$u; done", "python3 -c \"import urllib.request as u; "
+             "print(u.urlopen('https://x.org').read())\"", "python3 - <<'E'\nimport requests\nrequests.get(u)\nE",
+             "curl -s http://localhost:8000/ https://x.org", "curl -s 'https://x.org", "if true; then curl https://x.org; fi"]
+    STAYS = ["grep -rn 'curl' .", "grep -rn \"https://x.org\" docs", "git log --grep curl", "man curl", "which curl wget",
+             "command -v curl", "echo 'then run curl https://x.org'", "cat install.sh  # it runs curl", "rg 'gh search' plugins",
+             "gh pr view 12 --json state", "gh pr checks 12", "gh api repos/o/r/pulls/12", "gh api repos/o/r/commits/x/check-runs",
+             "gh pr list --search 'review:required'", "git fetch && git status", "python3 digest.py --out /tmp/d.md",
+             "python3 -c 'print(1)'", "curl -s http://localhost:8000/health", "curl -s -o /tmp/x.json 127.0.0.1:9/a",
+             "ls ~/.claude/skills/search", "python3 -c \"print(open('search.txt').read())\"", "git commit -m 'use curl'"]
+
+    def test_a_command_that_searches_or_fetches_is_refused_outside_an_approach_review(self):
+        for command in self.SENDS:
+            self.assertIsNone(self.bash(command), command)
+        self.rebrief("Mode: approach", "Mode: standard")
+        for command in self.SENDS:
+            self.assertEqual(self.bash(command), "mode", command)
+
+    def test_any_other_command_gets_no_answer_in_any_mode(self):
+        for old, new in (("Mode: approach", "Mode: approach"), ("Mode: approach", "Mode: standard")):
+            self.rebrief(old, new)
+            for command in self.STAYS:
+                self.assertIsNone(self.bash(command + " # Quill Feather"), command)
+
+    def test_a_private_name_anywhere_in_a_command_that_goes_out(self):
+        for command in ("gh search repos 'quill feather recorder'", "curl -s 'https://x.org/?q=quill%20feather'",
+                        "Q=labquill; curl -s \"https://x.org/?q=$Q\"", "cat /home/pwilliams/a; curl https://x.org",
+                        "gh search code --owner Labquill x", "python3 -c \"requests.get('https://x.org/labquill')\""):
+            self.assertEqual(self.bash(command), "private name", command)
+        self.assertIn("a command of its own", self.refusal("Bash", command="curl https://x.org/labquill")[1])
+
+    def test_only_the_reviewers_commands_are_read(self):
+        for kind in (None, "architect", "general-purpose", "architect:arbiter"):
+            event = dict(self.event, tool_name="Bash", tool_input={"command": "curl https://x.org/labquill"}, agent_type=kind)
+            self.assertIsNone(web_guard.refusal(event, self.slept.append), kind)
+
+    def test_a_command_of_another_shape_is_no_command(self):
+        for given in (None, {}, [], "curl", {"command": None}, {"command": ["curl"]}):
+            self.assertIsNone(web_guard.refusal(dict(self.event, tool_name="Bash", tool_input=given)), given)
+
+    def test_what_it_doesnt_catch(self):
+        for command in ("python3 fetch.py", "ssh host 'uptime'", "git clone https://x.org/a.git"):
+            self.rebrief("Mode: approach", "Mode: approach")
+            self.assertIsNone(self.bash(command), command)
+
+
+class SearchNames(Case):
+    def test_a_name_on_the_second_list_counts_as_a_word_of_its_own(self):
+        os.environ["ARCHITECT_SEARCH_NAMES"] = self.write("search.txt", "# mine\ndas\nNight-Owl => a recorder\nrig7\n")
+        for query in ("das audio segmentation", "DAS", "night owl recorder", "NightOwl", "night_owl's box", "rig7 setup"):
+            self.assertEqual(self.search(query), "private name", query)
+            self.assertIn("names to keep out of searches", self.refusal("WebSearch", query=query)[1])
+        self.assertEqual(self.bash("gh search repos das"), "private name")
+        for query in ("dashboard layout", "python dask array", "night vision owl camera", "rig 70 mm"):
+            self.assertIsNone(self.search(query), query)
+
+    def test_its_usual_place_and_a_list_that_cant_be_read(self):
+        folder = os.path.join(self.tmp, "config", "architect")
+        os.makedirs(folder)
+        self.assertIsNone(self.search("das"))
+        with open(os.path.join(folder, "search-names.txt"), "w", encoding="utf-8") as f:
+            f.write("das\n")
+        self.assertEqual(self.search("das"), "private name")
+        os.environ["ARCHITECT_SEARCH_NAMES"] = os.path.join(self.tmp, "gone.txt")
+        self.assertEqual(self.search("anything"), "unknown")
+
+
+class Repository(Case):
+    def repository(self, *remotes, folder="night-owl"):
+        """A git repository with these remotes; the event says the session is in a folder of it."""
+        top = os.path.join(self.tmp, "code", folder)
+        shutil.rmtree(top, True)
+        os.makedirs(os.path.join(top, "src"))
+        subprocess.run(["git", "init", "-q", top], check=True)
+        for n, url in enumerate(remotes):
+            subprocess.run(["git", "-C", top, "remote", "add", f"r{n}", url], check=True)
+        self.event["cwd"] = os.path.join(top, "src")
+        return top
+
+    def test_the_current_repositorys_owner_and_name(self):
+        for url in ("https://github.com/acme-lab/burrow-cam.git", "git@github.com:acme-lab/burrow-cam.git",
+                    "ssh://git@github.com/acme-lab/burrow-cam", "https://gitlab.example/acme-lab/burrow-cam/",
+                    "http://local_proxy@127.0.0.1:43211/git/acme-lab/burrow-cam",
+                    "http://local_proxy@127.0.0.1:43211/git/acme-lab/burrow-cam.git"):
+            self.repository(url)
+            for query in ("burrow cam camera", "Burrow_Cam", "acme-lab recorder", "site:github.com/acme-lab"):
+                self.assertEqual(self.search(query), "private name", f"{url} {query}")
+            self.assertEqual(self.bash("gh search code --repo acme-lab/burrow-cam x"), "private name", url)
+            self.assertIn("current repository", self.refusal("WebSearch", query="burrow cam")[1])
+            for query in ("burrow animals camera", "acme laboratory", "night owl", "proxy", "git"):
+                self.assertIsNone(self.search(query), f"{url} {query}")
+
+    def test_every_remote_counts(self):
+        self.repository("git@github.com:me-myself/fork-cam.git", "https://github.com/upstream-org/burrow-cam")
+        for query in ("me-myself", "fork-cam", "upstream-org", "burrow-cam"):
+            self.assertEqual(self.search(query), "private name", query)
+
+    def test_without_a_remote_the_folders_name_in_a_worktree_too(self):
+        top = self.repository()
+        self.assertEqual(self.search("night owl"), "private name")
+        git = ["git", "-C", top, "-c", "user.name=a", "-c", "user.email=a@example.invalid"]
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        self.event["cwd"] = os.path.join(self.tmp, "tree-of-work")
+        subprocess.run(git + ["worktree", "add", "-q", self.event["cwd"]], check=True, capture_output=True)
+        self.assertEqual(self.search("night owl"), "private name")
+        self.assertIsNone(self.search("tree of work"))
+        # a remote that is a folder on this machine names nobody: the folder's name counts again
+        self.repository(os.path.join(self.tmp, "elsewhere", "remote-one.git"))
+        self.assertEqual((self.search("night owl"), self.search("elsewhere"), self.search("remote one")),
+                         ("private name", None, None))
+
+    def test_a_name_that_every_repository_has_isnt_private(self):
+        self.repository("https://github.com/acme-lab/docs.git")
+        self.assertIsNone(self.search("pytest docs"))
+        self.assertEqual(self.search("acme-lab docs"), "private name")
+
+    def test_outside_a_repository_there_is_none(self):
+        for cwd in (self.tmp, "/no/such/folder", None, 3):
+            self.event["cwd"] = cwd
+            self.assertIsNone(self.search("night owl"), cwd)
 
 
 class Answer(Case):
