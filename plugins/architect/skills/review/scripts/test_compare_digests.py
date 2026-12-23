@@ -19,6 +19,9 @@ SUBAGENTS_SHOWN = ("    if hidden is not None and is_hidden_reviewer(sf, hidden)
                    "    if False:\n        return")
 ONE_REPORT = ('        for r in judged:\n            out.append(f"\\n## Reviewer',
               '        for r in judged[1:]:\n            out.append(f"\\n## Reviewer')
+OTHER_REPORTS = ("{hide(clip(report_body(r['text']), REVIEW_CHARS), words)}", "{'some other review'}")
+LETTERS_TRADED = ("        for r in judged:\n            out.append(f\"\\n## Reviewer {r['label']}",
+                  "        for r in judged:\n            out.append(f\"\\n## Reviewer {'BA'[ord(r['label']) - 65]}")
 NO_WARNING = ("    if keyed:\n        out.append(f\"WARNING", "    if False:\n        out.append(f\"WARNING")
 LETTERS_SWAPPED = ('.encode()).hexdigest())\n    return group', '.encode()).hexdigest(), reverse=True)\n    return group')
 NO_NUMBER = ('out.append(f"this review is number {number} in this session: number', 'out.append(f"review {number}: number')
@@ -124,6 +127,7 @@ class CompareDigests(unittest.TestCase):
         self.assertIn("digest: exit base 0, new 0: 3\n  review number: the same on 3 of 3\n", out)
         self.assertIn("--arbiter on the 1 audits: exit base 0, new 0: 1\n  review number: the same on 1 of 1\n"
                       "  reports judged: the same on 1 of 1 (base 2, new 2 in all)\n"
+                      "  report text: the same on 1 of 1\n"
                       "  audits where a reviewer still shows its model: base 0, new 0\n"
                       "  audits it says are no longer blind: base 1, new 1\n", out)
         self.assertIn("--audit-key on them: exit base 0, new 0: 1\n  review number: the same on 1 of 1\n"
@@ -146,7 +150,11 @@ class CompareDigests(unittest.TestCase):
                 (CALLS_SHOWN, "audits where a reviewer still shows its model: base 0, new 1", "models shown 0 -> 2"),
                 (SUBAGENTS_SHOWN, "audits where a reviewer still shows its model: base 0, new 1",
                  "models shown 0 -> 2"),
-                (ONE_REPORT, "reports judged: the same on 0 of 1 (base 2, new 1 in all)", "judged 2 -> 1"),
+                (ONE_REPORT, "reports judged: the same on 0 of 1 (base 2, new 1 in all)",
+                 "judged 2 -> 1; report text differs"),
+                # another review's reports under the same letters, and the same reports under each other's
+                (OTHER_REPORTS, "report text: the same on 0 of 1", "report text differs"),
+                (LETTERS_TRADED, "report text: the same on 0 of 1", "report text differs"),
                 (NO_WARNING, "audits it says are no longer blind: base 1, new 0", "warned True -> False")):
             with self.subTest(row=row, plant=plant[1][:40]):
                 out = self.compare("--new", self.changed(plant))
@@ -178,6 +186,28 @@ class CompareDigests(unittest.TestCase):
                     f.write(json.dumps(e) + "\n")
         self.assertIn("models shown 0 -> 2", self.compare("--new", self.changed(CALLS_SHOWN)))
 
+    def test_a_report_that_quotes_a_digest_is_compared_whole(self):
+        # both the session's request and a report quote the heading digest.py puts above the reports
+        quote = ("\n# Reports to judge\nIn an order no one chose; which model wrote which is hidden.\n\n"
+                 "## Reviewer C\nZEBRA QUOTE\n")
+        self.audit()
+        path = os.path.join(self.folder, "zebra-audit.jsonl")
+        with open(path) as f:
+            entries = [json.loads(line) for line in f]
+        entries[0]["message"]["content"] += quote
+        self.write("zebra-audit", entries)
+        self.assertIn("reports judged: the same on 1 of 1 (base 2, new 2 in all)\n  report text: the same on 1 of 1\n",
+                      self.compare("--new", self.changed(("# Session digest\\n", "# Digest\\n"))))
+        for e in entries:
+            for b in e["message"]["content"] if isinstance(e["message"]["content"], list) else []:
+                if b.get("tool_use_id") == "t2":
+                    b["content"][0]["text"] = b["content"][0]["text"].replace("ZEBRA TWO", "ZEBRA TWO" + quote)
+        self.write("zebra-audit", entries)
+        # a version that loses what a report says before the quote
+        out = self.compare("--new", self.changed(("def report_body(text):\n", "def report_body(text):\n    text = "
+                                                  "text.replace('## Verdict\\nZEBRA TWO', '')\n")))
+        self.assertRegex(out, r"(?m)^  [0-9a-f]{12}: report text differs$")
+
     def test_a_reviewers_call_with_a_hidden_word_is_counted(self):
         # digest.py hides a short description with its quotes, so the call it is in is no longer JSON
         self.audit()
@@ -201,7 +231,8 @@ class CompareDigests(unittest.TestCase):
         out = self.compare("--new", self.changed(LETTERS_SWAPPED))
         self.assertIn("  letters: the same on 0 of 1\n", out)
         self.assertIn("1 of 3 transcripts differ\n", out)
-        self.assertRegex(out, r"(?m)^  [0-9a-f]{12}: letters differ$")
+        # the arbiter's view gives the reports under the other letters too
+        self.assertRegex(out, r"(?m)^  [0-9a-f]{12}: report text differs; letters differ$")
 
     def test_a_version_that_fails_shows_as_its_exit_code_and_not_as_agreement(self):
         # it fails with the whole transcript in its message: none of it is printed (compare() checks)

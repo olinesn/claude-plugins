@@ -5,9 +5,10 @@ the session that records the audit.
 Before changing how digest.py groups or hides reviews, run this on the owner's Mac (where the transcripts are) and
 give its counts in the pull request. It runs both versions on every main-session transcript that started a reviewer
 and compares the exit code and the review number; and, for each that started an audit's arbiter too:
-- --arbiter: the exit code, the number, how many reports it judges, how many reviewer calls and reviewer subagents
-  still show their model, and whether it warns that the audit is no longer blind (expected here: most audits' keys
-  were printed after they ended). It is written with no length limit, so no call is cut before it can be counted;
+- --arbiter: the exit code, the number, how many reports it judges, their text under each letter, how many reviewer
+  calls and reviewer subagents still show their model, and whether it warns that the audit is no longer blind
+  (expected here: most audits' keys were printed after they ended). It is written with no length limit, so no call is
+  cut before it can be counted;
 - --audit-key: the exit code, the number, and whether the letters stand for the same models and efforts.
 
     compare_digests.py                    origin/main's digest.py (git fetch first) against the one beside this script
@@ -24,11 +25,13 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRIES = 3
+COMPARED = ("letters", "report text")  # what is only compared, never printed
 NO_LIMIT = str(10 ** 9)  # characters, for --max-chars
 NUMBER = re.compile(r"^this review is number (\d+) in this session", re.M)
 KEY_NUMBER = re.compile(r"^review (\d+) is an audit", re.M)
 KEY_LETTER = re.compile(r"^Reviewer ([A-Z]): (model \S+ effort \S+|the outside opinion)", re.M)
-JUDGED = "\n# Reports to judge\n"
+STEPS = re.compile(r"^steps: (\d+)", re.M)
+JUDGED = re.compile(r"\n# Reports to judge\n[^\n]*\n\n(?=## Reviewer [A-Z]\n)")
 LETTER = re.compile(r"^## Reviewer ([A-Z])$", re.M)
 CALL = re.compile(r"^\[\d+\] (?:\(\+\d+s\) )?CALL Agent: (\{.*)$", re.M)
 # a reviewer's line in the list of subagents, unless it only says that it is one
@@ -96,6 +99,14 @@ def number(pattern, text):
     return int(m.group(1)) if m else None
 
 
+def judged(text):
+    """The end of an arbiter's digest, from the first judged report on, or "". Its heading is looked for after the
+    last step, since a step or a report of a session about digests can quote one."""
+    last = text.find(f"\n[{number(STEPS, text)}] ")
+    m = JUDGED.search(text, last) if last >= 0 else None
+    return text[m.end():] if m else ""
+
+
 class Version:
     """One version of digest.py, run as the skill runs it."""
 
@@ -127,15 +138,16 @@ class Version:
 
     def says(self, path, audit):
         """What it says about one transcript: a dict of numbers and flags, but for the key's letters, which name
-        models and are only compared."""
+        models, and the judged reports' hash, which are only compared."""
         with tempfile.TemporaryDirectory() as folder:
             code, text = self.digest(folder, path)
             said = {"exit": code, "number": number(NUMBER, text.partition("\n[1] ")[0])}
             if audit:
                 code, text = self.digest(folder, path, "--arbiter", "--max-chars", NO_LIMIT)
-                head = text.partition("\n[1] ")[0]
+                head, reports = text.partition("\n[1] ")[0], judged(text)
                 said.update({"arbiter exit": code, "arbiter number": number(NUMBER, head),
-                             "judged": len(set(LETTER.findall(text.partition(JUDGED)[2]))),
+                             "judged": len(set(LETTER.findall(reports))),
+                             "report text": hashlib.sha256(reports.encode()).hexdigest() if reports else None,
                              "models shown": sum(map(shows_model, CALL.findall(text))) + len(SUBAGENT.findall(head)),
                              "warned": "this audit is no longer blind" in head})
                 code, text = self.run(folder, path, "--audit-key")
@@ -189,6 +201,7 @@ def report(rows):
                 f"  review number: {agreement(audits, 'arbiter number')}",
                 f"  reports judged: {agreement(audits, 'judged')} (base {sum(b['judged'] for _, b, _ in audits)}, "
                 f"new {sum(n['judged'] for _, _, n in audits)} in all)",
+                f"  report text: {agreement(audits, 'report text')}",
                 f"  audits where a reviewer still shows its model: {total('models shown')}",
                 f"  audits it says are no longer blind: {total('warned')}",
                 f"--audit-key on them: exit {exits(audits, 'key exit')}",
@@ -197,8 +210,8 @@ def report(rows):
     different = [(i, [k for k in b if b[k] != n[k]], b, n) for i, b, n in rows if b != n]
     out.append(f"{len(different)} of {len(rows)} transcripts differ")
     for i, fields, b, n in different:
-        out.append(f"  {i}: " + "; ".join("letters differ" if k == "letters" else f"{k} {b[k]} -> {n[k]}"
-                                          for k in fields))
+        out.append(f"  {i}: " + "; ".join(f"{k} differ{'s' if k != 'letters' else ''}" if k in COMPARED else
+                                          f"{k} {b[k]} -> {n[k]}" for k in fields))
     return out
 
 
