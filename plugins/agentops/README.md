@@ -33,6 +33,16 @@ python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agen
 - **Checked records where metrics count them:** `agentops event` refuses a `redteam.finding`, `review.run` or `loop.*` record that lacks a field its readers need, or has a verdict or status they wouldn't recognize, and names each one (the fields are listed in `skills/ops/SKILL.md`). Fourteen red-team findings were once recorded with only their area, and metrics counted them as findings the verifier hadn't confirmed. Other event types stay free-form.
 - **Test reviews left out:** a `review.exclude` event names a `review.run` that was a test; `agentops reviews`, metrics and retros leave it out. `agentops fresh-check` records one for each review it checks.
 
+## Sessions on older plugins
+
+A session loads its plugins when its process starts and keeps those versions until it ends, so a long-running session misses later updates. On each prompt the plugin compares when the running sessions started (Claude Code's `~/.claude/sessions/`) with when each user-scope plugin was last installed or updated (`installed_plugins.json`), with or without a registry:
+
+- A session behind is told once per update, in the app, to start a new session. Relaunching the app isn't needed.
+- Other open sessions that are behind are named once per update on the machine.
+- `agentops stale` lists them all.
+
+Not covered: plugins synced from the claude.ai account, and a marketplace release this machine hasn't installed yet. A session started before this version has no such hook, so it says nothing itself; other sessions name it.
+
 ## In-lab steps
 
 The plugin gives every session one rule (`hooks/in-lab.md`, read at session start), with or without a registry. An *in-lab step* is anything only the owner can do in person: a cable or other hardware, a calibration or recording at a rig, a console login, or something they must see on site. Steps done over SSH or Remote Desktop don't count. Before a session wraps up, archives itself or reports that nothing is left on its side, it:
@@ -56,7 +66,7 @@ The hooks also remind a session at the moment the rule applies: once when a fina
 | `skills/prs/SKILL.md` | `/agentops:prs`: the status of every open PR, and when agents should check it |
 | `skills/prs/scripts/prs_status.py` | One line per open PR: draft, `behind_by`, required checks, `mergeable_state`, verdict; `--update` brings behind PRs up to date. REST through `gh api`, standard library, Python 3.9+ |
 | `skills/prs/scripts/test_prs_status.py` | Its tests (`python3 test_prs_status.py`), run against a stub `gh` with no network |
-| `hooks/hooks.json` | SessionStart: say so when no registry is set up, and give the in-lab rule. Stop: update this session's trace, and remind once if a wrap-up has no `In the lab:` section (to add it only if a step is open). PreToolUse on `archive_session`: hold a session's first attempt to archive itself once, for the same check. SessionEnd: push the trace |
+| `hooks/hooks.json` | SessionStart: say so when no registry is set up, and give the in-lab rule. Stop: update this session's trace, and remind once if a wrap-up has no `In the lab:` section (to add it only if a step is open). PreToolUse on `archive_session`: hold a session's first attempt to archive itself once, for the same check. UserPromptSubmit: say when this session, or other open ones, started before a plugin's last update. SessionEnd: push the trace |
 | `hooks/in-lab.md` | The in-lab rule, printed at session start; only this plugin prints it |
 
 ## License
