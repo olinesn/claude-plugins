@@ -1019,6 +1019,18 @@ class Setup(unittest.TestCase):
             f.write("a guide with no such row\n")
         self.assertEqual(L.model_advice(self.tmp), L.MODEL_ADVICE)
 
+    def test_the_model_advice_follows_a_synced_architects_guide(self):
+        cache = os.path.join(self.tmp, "plugins", "cache")
+        for folder, version, advice in (("architect", "0.1.9", "Old advice"), ("architect~g2", "0.1.30", "New advice")):
+            top = os.path.join(self.tmp, "plugins", "synced", "b1", folder)
+            os.makedirs(os.path.join(top, ".claude-plugin"))
+            os.makedirs(os.path.join(top, "skills", "review"))
+            with open(os.path.join(top, ".claude-plugin", "plugin.json"), "w") as f:
+                json.dump({"name": "architect", "version": version}, f)
+            with open(os.path.join(top, "skills", "review", "model-guide.md"), "w") as f:
+                f.write(f"| Debugging after two or three failed tries | {advice} | Going around in circles |\n")
+        self.assertEqual(L.model_advice(cache), "New advice")
+
     def test_the_model_advice_copy_matches_this_repos_guide(self):
         here = os.path.join(HERE, "..", "..", "architect", "skills", "review", "model-guide.md")
         if not os.path.exists(here):

@@ -994,12 +994,28 @@ MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.6 at Max"  # a copy of the guide's 
 
 def model_advice(cache=None):
     """The model guide's advice for "Debugging after two or three failed tries", from the newest architect
-    installed, so the note keeps up when the guide changes; the copy above when there is none."""
+    installed, or else synced from the claude.ai account, so the note keeps up when the guide changes; the copy
+    above when there is neither."""
     cache = cache or os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache")
-    found = glob.glob(os.path.join(cache, "*", "architect", "*", "skills", "review", "model-guide.md"))
+    tail = ("skills", "review", "model-guide.md")
+    found = glob.glob(os.path.join(cache, "*", "architect", "*", *tail))
+
+    def number(v):
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
 
     def version(p):  # <cache>/<marketplace>/architect/<version>/skills/review/model-guide.md
-        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-4])]
+        return number(p.split(os.sep)[-4])
+    if not found:  # <plugins>/synced/<bucket>/architect[~g<generation>]/, its version in its plugin.json
+        synced = os.path.join(os.path.dirname(cache), "synced")
+        found = [p for name in ("architect", "architect~g*") for p in glob.glob(os.path.join(synced, "*", name, *tail))]
+
+        def version(p):
+            top = os.path.dirname(os.path.dirname(os.path.dirname(p)))
+            try:
+                with open(os.path.join(top, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                    return number(str(json.load(f).get("version")))
+            except (OSError, ValueError, AttributeError):
+                return []
     for p in sorted(found, key=version, reverse=True)[:1]:
         try:
             with open(p, encoding="utf-8") as f:
