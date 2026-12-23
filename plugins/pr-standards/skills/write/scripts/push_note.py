@@ -10,7 +10,8 @@ After a push it takes the open pull request of the branch pushed (merged_push_ch
 GitHub), and the commits on that branch, by the remote-tracking branch git updates when a push succeeds, that are newer
 than the description's last edit. Merges and the base branch's own commits don't count. It says so once per session
 for each version of the description, so work in progress pushed ten times gets one note. After `gh pr ready` it asks
-GitHub for the pull request's own commits and says it each time: that is when the owner starts reading.
+GitHub for the pull request's own commits and says it each time: that is when the owner starts reading. There an edit
+that changed only "Checks run" doesn't count: the owner's rule writes CI's result there just before.
 
 It reminds and never blocks. A commit made before the description's last edit is taken as described, even when it was
 pushed after it. GitHub's REST API doesn't say when a description was edited, so where gh's GraphQL API is blocked (a
@@ -31,10 +32,27 @@ import merged_push_check as m
 
 SHOWN = 6  # commits named in a note
 QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:"
-         "$number){url state createdAt lastEditedAt commits(last:50){nodes{commit{abbreviatedOid committedDate "
+         "$number){url state body createdAt lastEditedAt userContentEdits(first:50){nodes{editedAt diff}} commits(last:50){nodes{commit{abbreviatedOid committedDate "
          "messageHeadline parents{totalCount}}}}}}}")
 READY = re.compile(r"\bgh\s+pr\s+ready\b(?![^\n;&|]*--undo)")
 MARKED = re.compile(r"[Pp]ull request ([\w.-]+)/([\w.-]+)#(\d+) is marked as \"ready for review\"")
+
+
+CHECKS = re.compile(r"(?ms)^##[ \t]+(?:Checks run|Tests)\b.*?(?=^##[ \t]|\Z)")
+
+
+def described(pr):
+    """When the description last changed outside "Checks run", from GitHub's record of its edits (each holds the whole
+    text). The owner's rule writes CI's result there just before `gh pr ready`, which says nothing of the rest."""
+    def rest(body):
+        return CHECKS.sub("", (body or "").replace("\r\n", "\n")).strip()
+    edited = pr["lastEditedAt"] or pr["createdAt"]
+    for e in sorted((e for e in pr["userContentEdits"]["nodes"] if e.get("diff")), key=lambda e: e["editedAt"],
+                    reverse=True):
+        if rest(e["diff"]) != rest(pr["body"]):
+            break
+        edited = e["editedAt"]
+    return edited
 
 
 def seconds(iso):
@@ -81,7 +99,8 @@ def text(url, edited, commits, ready):
     if len(commits) > SHOWN:
         named += "\n- and %d more" % (len(commits) - SHOWN)
     n = "%d commit%s" % (len(commits), "" if len(commits) == 1 else "s")
-    head = ("pr-standards: %s's description was last written on %s, before %s now on it:" % (url, m.when(edited), n)
+    head = ("pr-standards: %s's description%s was last written on %s, before %s now on it:"
+            % (url, ", apart from its checks," if ready else "", m.when(edited), n)
             if edited else "pr-standards: this push added %s to %s, whose description may be older:" % (n, url))
     return ("%s\n%s\nIf they change what it says (what changed, results and test counts, what isn't checked), update it "
             "with `gh pr edit <url> --body-file <full path>` %s. If it still holds, carry on."
@@ -124,7 +143,7 @@ def after_ready(output):
             m.log("push note: %s/%s#%s: %s" % (owner, name, number, (r.stderr or r.stdout).strip()[:200]))
             continue
         pr = json.loads(r.stdout)["data"]["repository"]["pullRequest"]
-        edited = pr["lastEditedAt"] or pr["createdAt"]
+        edited = described(pr)
         new = [c["commit"] for c in reversed(pr["commits"]["nodes"])
                if c["commit"]["parents"]["totalCount"] < 2 and seconds(c["commit"]["committedDate"]) > seconds(edited)]
         if new:

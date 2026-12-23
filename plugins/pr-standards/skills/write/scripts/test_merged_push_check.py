@@ -563,12 +563,13 @@ class PushNote(Fakes):
         self.assertIn(" sent now\n", note)
 
     def test_marked_ready_with_an_older_description(self):
-        def pr(edited):
+        def pr(edited, body="", edits=()):
             commits = [("a1", "2026-12-23T11:00:00Z", "old", 1), ("b2", "2026-12-23T12:30:00Z", "new", 1),
                        ("c3", "2026-12-23T12:40:00Z", "merge dev", 2)]
             return json.dumps({"data": {"repository": {"pullRequest": {
                 "url": "https://github.com/o/r/pull/6", "state": "OPEN", "createdAt": "2026-12-23T10:00:00Z",
-                "lastEditedAt": edited, "commits": {"nodes": [{"commit": {
+                "lastEditedAt": edited, "body": body, "userContentEdits": {"nodes": [
+                    {"editedAt": at, "diff": text} for at, text in edits]}, "commits": {"nodes": [{"commit": {
                     "abbreviatedOid": oid, "committedDate": at, "messageHeadline": subject,
                     "parents": {"totalCount": parents}}} for oid, at, subject, parents in commits]}}}}})
         said = '\u2713 Pull request o/r#6 is marked as "ready for review"\n'  # as gh 2 prints it
@@ -580,6 +581,18 @@ class PushNote(Fakes):
         self.assertIsNone(self.note("gh pr ready 6 --undo", output='Pull request o/r#6 is converted to "draft"'))
         self.assertIsNone(self.note("cat notes.txt", output=said))
         self.gh_answer = (0, pr("2026-12-23T12:35:00Z"), "")
+        self.assertIsNone(self.note("gh pr ready 6", output=said))
+        # CI's result written into "Checks run" just before, as the owner's rule asks, leaves the rest as old as it was
+        # (its architect review, R5.C2); an edit elsewhere doesn't
+        old = "## Why\nx\n## Checks run\n- CI: running\n## Docs\nnone"
+        checks = old.replace("running", "passed")
+        history = [("2026-12-23T12:50:00Z", checks), ("2026-12-23T12:00:00Z", old), ("2026-12-23T10:00:00Z", "## Why")]
+        self.gh_answer = (0, pr("2026-12-23T12:50:00Z", checks, history), "")
+        note = self.note("gh pr ready 6", output=said)
+        self.assertIn("description, apart from its checks, was last written on", note)
+        self.assertIn("before 1 commit now on it:\n- b2 new\n", note)
+        changed = checks.replace("\nx\n", "\ny\n")
+        self.gh_answer = (0, pr("2026-12-23T12:50:00Z", changed, [("2026-12-23T12:50:00Z", changed), *history[1:]]), "")
         self.assertIsNone(self.note("gh pr ready 6", output=said))
 
     def test_it_never_fails_the_session(self):
