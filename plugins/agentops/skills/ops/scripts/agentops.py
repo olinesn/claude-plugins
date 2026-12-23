@@ -1556,12 +1556,29 @@ def model_matches(want, got):
     return bool(got) and want in str(got).lower()
 
 
+def review_number(event):
+    """Which review a record is of, from the record itself: its findings' number, else one more than the latest
+    review it follows up; None when it says neither."""
+    d = event.get("data") or {}
+    for key, field, step in (("findings", "id", 0), ("followup", "finding", 1)):
+        nums = [int(m.group(1)) for m in (FINDING_ID.match(str(x.get(field, ""))) for x in d.get(key) or []) if m]
+        if nums:
+            return max(nums) + step
+    return None
+
+
 def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     """Checks on one fresh session's trace (its digest text) and its review.run events. Returns [(status, line)]:
     ok; FAIL; warn (a rule broken that the user doesn't see); ?? (no data where there should be: the result is
     incomplete); -- (no data, and none needed)."""
     out = []
     evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
+    # Saved order isn't review order: a record the architect's hook holds is written at the turn's end, after a
+    # later review's record that had no finding to hold
+    # Only when the records say 1, 2, … once each: a repeated or missing number is what the check is there to catch
+    numbers = [review_number(e) for e in evs]
+    if None not in numbers and sorted(numbers) == list(range(1, len(evs) + 1)):
+        evs.sort(key=review_number)
     want = REVIEW_MODES.get(mode, set())
     # an audit's record is its arbiter's, and the two reviewers it judged run on the mode's other settings
     audit = mode == "audit"

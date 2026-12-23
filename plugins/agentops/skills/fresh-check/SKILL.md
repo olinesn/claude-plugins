@@ -85,7 +85,7 @@ On top of the checks below, an audit's record must be the arbiter's (Fable at xh
 | Check | What fails it | The bug it catches |
 |---|---|---|
 | Two `review.run` records for the session | Fewer or more | A review that wasn't recorded |
-| Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1 | The next review numbered 1 again |
+| Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1. Reviews are ordered by their numbers, not by when their records were saved | The next review numbered 1 again |
 | Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.18, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
 | Audits only: grades and agents | The record has no grade for each reviewer setting, or an audit didn't start one reviewer on Fable at high, one on Opus at high and one arbiter on Fable at xhigh | An audit whose reviewer grades never reach the retro, or that ran on the wrong models |
 | Shown and answered | After the report arrived, neither the reply before the next review's start nor the turn's closing message points to the report card (or pastes the report) and answers each finding id | A report recorded without being shown; findings not answered by id |
