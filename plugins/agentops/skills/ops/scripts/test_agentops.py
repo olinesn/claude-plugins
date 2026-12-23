@@ -411,6 +411,15 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(out["summary"]["reviews"], 1)
         self.assertNotIn(test_id, [x["id"] for x in out["reviews"]])
 
+    def test_reviews_keep_a_follow_up_saved_before_the_review_it_answers(self):
+        # 22 December: review 1's record was held to the turn's end, so review 2's follow-up was saved first and
+        # `agentops reviews` showed R1.T1 as never looked at
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-held")
+        self.record_review(env, [], [("R1.T1", "still open")])
+        self.record_review(env, [self.finding("R1.T1", "adopt", "atomic replace drops hard links")])
+        out = json.loads(self.ops("reviews", "--json").stdout)["reviews"]
+        self.assertEqual([[x["outcome"] for x in r["findings"]] for r in out], [["still open"], []])
+
     def test_reviews_follow_up_only_earlier_reviews_of_a_known_session(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-4")
         f = self.finding
@@ -1524,6 +1533,19 @@ class FreshCheckRules(unittest.TestCase):
         import loopguard
         for url in cases:
             self.assertEqual(loopguard.parse_repo(url), self.ops.parse_repo(url), url)
+
+    def test_reviews_are_ordered_by_their_numbers_not_by_when_they_were_saved(self):
+        # 22 December, session 71a4bdfc: review 1's record was held until the turn's end, so review 2's, with no
+        # finding to hold, was saved first, and the check failed both numberings
+        def record(eid, findings, followup):
+            return {"id": eid, "at": eid, "data": {"mode": "quick", "findings": findings, "followup": followup,
+                                                   "reviewer": {"model": "sonnet", "effort": "medium"}}}
+        second = record("20261223T014404819218-6d0abf3c", [], [{"finding": "R1.T1", "status": "still open"}])
+        first = record("20261223T014412284891-dbbaceb5", [{"id": "R1.T1"}], [])
+        lines = [f"{s} {t}" for s, t in self.ops.fresh_check({"id": "s"}, "", [second, first])]
+        self.assertIn("ok review 1 (20261223T014412284891-dbbaceb5) is numbered 1: findings R1.T1", lines)
+        self.assertIn("ok review 2 (20261223T014404819218-6d0abf3c) has no findings; its follow-ups on review 1 show "
+                      "it counted it; follows up R1.T1", lines)
 
     def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
         steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")
