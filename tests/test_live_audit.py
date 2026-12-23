@@ -241,7 +241,10 @@ class TimeLimit(unittest.TestCase):
             r = subprocess.run(["bash", os.path.join(ROOT, "dev", "live-audit.sh"), "--session", "sid"],
                                capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], TMPDIR=tmp,
-                                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), LIVE_AUDIT_LIMIT="1"))
+                                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), LIVE_AUDIT_LIMIT="1",
+                                        # the throwaway registry's first commit: CI's Linux runner has no git identity
+                                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                        GIT_COMMITTER_EMAIL="t@t"))
         self.assertIn("the fork exited 124", r.stdout, r.stderr)
         self.assertIn("it was stopped at the time limit (1 s)", r.stdout)
         self.assertEqual(r.returncode, 1)
