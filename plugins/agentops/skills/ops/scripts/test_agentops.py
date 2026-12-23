@@ -1308,7 +1308,9 @@ class AgentOps(unittest.TestCase):
         reviews = [{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}]
         code, out = self.fresh_session(reviews, plugins={"architect@mk": "0.2.0", "agentops@synced": "0.3.0"})
         self.assertEqual(code, 0, out)
-        code, out = self.fresh_session(reviews, sid="fresh-3",
+
+    def test_fresh_check_fails_a_stale_synced_plugin(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}],
                                        plugins={"architect@mk": "0.2.0", "agentops@synced": "0.2.9"})
         self.assertEqual(code, 1, out)
         self.assertIn("agentops 0.2.9 (released 0.3.0)", out)
