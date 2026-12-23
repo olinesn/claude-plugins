@@ -13,7 +13,7 @@ The commands are built from the shapes sessions really write (the past commands 
 name, path and host in them is made up.
 Run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.py
 """
-import atexit, base64, glob, hashlib, json, os, re, shlex, shutil, sys, tempfile
+import atexit, base64, glob, hashlib, json, os, re, shlex, shutil, sys, tempfile, threading
 
 import pytest
 from hypothesis import given, strategies as st
@@ -537,7 +537,19 @@ def test_the_hold_names_exactly_the_ids_still_unanswered(data, ids):
     assert hook(prefix + core, entries) == ({i for i in ids if i not in answered} or None)
 
 
-SHELL_BITS = st.sampled_from(list("'\"`$(){}[];&|<>\\#\n \t*?!") + [
+# spaces Python's str.split() and isspace() take as space but the shell (and shlex) doesn't
+ODD_SPACES = ["\xa0", "\u2003", "\u2009", "\u202f", "\u3000", "\x0b", "\x0c", "\x1c", "\x85", "\u2028"]
+
+
+def ends_soon(fn, *args, seconds=10):
+    """Whether fn(*args) returns, or raises, within the time: a loop would otherwise hang the run until CI's limit."""
+    t = threading.Thread(target=lambda: fn(*args), daemon=True)
+    t.start()
+    t.join(seconds)
+    return not t.is_alive()
+
+
+SHELL_BITS = st.sampled_from(ODD_SPACES + list("'\"`$(){}[];&|<>\\#\n \t*?!") + [
     "<<EOF\n", "<<'EOF'\n", "\nEOF\n", "$(", "${", "case ", " in ", " esac", ";;", "&&", "||", "2>&1", "<<<",
     "<(", " do ", " done", "event review.run", "python3 agentops.py ", "--data-file ", "--data ", "echo ",
     "git commit -m ", "sh -c ", "for x in a b; do ", "{", "}"])
@@ -547,7 +559,7 @@ SHELL_BITS = st.sampled_from(list("'\"`$(){}[];&|<>\\#\n \t*?!") + [
 @given(st.lists(SHELL_BITS | st.text(st.characters(exclude_characters="\x00"), max_size=4), max_size=30).map("".join))
 def test_no_command_text_makes_it_crash(command):
     assert answer_check.would_record(command + " event review.run") in (True, False)
-    answer_check.records_in(command, TMP)
+    assert ends_soon(answer_check.records_in, command, TMP), command
     answer_check.other_commands(command)
 
 
@@ -651,3 +663,16 @@ if still_let_through("fuzz-6"):
 def test_a_case_inside_a_quoted_substitution_that_records_is_held():
     for command in PINNED["fuzz-6"]:
         assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@given(space=st.sampled_from(ODD_SPACES), data=st.data(), ids=IDS)
+def test_a_quoted_recording_with_another_kind_of_space_ends(space, data, ids):
+    """A space the shell doesn't split on, beside --data-file in a recording quoted for another shell: the hook
+    still answers, and at once. (A fix that split such a word again until it had no space in it looped forever.)"""
+    _, core, _, _ = data.draw(recordings(ids, variables=False))
+    at = data.draw(st.sampled_from(["before", "after", "both"]))
+    odd = core.replace("--data-file", {"before": space + "--data-file", "after": "--data-file" + space,
+                                       "both": space + "--data-file" + space}[at], 1)
+    command = data.draw(st.sampled_from([f"bash -c {q(odd)}", f"sh -c {dq(odd)}", f"ssh host {q(odd)}",
+                                         "bash -c " + q("bash -c " + q(odd))]))
+    assert ends_soon(hook, command, unanswered_transcript(ids)), command
