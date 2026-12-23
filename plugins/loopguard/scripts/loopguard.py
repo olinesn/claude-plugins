@@ -989,7 +989,7 @@ def also_text(also):
                 ", with a different error, and hasn't got past it yet.")
 
 
-MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.5 at Max"  # a copy of the guide's row, for when it is missing
+MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.6 at Max"  # a copy of the guide's row, for when it is missing
 
 
 def model_advice(cache=None):
