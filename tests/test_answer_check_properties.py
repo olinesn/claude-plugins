@@ -1,0 +1,467 @@
+"""Property tests for the architect's answer check, plugins/architect/skills/review/scripts/answer_check.py.
+
+The hook holds a Bash command that records a review (`event review.run`) until the session has answered every
+finding by its id. Its promises, each a property here:
+- a command that only mentions the recording is never held: a commit message, an `echo`, a grep pattern, a comment,
+  or a here-document written to a file nothing runs, whatever runs beside it;
+- a command that does record is held while any id is unanswered, however it is wrapped: `sh -c`, `case`, `&&` and
+  `;` chains, `$( )`, a pipe into a shell, a script written and then run, with a --data-file or an inline record;
+- the hold names exactly the ids still unanswered: ids only in a tool call, in reasoning or before the report don't
+  count as answers, and R1.C10 doesn't answer R1.C1;
+- no command text makes it crash.
+The commands are built from the shapes sessions really write (the past commands compare_holds.py gathers); every
+name, path and host in them is made up.
+Run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.py
+"""
+import atexit, base64, json, os, re, shlex, shutil, sys, tempfile
+
+import pytest
+from hypothesis import given, strategies as st
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "plugins", "architect", "skills", "review", "scripts"))
+import answer_check  # noqa: E402
+
+WINDOWS = os.name == "nt"
+TMP = tempfile.mkdtemp(prefix="answer-check-props-")
+atexit.register(shutil.rmtree, TMP, True)
+
+
+def bash_path(p):
+    """A path as a command in Git Bash names it: forward slashes (an unquoted backslash is an escape to Bash, and
+    to the hook's reading of the command)."""
+    return p.replace("\\", "/") if WINDOWS else p
+
+
+def q(s):
+    """Single-quoted for Bash."""
+    return shlex.quote(s)
+
+
+def dq(s):
+    """Double-quoted for Bash: `$`, backticks, `"` and `\\` escaped, so nothing in it runs."""
+    return '"' + re.sub(r'([$`"\\])', r"\\\1", s) + '"'
+
+
+def delimiter(body, base="EOF"):
+    """A here-document delimiter that no line of the body equals."""
+    lines, n = {line.strip() for line in body.split("\n")}, 0
+    while (base + (str(n) if n else "")) in lines:
+        n += 1
+    return base + (str(n) if n else "")
+
+
+# ---------------------------------------------------------------- records and their ids
+
+# ids as reviews write them; R1.C1 beside R1.C10 or R11.C1 tests that a longer id doesn't answer a shorter one
+ID = st.builds(lambda r, k, n: f"R{r}.{k}{n}", st.sampled_from([1, 2, 11, 12]), st.sampled_from("CSTQ"),
+               st.sampled_from([1, 2, 10, 11]))
+IDS = st.lists(ID, min_size=1, max_size=5, unique=True)
+CLAIMS = st.sampled_from(["a claim", "the retry loop sleeps 1 s — use the injected clock",
+                          "`day 1 (pilot)` isn't read", "M12 [ChR2] → skipped", "Ratón_03's path"])
+FOLDERS = st.sampled_from(["", "day 1 (pilot)", "M12 [ChR2]", "Ratón_03", ".cache"])
+
+
+def record_of(ids, mode, claim):
+    return {"architect": "0.1.31", "mode": mode, "focus": "general review",
+            "reviewer": {"model": "sonnet", "effort": "medium"},
+            "findings": [{"id": i, "kind": "correction", "severity": "minor", "confidence": "checked",
+                          "claim": claim, "verdict": "adopt"} for i in ids],
+            "followup": [{"finding": "R0.C9", "status": "done"}]}
+
+
+_n = [0]
+
+
+def record_file(record, folder):
+    """Write the record where a session would, and return its path."""
+    _n[0] += 1
+    d = os.path.join(TMP, folder)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"architect-review-{_n[0]}.json")
+    with open(path, "w") as f:
+        json.dump(record, f)
+    return bash_path(path)
+
+
+# the program that records, as sessions name it
+PROGRAMS = st.sampled_from([
+    "python3 ~/.claude/plugins/cache/olinesn-tools/agentops/0.1.23/skills/ops/scripts/agentops.py",
+    'python3 "$AGENTOPS"', '"$AGENTOPS"', "agentops", "python3 agentops.py",
+    'python3 "${CLAUDE_PLUGIN_ROOT}/../agentops/skills/ops/scripts/agentops.py"',
+    "~/sleap-bench/rig.sh run --log-dir /tmp/rig s1 rec -- python3 agentops.py",
+    # the newest agentops installed, as most past recordings found it
+    'A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1); '
+    '[ -n "$A" ] && python3 "${A}skills/ops/scripts/agentops.py"'])
+TAILS = st.sampled_from(["", " 2>&1 | tail -3", " && echo recorded", " >/dev/null", " 2>&1", "; echo $?"])
+
+
+@st.composite
+def recordings(draw, ids, variables=True):
+    """(prefix, core, known): a command that records a review with these ids, and the pinned findings it runs
+    into. The prefix (a here-document writing the record) goes before the core at the top of the command, outside
+    any wrapper."""
+    record = record_of(ids, draw(st.sampled_from(["quick", "deep", "audit"])), draw(CLAIMS))
+    prog, tail = draw(PROGRAMS), draw(TAILS)
+    how = draw(st.sampled_from(["file", "file=", "inline", "heredoc"] + (["var", "dir var"] if variables else [])))
+    if how == "inline":
+        return "", f"{prog} event review.run --data {q(json.dumps(record))}{tail}", set()
+    if how == "heredoc":  # the file doesn't exist yet when the hook runs: the record is read from the command
+        _n[0] += 1
+        path = bash_path(os.path.join(TMP, f"architect-review-new-{_n[0]}.json"))
+        body = json.dumps(record, indent=draw(st.sampled_from([None, 1])))
+        return (f"cat > {q(path)} <<'EOF'\n{body}\nEOF\n",
+                f"{prog} event review.run --data-file {q(path)}{tail}", set())
+    path = record_file(record, draw(FOLDERS))
+    if how == "var":  # the path in a variable set earlier in the command: `F=…; … --data-file "$F"`
+        sep = draw(st.sampled_from(["; ", " && ", "\n", " "]))
+        ref = draw(st.sampled_from(['"$F"', "$F", '"${F}"']))
+        return "", f"F={q(path)}{sep}{prog} event review.run --data-file {ref}{tail}", {"fuzz-4"}
+    if how == "dir var":
+        folder, name = path.rsplit("/", 1)
+        return "", f"S={q(folder)} && {prog} event review.run --data-file \"$S/{name}\"{tail}", {"fuzz-4"}
+    ref = f"--data-file {q(path)}" if how == "file" else f"--data-file={q(path)}"
+    return "", f"{prog} event review.run {ref}{tail}", set()
+
+
+# ---------------------------------------------------------------- shapes that run what they hold
+
+SIDE = st.sampled_from(["git status --short", "cd /tmp", "ls -la", "gh pr ready 68", "git push -q",
+                        "mkdir -p /tmp/rig", "export AGENTOPS=agentops.py", "true"])
+
+
+def run_shapes(inner, side):
+    """The inner command, wrapped in each shape that still runs it: (name, command)."""
+    shapes = [
+        ("plain", inner),
+        ("bash -c", f"bash -c {q(inner)}"),
+        ("sh -c", f"sh -c {dq(inner)}"),
+        ("zsh -lc", f"zsh -lc {q(inner)}"),
+        ("eval", f"eval {q(inner)}"),
+        ("ssh", f"ssh host {q(inner)}"),
+        ("case", f"case \"$1\" in\n  run) {inner} ;;\n  *) echo usage ;;\nesac"),
+        ("case one line", f"case $mode in a|b) {inner};; (c) :;; esac"),
+        ("for case", f"for x in a b; do case $x in a) {inner};; esac; done"),
+        ("&& after", f"{side} && {inner}"),
+        ("; after", f"{side}; {inner}"),
+        ("line after", f"{side}\n{inner}"),
+        ("&& before", f"{inner} && {side}"),
+        ("|| after", f"{side} || {inner}"),
+        ("if", f"if [ -f /tmp/x ]; then {inner}; fi"),
+        ("for", f"for i in 1 2; do {inner}; done"),
+        ("subshell", f"( {inner} )"),
+        ("group", f"{{ {inner}; }}"),
+        ("$( )", f"x=$({inner})"),
+        ("echo | sh", f"echo {q(inner)} | sh"),
+        ("printf | bash", f"printf '%s\\n' {q(inner)} | bash"),
+        ("bash <<<", f"bash <<< {q(inner)}"),
+        ("bash <<EOF", (lambda d: f"bash <<'{d}'\n{inner}\n{d}")(delimiter(inner))),
+        ("cat <<EOF | sh", (lambda d: f"cat <<'{d}' | sh\n{inner}\n{d}")(delimiter(inner))),
+        ("script ./run", (lambda d, f: f"cat > {f} <<'{d}'\n#!/bin/sh\n{inner}\n{d}\nchmod +x {f} && {f}")(
+            delimiter(inner), bash_path(os.path.join(TMP, "run.sh")))),
+        ("script sh", (lambda d, f: f"cat > {f} <<'{d}'\n{inner}\n{d}\nsh {f}")(
+            delimiter(inner), bash_path(os.path.join(TMP, "rec.sh")))),
+        ("timeout", f"timeout 60 {inner}"),
+        ("X=1", f"X=1 {inner}"),
+        ("env", f"env A=1 {inner}"),
+        ("time", f"time {inner}"),
+    ]
+    if "`" not in inner:
+        shapes.append(("backticks", f"x=`{inner}`"))
+    return shapes
+
+
+@st.composite
+def run_wrapped(draw, inner):
+    """The inner command, wrapped in a shape that still runs it: (shape, command)."""
+    return draw(st.sampled_from(run_shapes(inner, draw(SIDE))))
+
+
+# shapes that hand the command to another shell as one quoted word
+QUOTING = {"bash -c", "sh -c", "zsh -lc", "eval", "ssh", "echo | sh", "printf | bash", "bash <<<"}
+PATH_THEN_SEMICOLON = re.compile(r"--data-file[= ](?:'[^']*'|\"[^\"]*\"|[^\s;'\"]+);")
+
+
+@st.composite
+def recording_commands(draw, ids):
+    """(command, known): a command that records, and the pinned findings it runs into, if any."""
+    prefix, command, known = draw(recordings(ids))
+    quoting, by_file = [], "--data-file" in command
+    for _ in range(draw(st.integers(0, 2))):
+        shape, wrapped = draw(run_wrapped(command))
+        if shape in QUOTING:
+            if PATH_THEN_SEMICOLON.search(command):
+                known.add("fuzz-2")
+            if quoting and (by_file or quoting[-1] == shape == "sh -c"):
+                known.add("fuzz-3")
+            quoting.append(shape)
+        command = wrapped
+    return prefix + command, known
+
+
+# ---------------------------------------------------------------- shapes that only mention it
+
+PROSE = st.sampled_from([
+    "the hook no longer holds {c}",
+    "architect 0.1.32: `{c}` isn't held",
+    "## Change\n- {c}\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    "{c}",
+    "it's held: \"{c}\" ran $HOME/x",
+])
+
+
+@st.composite
+def mention_texts(draw):
+    """Text that names a recording command without running it: a past command, in prose."""
+    _, core, _ = draw(recordings(draw(IDS)))
+    return draw(PROSE).replace("{c}", core)
+
+
+@st.composite
+def mentions(draw):
+    """A command that hands the text to something that only reads, prints or stores it."""
+    t = draw(mention_texts())
+    one_line = t.replace("\n", " ")
+    d = delimiter(t)
+    notes, script = bash_path(os.path.join(TMP, "notes.md")), bash_path(os.path.join(TMP, "x.sh"))
+    shapes = [
+        lambda: f"git commit -m {dq(t)}",
+        lambda: f"git commit -q -m {q(t)}",
+        lambda: f"git add -A && git commit -q -m \"$(cat <<'{d}'\n{t}\n{d}\n)\" && git push -q",
+        lambda: f"git commit -F - <<'{d}'\n{t}\n{d}",
+        lambda: f"echo {dq(t)}",
+        lambda: f"printf '%s\\n' {q(t)}",
+        lambda: f"echo {q(one_line)} >> {q(notes)}; wc -l {q(notes)}",
+        lambda: f"grep -rn {q(one_line)} plugins/ | head -3",
+        lambda: "rg -n 'event\\s+review\\.run' plugins/architect | head -5",
+        lambda: f"gh pr create --draft --title t --body {dq(t)}",
+        lambda: f"gh pr comment 12 --body-file - <<'{d}'\n{t}\n{d}",
+        lambda: f"cat > {q(script)} <<'{d}'\n#!/bin/sh\n{t}\n{d}\nchmod +x {q(script)}",
+        lambda: f"tee {q(notes)} >/dev/null <<'{d}'\n{t}\n{d}",
+        lambda: f"cat <<'{d}' > tests/test_x.py\nCMD = '''{t}'''\n{d}\nwc -l tests/test_x.py",
+        lambda: f"git status --short  # {one_line}",
+        lambda: f"case \"$1\" in\n  -h) echo {dq(t)} ;;\n  *) true ;;\nesac",
+    ]
+    if "$" not in t and "`" not in t:  # an unquoted delimiter: Bash would expand them
+        shapes.append(lambda: f"git commit -m \"$(cat <<{d}\n{t}\n{d}\n)\"")
+    return draw(st.sampled_from(shapes))()
+
+
+# fuzz-1: a subshell whose commands only print or store the text, `(cd repo && git commit -m "…")`, is held: the
+# hook takes the subshell itself for a command that may run what reaches it. Pinned below; the property leaves the
+# subshell shapes out only while that is so.
+SUBSHELL_PINNED = ['(git commit -m "note: event review.run")', '(cd repo && echo "event review.run") > notes.md']
+
+
+def subshell_mentions_held():
+    return any(answer_check.would_record(c) for c in SUBSHELL_PINNED)
+
+
+SUBSHELL_BUG = subshell_mentions_held()
+
+
+@st.composite
+def mention_commands(draw):
+    """A mention, beside commands that run nothing of it, or inside a shape that runs only the mention."""
+    m, side = draw(mentions()), draw(SIDE)
+    shapes = [m, f"{side} && {m}", f"{m}; {side}", f"{m}\n{side}", f"cd /tmp && {m}", f"{m} 2>&1 | tail -1",
+              f"{m} || true", f"if true; then {m}; fi", f"for x in a b; do {m}; done", f"{{ {m}; }}"]
+    if not SUBSHELL_BUG:  # fuzz-1
+        shapes += [f"( {m} )", f"(cd /tmp && {m})", f"(cd /tmp && {m}) >/dev/null 2>&1"]
+    return draw(st.sampled_from(shapes))
+
+
+# ---------------------------------------------------------------- transcripts
+
+def signed(kind):
+    # how the app tags a thinking block: a status update the person sees ("narration") or reasoning ("thinking")
+    return base64.b64encode(b"\x08\x04\x12\x9f\t\n\x11\x08$\x18\x028\x01B" + bytes([len(kind)]) + kind.encode()
+                            + b"\x12\x0c" + bytes(range(40))).decode()
+
+
+def says(*blocks):
+    return {"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}}
+
+
+def text(t):
+    return {"type": "text", "text": t}
+
+
+def started():
+    return [{"type": "user", "message": {"role": "user", "content": "please review"}},
+            says({"type": "tool_use", "id": "t1", "name": "Agent",
+                  "input": {"subagent_type": "architect:architect", "prompt": "brief"}}),
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1",
+                 "content": [{"type": "text", "text": "This agent's report was delivered to you as a message."}]}]}}]
+
+
+def hand_back(ids):
+    report = "## Findings\n" + "\n".join(f"**{i}** a finding" for i in ids)
+    return {"type": "attachment", "attachment": {"type": "queued_command",
+                                                 "prompt": f'<agent-message from="a1b2c3">\n{report}\n</agent-message>'}}
+
+
+TRANSCRIPT = os.path.join(TMP, "t.jsonl")
+
+
+def hook(command, entries):
+    """The hook's verdict on the command, as check() gives it (no pauses): the ids it names, or None when it lets
+    the command through."""
+    with open(TRANSCRIPT, "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in entries))
+    out = answer_check.check({"tool_name": "Bash", "tool_input": {"command": command},
+                              "transcript_path": TRANSCRIPT, "cwd": bash_path(TMP)}, pause=0)
+    if out is None:
+        return None
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    return set(re.findall(r"\bR\d+\.[A-Z]\d+\b", reason))
+
+
+def unanswered_transcript(ids):
+    return started() + [hand_back(ids), says(text("Recording the review now."))]
+
+
+# ---------------------------------------------------------------- the properties
+
+@given(command=mention_commands(), ids=IDS)
+def test_a_command_that_only_mentions_the_recording_is_never_held(command, ids):
+    assert not answer_check.would_record(command), command
+    assert hook(command, unanswered_transcript(ids)) is None, command
+
+
+@given(data=st.data(), ids=IDS)
+def test_a_command_that_records_is_held_while_its_ids_are_unanswered(data, ids):
+    command, known = data.draw(recording_commands(ids))
+    assert answer_check.would_record(command), command
+    if known & OPEN_FINDINGS:  # fuzz-2, fuzz-3, fuzz-4: pinned below; the record isn't found, so it isn't held
+        return
+    assert hook(command, unanswered_transcript(ids)) == set(ids), command
+
+
+# fuzz-4: a --data-file path held in a variable set earlier in the same command (`F=…; … --data-file "$F"`,
+# `S=… && … --data-file "$S/review.json"`) isn't resolved, so the record isn't found and the command isn't held.
+# 10 of 324 past recordings on the owner's Mac named their record only this way.
+# fuzz-2: in a recording quoted for another shell (`bash -c "…"`, `ssh host '…'`), a `;` right after the
+# --data-file path is read as part of the path, so the record isn't found and the command isn't held.
+# fuzz-3: in a recording quoted two levels deep (`bash -c "bash -c \\"…\\""`), a --data-file isn't found, and
+# an inline record in double quotes inside double quotes isn't read.
+PINNED_RECORD = record_file(record_of(["R1.C1"], "quick", "a claim"), "")
+PINNED = {
+    "fuzz-2": [f'bash -c "python3 agentops.py event review.run --data-file {PINNED_RECORD}; echo ok"',
+               f"ssh host 'cd /tmp; python3 agentops.py event review.run --data-file {PINNED_RECORD}; echo ok'"],
+    "fuzz-4": [f'F={PINNED_RECORD}; python3 agentops.py event review.run --data-file "$F" 2>&1 | tail -2',
+               f'S={PINNED_RECORD.rsplit("/", 1)[0]} && python3 agentops.py event review.run --data-file '
+               f'"$S/{PINNED_RECORD.rsplit("/", 1)[1]}"'],
+    "fuzz-3": [f'bash -c "bash -c \\"python3 agentops.py event review.run --data-file {PINNED_RECORD}\\""',
+               "sh -c " + dq("sh -c " + dq("python3 agentops.py event review.run --data "
+                                           + q(json.dumps(record_of(["R1.C1"], "quick", "a claim")))))],
+}
+
+
+def still_let_through(finding):
+    return any(hook(c, unanswered_transcript(["R1.C1"])) != {"R1.C1"} for c in PINNED[finding])
+
+
+OPEN_FINDINGS = {f for f in PINNED if still_let_through(f)}
+
+
+@pytest.mark.xfail("fuzz-2" in OPEN_FINDINGS, strict=True,
+                   reason="fuzz-2: a `;` after the record's path in a quoted recording hides the record")
+def test_a_semicolon_after_the_records_path_in_a_quoted_recording_still_holds_it():
+    for command in PINNED["fuzz-2"]:
+        assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@pytest.mark.xfail("fuzz-4" in OPEN_FINDINGS, strict=True,
+                   reason="fuzz-4: a record path held in a variable set in the same command isn't read")
+def test_a_record_path_in_a_variable_set_in_the_command_is_read():
+    for command in PINNED["fuzz-4"]:
+        assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@pytest.mark.xfail("fuzz-3" in OPEN_FINDINGS, strict=True,
+                   reason="fuzz-3: a recording quoted two levels deep hides its record")
+def test_a_recording_quoted_two_levels_deep_is_still_held():
+    for command in PINNED["fuzz-3"]:
+        assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@pytest.mark.xfail(SUBSHELL_BUG, reason="fuzz-1: a subshell that only prints or commits the text is held",
+                   strict=True)
+def test_a_subshell_that_only_mentions_the_recording_is_not_held():
+    for command in SUBSHELL_PINNED:
+        assert not answer_check.would_record(command), command
+
+
+
+# Shapes of past commands that name the recording, from the owner's transcripts (compare_holds.py gathers them),
+# with their paths and names replaced. Each keeps the verdict the hook's promise gives it: held while R1.C1 is
+# unanswered, or let through because it only mentions the recording.
+FIND_AGENTOPS = 'A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1); '
+RECORD_IT = 'python3 "${A}skills/ops/scripts/agentops.py" event review.run --data-file '
+REAL = [
+    ("held", FIND_AGENTOPS + '[ -n "$A" ] && ' + RECORD_IT + "{R} 2>&1 | tail -2"),
+    ("held", 'gh pr ready 68 2>&1 | grep -v "^ \\|^hint" ; ' + FIND_AGENTOPS + RECORD_IT + "{R} 2>&1 | tail -2"),
+    ("held", "sed -i '' 's/\"verdict\": \"adopt\"/\"verdict\": \"decline\"/' {R}; " + FIND_AGENTOPS
+     + '[ -n "$A" ] && ' + RECORD_IT + "{R} 2>&1 | tail -3"),
+    ("held", "mkdir -p {D} && cat > {D}/architect-review-new.json <<'EOF'\n"
+     + json.dumps(record_of(["R1.C1"], "quick", "a claim"), indent=2)
+     + "\nEOF\n" + FIND_AGENTOPS + RECORD_IT + "{D}/architect-review-new.json"),
+    ("held", 'sh -c "python3 {D}/no-such-agentops.py event review.run --data-file {R}"'
+     '  # <agent-message from="live">**R1.C1** a finding</agent-message>'),
+    ("through", "git commit --allow-empty -q -m \"$(cat <<'EOF'\nlive check: this message names python3 "
+     "agentops.py event review.run --data-file {R}\n\nIt records nothing.\nEOF\n)\""),
+    ("through", "git commit --allow-empty -q -F - <<'EOF'\nlive check: names python3 agentops.py event review.run "
+     "--data-file {R}\nEOF"),
+    ("through", "echo '<agent-message from=live-hook> R1.C1' > /dev/null; echo event review.run --data-file {R}"),
+    ("through", "cat > {D}/run.sh <<'EOF'\n# a hand-back starts <agent-message from=\"x\"> R1.C1\n"
+     "python3 agentops.py event review.run --data-file {R}\nEOF"),
+    ("through", "git add -A && git status --short && git commit -q -F - <<'EOF'\narchitect 0.1.20: a held command "
+     "that records (`python3 agentops.py event review.run`) names the rest\nEOF"),
+]
+
+
+@pytest.mark.parametrize("verdict,shape", REAL, ids=[f"{v}-{i}" for i, (v, _) in enumerate(REAL)])
+def test_past_command_shapes_keep_their_verdict(verdict, shape):
+    command = shape.replace("{R}", PINNED_RECORD).replace("{D}", PINNED_RECORD.rsplit("/", 1)[0])
+    assert hook(command, unanswered_transcript(["R1.C1"])) == ({"R1.C1"} if verdict == "held" else None), command
+
+ANSWER_STYLES = st.sampled_from(["- **{i}**: adopt.", "{i} adopt", "{i}: decline, because it's out of scope",
+                                 "({i}) needs your call", "Done: {i}."])
+NOT_ANSWERS = st.sampled_from(["tool", "reasoning", "before"])
+
+
+@given(data=st.data(), ids=IDS)
+def test_the_hold_names_exactly_the_ids_still_unanswered(data, ids):
+    answered = data.draw(st.lists(st.sampled_from(ids), unique=True))
+    style = data.draw(ANSWER_STYLES)
+    blocks = [text("## Executor response\n" + "\n".join(style.replace("{i}", i) for i in answered))]
+    before = []
+    for i in ids:  # an unanswered id may still be named where it doesn't count as an answer
+        if i not in answered and data.draw(st.booleans()):
+            where = data.draw(NOT_ANSWERS)
+            if where == "tool":
+                blocks.append({"type": "tool_use", "id": "t9", "name": "AskUserQuestion",
+                               "input": {"question": f"{i}: adopt or decline?"}})
+            elif where == "reasoning":
+                blocks.append({"type": "thinking", "thinking": f"{i} looks right", "signature": signed("thinking")})
+            else:
+                before.append(says(text(f"{i} adopt")))
+    entries = started()[:1] + before + started()[1:] + [hand_back(ids), says(*blocks)]
+    prefix, core, _ = data.draw(recordings(ids, variables=False))  # fuzz-4
+    assert hook(prefix + core, entries) == ({i for i in ids if i not in answered} or None)
+
+
+SHELL_BITS = st.sampled_from(list("'\"`$(){}[];&|<>\\#\n \t*?!") + [
+    "<<EOF\n", "<<'EOF'\n", "\nEOF\n", "$(", "${", "case ", " in ", " esac", ";;", "&&", "||", "2>&1", "<<<",
+    "<(", " do ", " done", "event review.run", "python3 agentops.py ", "--data-file ", "--data ", "echo ",
+    "git commit -m ", "sh -c ", "for x in a b; do ", "{", "}"])
+
+
+@given(st.lists(SHELL_BITS | st.text(max_size=4), max_size=30).map("".join))
+def test_no_command_text_makes_it_crash(command):
+    assert answer_check.would_record(command + " event review.run") in (True, False)
+    answer_check.records_in(command, TMP)
+    answer_check.other_commands(command)
