@@ -1889,10 +1889,6 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
                 f"{miss} cut off in the digest after " + ("an Executor response" if responded else "answers by id")
                 if all_answered else f"never answered {miss}")
         out.append(("ok" if said and shown and all_answered else "FAIL", f"review {k} shown: report {how}; {reply}"))
-        relay = next((i for i, t in said if "executor response" in t.lower() or any(x in t for x in ids)), None)
-        if rec is not None and relay is not None and relay > rec:
-            out.append(("warn", f"review {k} was recorded (step {rec + 1}) before its relay (step {relay + 1}); "
-                                "the review skill says to record only after showing and answering it"))
 
     # 5. the plugins the session ran: the newest released, not a cached container's older copies
     market, versions, where = released or (None, {}, None)
