@@ -10,7 +10,7 @@
 #
 # Each session runs in a throwaway folder with a throwaway AGENTOPS_HOME, on Sonnet, its agents on Haiku; it may use only
 # the Agent and SendMessage tools, `agentops budget` and `sleep`. Prints what became of each call. Exit 0 only when both
-# sessions showed what they must, 1 otherwise. Costs about $0.40 at API list prices. Needs a signed-in `claude` and
+# sessions showed what they must, 1 otherwise. Costs about $0.20 at API list prices. Needs a signed-in `claude` and
 # python3. On a shared machine, run it under the machine's test lock.
 set -u
 repo=$(cd "$(dirname "$0")/.." && pwd)
