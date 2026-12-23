@@ -889,9 +889,9 @@ def subagent_line(sf, hidden=None):
 
 
 # the answer key, as --audit-key prints it (audit_key) and the session saw it, in a tool's output: "Reviewer A: model
-# fable, effort high (report at step 12)…", "Reviewer C: the outside opinion, …", at a line's start (after a Read's
-# line number). A command that only names the flag, or writes the key to a file no one reads, shows none
-KEY_LINE = re.compile(r"(?m)^(?: *\d+\t)?Reviewer [A-Z]: (?:model \S|the outside opinion, )")
+# fable, effort high (report at step 12)…", "Reviewer C: the outside opinion, …", at a line's start (after an indent
+# or a Read's line number). A command that only names the flag, or writes the key to a file no one reads, shows none
+KEY_LINE = re.compile(r"(?m)^[ \t]*(?:\d+\t)?Reviewer [A-Z]: (?:model \S|the outside opinion, )")
 
 
 def name_audit(calls, reports, ids):

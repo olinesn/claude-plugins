@@ -1492,8 +1492,11 @@ class BlindDigest(unittest.TestCase):
                                      "input": {"file_path": "/tmp/key.txt"}}], "2026-01-01T00:11:00Z", "m5"),
                 entry("user", [{"type": "tool_result", "tool_use_id": "t8", "content": numbered}],
                       "2026-01-01T00:11:01Z")]
+        indented = "\n".join("  " + line for line in key.splitlines())
         for how, seen in (("a script's output", ran("t8", "bash /tmp/finish-audit.sh", key, "2026-01-01T00:11:00Z",
-                                                    "m5")), ("a file read back", read)):
+                                                    "m5")), ("a file read back", read),
+                          ("indented", ran("t8", "bash /tmp/finish-audit.sh | sed 's/^/  /'", indented,
+                                           "2026-01-01T00:11:00Z", "m5"))):
             with self.subTest(how):
                 head = self.digest(audit + seen).partition("\n[1]")[0]
                 self.assertIn("WARNING: this audit is no longer blind", head)
