@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run a command and stop it, with every process it started, after a time limit.
+"""Run a command and stop it, with its process group, after a time limit.
 
     time_limit.py <seconds> <command> [argument ...]
 
 macOS has no `timeout`, and a hung run would hold the rig lock without end. The command runs in a process group of its
 own: at the limit, or when this is itself interrupted or terminated, the whole group is asked to end, then killed 10
-seconds later. Exits with the command's own status (128 + the signal's number when a signal ended it), or 124 at the
+seconds later. A process that started a session of its own (Claude Code's shell commands do) isn't in the group: it
+ends only if the command ends it when asked. Exits with the command's own status (128 + the signal's number when a signal ended it), or 124 at the
 limit, as GNU timeout does.
 """
 import os
