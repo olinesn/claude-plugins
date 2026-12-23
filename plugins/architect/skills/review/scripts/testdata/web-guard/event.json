@@ -1,0 +1,24 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-home-user-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/home/user/project",
+  "scratchpad_dir": "/tmp/claude/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000003",
+  "permission_mode": "dontAsk",
+  "agent_id": "a0000000000000001",
+  "agent_type": "architect:architect",
+  "effort": {
+    "level": "low"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "WebSearch",
+  "tool_input": {
+    "query": "pytest tmp_path fixture documentation",
+    "mode": "standard"
+  },
+  "tool_use_id": "toolu_01"
+}
