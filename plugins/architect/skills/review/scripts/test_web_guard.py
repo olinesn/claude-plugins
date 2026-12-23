@@ -183,6 +183,9 @@ class Unknown(Case):
     def test_a_list_that_cant_be_read_is_refused_and_no_list_isnt(self):
         os.remove(self.names)  # the variable names a file that isn't there
         self.assertEqual(self.rule(), "unknown")
+        self.write("names.txt", "Zoë Marsh\nlabquill\n", "cp1252")  # read as UTF-8, it would miss Zoë
+        self.assertEqual(self.rule(), "unknown")
+        os.remove(self.names)
         os.mkdir(self.names)
         self.assertEqual(self.rule(), "unknown")
         del os.environ["PR_STANDARDS_PRIVATE_NAMES"]  # and ~/.claude/private-names.txt doesn't exist
@@ -271,7 +274,8 @@ class Names(Case):
         self.assertEqual(self.rule("WebSearch", query="x", later={"field": [{"deep": "labquill"}]}), "private name")
 
     def test_the_machines_user_name_and_short_host_name(self):
-        self.refused("/Users/pwilliams/project", "PWilliams", "scope-rig-07", "scope rig 07 gpu", "scoperig07.local", "thepwilliamsproject")
+        self.refused("/Users/pwilliams/project", "PWilliams", "scope-rig-07", "scope rig 07 gpu", "scoperig07.local",
+                     "thepwilliamsproject")
         self.allowed("example.org")  # the rest of the host name isn't the machine's
         os.environ["USER"] = "mreyes"  # a user name the environment gives counts too
         self.refused("mreyes", "pwilliams")

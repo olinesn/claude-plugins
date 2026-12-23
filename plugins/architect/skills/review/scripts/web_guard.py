@@ -12,8 +12,8 @@ The list is the one pr-standards keeps: $PR_STANDARDS_PRIVATE_NAMES, else ~/.cla
 line, `name => what to write instead`, # for a comment. Names match as pr-standards' pr_check.py matches them: in any
 capitals, with any spacing, dash or underscore between any two characters, even inside a longer word. Here a name also
 matches with or without its accents, with any punctuation between its own words (quill.feather), and where %xx or +
-stands for some of it. A machine's name that says nothing (root, runner, localhost) isn't private, and one of 1 to 3 letters
-counts only as a word of its own, or it would refuse nearly every search.
+stands for some of it. A machine's name that says nothing (root, runner, localhost) isn't private, and one of 1 to 3
+letters counts only as a word of its own, or it would refuse nearly every search.
 
 Any call from the session itself or another agent gets no answer, so it goes on as usual. So does an event this can't
 read. Each refusal adds a line to ~/.claude/architect/web-guard.log: the time, the rule and the agent's id, never the
@@ -50,7 +50,7 @@ class Unknown(Exception):
 # ---------------------------------------------------------------- private names
 
 def fold(text):
-    """Text as names are compared: in lower case, wide letters as plain ones, without accents or invisible characters."""
+    """Text as names are compared: lower case, wide letters as plain ones, no accents, no invisible characters."""
     return "".join(c for c in unicodedata.normalize("NFKD", text)
                    if unicodedata.category(c) not in ("Mn", "Me", "Cf")).casefold()
 
@@ -69,15 +69,15 @@ def listed_names():
     try:
         with open(path, "rb") as f:
             raw = f.read()
+        utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))  # what PowerShell's > writes
+        lines = raw.decode("utf-16" if utf16 else "utf-8-sig").splitlines()
     except FileNotFoundError:
         if not chosen:
             return []
         raise Unknown("the owner's list of private names isn't where PR_STANDARDS_PRIVATE_NAMES says") from None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         raise Unknown("the owner's list of private names can't be read") from None
-    utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))  # what PowerShell's > writes
-    text = raw.decode("utf-16" if utf16 else "utf-8-sig", errors="replace")
-    return [name for name in (line.split("#", 1)[0].partition("=>")[0].strip() for line in text.splitlines()) if name]
+    return [name for name in (line.split("#", 1)[0].partition("=>")[0].strip() for line in lines) if name]
 
 
 def machine_names():
