@@ -22,6 +22,10 @@
 # allow. The installed architect and agentops are turned off; AGENTOPS_HOME points at a throwaway registry whose
 # remote is a local bare repository, so the record goes nowhere real.
 #
+# A SessionStart hook in the run's settings tells the fork how to record the review and not to carry its findings out
+# (dev/live_audit_note.py). `dev/live_audit_note.py check` shows, for a few cents, that a fork still gets that note: run it
+# before an audit.
+#
 # A fork of a session that was compacted holds only what came after the compaction; digest.py puts the record from
 # before it first, from the session's own transcript, so the reviewers and the arbiter read the whole session. The
 # report says whether the arbiter's digest has it, and whether its steps match the session's own digest. This warns
@@ -70,24 +74,9 @@ git init -q --bare -b main "$tmp/remote.git"
 AGENTOPS_HOME="$tmp/home" python3 "$agentops" init --remote "$tmp/remote.git" > "$tmp/init.txt" 2>&1 \
 	|| { cat "$tmp/init.txt"; exit 1; }
 
-python3 - "$tmp/settings.json" "$repo/dev/live_audit_guard.py" <<'EOF'
-import json, sys
-settings = {
-    "enabledPlugins": {"architect@olinesn-tools": False, "agentops@olinesn-tools": False},
-    # dontAsk refuses every tool not allowed here; the guard decides Bash, Write and Edit
-    "permissions": {"allow": ["Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TaskCreate", "TaskUpdate",
-                              "TaskList", "TaskGet", "TaskOutput"]},
-    "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-        {"type": "command", "command": 'python3 "%s"' % sys.argv[2], "timeout": 10}]}]},
-}
-json.dump(settings, open(sys.argv[1], "w"), indent=1)
-EOF
+python3 "$repo/dev/live_audit_note.py" write "$tmp" || exit 1
 
 prompt="/architect:review audit${focus:+ $focus}"
-note="This is a test run of an architect audit, in a fork of a session. Run the review and answer its findings in your \
-closing message, as the skill says, but don't carry any of them out: don't edit files, commit, push or touch GitHub. \
-To record the review, write the record file with the Write tool and run \
-python3 \"\$ARCHITECT_AGENTOPS\" event review.run --data-file <that file>."
 tree_state() { git -C "$repo" rev-parse HEAD; git -C "$repo" status --porcelain | cksum; git -C "$repo" diff | cksum; }
 tree_state > "$tmp/tree-before.txt"
 echo "auditing session $session in a fork, on $model at $effort effort; this takes 15 to 25 minutes (files: $tmp)"
@@ -100,7 +89,7 @@ limit=${LIVE_AUDIT_LIMIT:-4200}
 	[ -n "$outside" ] && export ARCHITECT_OUTSIDE_REVIEWER="$outside"
 	env -u CLAUDE_CODE_SESSION_ID python3 "$repo/dev/time_limit.py" "$limit" claude -p "$prompt" --resume "$session" --fork-session \
 		--model "$model" --effort "$effort" --plugin-dir "$repo/plugins/architect" --plugin-dir "$repo/plugins/agentops" \
-		--settings "$tmp/settings.json" --permission-mode dontAsk --append-system-prompt "$note" \
+		--settings "$tmp/settings.json" --permission-mode dontAsk \
 		--output-format stream-json --verbose --include-hook-events < /dev/null > "$tmp/events.jsonl" 2> "$tmp/events.err"
 )
 status=$?

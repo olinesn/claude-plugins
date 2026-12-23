@@ -227,26 +227,88 @@ class TimeLimit(unittest.TestCase):
         self.assertFalse(self.alive(pid))
 
     def test_live_audit_stops_a_hung_audit(self):
-        # the script itself, with a stand-in for claude that never ends
-        with tempfile.TemporaryDirectory() as tmp:
-            fake, project = os.path.join(tmp, "bin"), os.path.join(tmp, "config", "projects", "p")
-            os.makedirs(fake)
-            os.makedirs(project)
-            with open(os.path.join(fake, "claude"), "w") as f:
-                f.write("#!/bin/bash\nsleep 50\n")
-            os.chmod(os.path.join(fake, "claude"), 0o755)
-            with open(os.path.join(project, "sid.jsonl"), "w") as f:
-                f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:00:00Z",
-                                    "message": {"role": "user", "content": "hello"}}) + "\n")
-            r = subprocess.run(["bash", os.path.join(ROOT, "dev", "live-audit.sh"), "--session", "sid"],
-                               capture_output=True, text=True, timeout=60,
-                               env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], TMPDIR=tmp,
-                                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), LIVE_AUDIT_LIMIT="1",
-                                        # the throwaway registry's first commit: CI's Linux runner has no git identity
-                                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
-                                        GIT_COMMITTER_EMAIL="t@t"))
+        r = live_audit("#!/bin/bash\nsleep 50\n", LIVE_AUDIT_LIMIT="1")
         self.assertIn("the fork exited 124", r.stdout, r.stderr)
         self.assertIn("it was stopped at the time limit (1 s)", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
+
+# a stand-in for claude that does with its settings what Claude Code 2.1.357 does: it runs the SessionStart hooks, and in
+# a resumed or forked session drops --append-system-prompt. It saves its arguments and what it was told, and answers with
+# the last word it was told
+CLAUDE = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+def after(flag):
+    return args[args.index(flag) + 1] if flag in args else ""
+settings = after("--settings")
+settings = json.loads(settings if settings.startswith("{") else open(settings).read())
+told = "" if "--resume" in args else after("--append-system-prompt")
+for group in settings.get("hooks", {}).get("SessionStart", []) if os.environ.get("HOOKS_RUN") != "no" else []:
+    if group.get("matcher", "") in ("", "*", "fork"):
+        for hook in group["hooks"]:
+            told += subprocess.run(hook["command"], shell=True, capture_output=True, text=True).stdout
+if os.environ.get("SAVE_TO"):
+    json.dump({"args": args, "told": told, "settings": settings}, open(os.environ["SAVE_TO"], "w"))
+fork = "--fork-session" in args and os.environ.get("FORKS") != "no"
+print(json.dumps({"type": "result", "session_id": "fork" if fork else "base", "result": (told.split() or ["NONE"])[-1]}))
+"""
+
+
+def with_claude(script, command, **env):
+    """Run a command with a stand-in for claude, and one session, sid, to audit."""
+    with tempfile.TemporaryDirectory() as tmp:
+        fake, project = os.path.join(tmp, "bin"), os.path.join(tmp, "config", "projects", "p")
+        temp = os.path.join(tmp, "it's temp")  # a folder name the hook's command must quote
+        for folder in (fake, project, temp):
+            os.makedirs(folder)
+        with open(os.path.join(fake, "claude"), "w") as f:
+            f.write(script)
+        os.chmod(os.path.join(fake, "claude"), 0o755)
+        with open(os.path.join(project, "sid.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:00:00Z",
+                                "message": {"role": "user", "content": "hello"}}) + "\n")
+        return subprocess.run(command, capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], TMPDIR=temp,
+                                       CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"),
+                                       # the throwaway registry's first commit: CI's Linux runner has no git identity
+                                       GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                       GIT_COMMITTER_EMAIL="t@t", **env))
+
+
+def live_audit(script, *args, **env):
+    return with_claude(script, ["bash", os.path.join(ROOT, "dev", "live-audit.sh"), "--session", "sid", *args], **env)
+
+
+class Note(unittest.TestCase):
+    """The fork is told how to record the review and not to carry its findings out. On 23 December 2026 it wasn't: the
+    script passed that with --append-system-prompt, which Claude Code drops when it forks a session (4 of 4 tries)."""
+
+    def test_the_fork_gets_the_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.path.join(tmp, "saved.json")
+            r = live_audit(CLAUDE, "--focus", "the tests", SAVE_TO=saved)
+            self.assertTrue(os.path.exists(saved), r.stdout + r.stderr)
+            with open(saved) as f:
+                ran = json.load(f)
+        self.assertIn('python3 "$ARCHITECT_AGENTOPS" event review.run --data-file', ran["told"])
+        self.assertIn("don't carry any of them out", ran["told"])
+        self.assertEqual(ran["args"][:2], ["-p", "/architect:review audit the tests"])  # the note isn't the focus
+        self.assertIn("--fork-session", ran["args"])
+        guards = [h["command"] for g in ran["settings"]["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
+        self.assertEqual(guards, ['python3 "%s"' % os.path.join(ROOT, "dev", "live_audit_guard.py")])
+
+    def test_the_check_fails_when_the_note_does_not_arrive(self):
+        command = [sys.executable, os.path.join(ROOT, "dev", "live_audit_note.py"), "check"]
+        for env, status, verdict in (({}, 0, "the note reached the fork: it knew heron-"),
+                                     ({"HOOKS_RUN": "no"}, 1, "the note did NOT reach the fork"),
+                                     ({"FORKS": "no"}, 1, "NOT SHOWN: no fork answered")):
+            with self.subTest(env):
+                r = with_claude(CLAUDE, command, **env)
+                self.assertIn("verdict: " + verdict, r.stdout, r.stderr)
+                self.assertEqual(r.returncode, status)
+        r = with_claude("#!/bin/bash\nexit 1\n", command)
+        self.assertIn("NOT SHOWN", r.stdout, r.stderr)
         self.assertEqual(r.returncode, 1)
 
 
