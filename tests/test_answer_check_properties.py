@@ -137,8 +137,29 @@ SIDE = st.sampled_from(["git status --short", "cd /tmp", "ls -la", "gh pr ready 
                         "mkdir -p /tmp/rig", "export AGENTOPS=agentops.py", "true"])
 
 
+def ends_in_heredoc(command):
+    """Whether the command's last line ends a here-document. Bash takes only a line holding nothing but the
+    delimiter as the end, so what follows it (`)`, `; fi`, `| tail`) must start on a new line."""
+    last = command.rsplit("\n", 1)[-1].strip()
+    return "\n" in command and re.search(r"<<-?\s*['\"]?" + re.escape(last) + r"\b", command) is not None
+
+
+def ends_open(command):
+    """Whether what follows the command must start on a new line: it ends a here-document, or its last line ends
+    in a comment, which would take in a `)` or `; fi` written after it."""
+    def split(text, comments):
+        try:
+            return shlex.split(text, comments=comments)
+        except ValueError:  # an unclosed quote, as an apostrophe in a comment reads without comments
+            return None
+    last = command.rsplit("\n", 1)[-1]
+    return ends_in_heredoc(command) or split(last, True) != split(last, False)
+
+
 def run_shapes(inner, side):
     """The inner command, wrapped in each shape that still runs it: (name, command)."""
+    nl = ends_open(inner)
+    sep, end, gap = ("\n", "\n", "\n") if nl else ("; ", "", " ")  # before a keyword, before `)`, before `;;`
     shapes = [
         ("plain", inner),
         ("bash -c", f"bash -c {q(inner)}"),
@@ -146,19 +167,19 @@ def run_shapes(inner, side):
         ("zsh -lc", f"zsh -lc {q(inner)}"),
         ("eval", f"eval {q(inner)}"),
         ("ssh", f"ssh host {q(inner)}"),
-        ("case", f"case \"$1\" in\n  run) {inner} ;;\n  *) echo usage ;;\nesac"),
-        ("case one line", f"case $mode in a|b) {inner};; (c) :;; esac"),
-        ("for case", f"for x in a b; do case $x in a) {inner};; esac; done"),
+        ("case", f"case \"$1\" in\n  run) {inner}{gap};;\n  *) echo usage ;;\nesac"),
+        ("case one line", f"case $mode in a|b) {inner}{end};; (c) :;; esac"),
+        ("for case", f"for x in a b; do case $x in a) {inner}{end};; esac; done"),
         ("&& after", f"{side} && {inner}"),
         ("; after", f"{side}; {inner}"),
         ("line after", f"{side}\n{inner}"),
-        ("&& before", f"{inner} && {side}"),
+        ("&& before", f"{inner}{sep if nl else ' && '}{side}"),
         ("|| after", f"{side} || {inner}"),
-        ("if", f"if [ -f /tmp/x ]; then {inner}; fi"),
-        ("for", f"for i in 1 2; do {inner}; done"),
-        ("subshell", f"( {inner} )"),
-        ("group", f"{{ {inner}; }}"),
-        ("$( )", f"x=$({inner})"),
+        ("if", f"if [ -f /tmp/x ]; then {inner}{sep}fi"),
+        ("for", f"for i in 1 2; do {inner}{sep}done"),
+        ("subshell", f"( {inner}{gap})"),
+        ("group", f"{{ {inner}{sep}}}"),
+        ("$( )", f"x=$({inner}{end})"),
         ("echo | sh", f"echo {q(inner)} | sh"),
         ("printf | bash", f"printf '%s\\n' {q(inner)} | bash"),
         ("bash <<<", f"bash <<< {q(inner)}"),
@@ -177,7 +198,7 @@ def run_shapes(inner, side):
         ("time", f"time {inner}"),
     ]
     if "`" not in inner:
-        shapes.append(("backticks", f"x=`{inner}`"))
+        shapes.append(("backticks", f"x=`{inner}{end}`"))
     if not re.search(r"[`\\\n]", inner):  # Bash runs a substitution in a here-document with an unquoted delimiter
         shapes.append(("cat <<EOF `…`", f"cat <<EOF\nnote: `{inner}`\nEOF"))
         shapes.append(("cat <<EOF $()", f"cat <<EOF\nnote: $({inner})\nEOF"))
@@ -203,16 +224,22 @@ def recording_commands(draw, ids):
     quoting, by_file = [], "--data-file" in command
     for _ in range(draw(st.integers(0, 2))):
         shape, wrapped = draw(run_wrapped(command))
-        if shape == "cat <<EOF $()" and re.search(r"\bcase\b", command):
-            known.add("fuzz-6")
-        if shape in QUOTING:
-            if PATH_THEN_SEMICOLON.search(command + (";" if shape == "eval $( ; )" else "")):
-                known.add("fuzz-2")
-            if (quoting or shape == "eval $( ; )") and (by_file or quoting[-1:] == [shape] == ["sh -c"]):
-                known.add("fuzz-3")
-            quoting.append(shape)
+        pinned_in(command, shape, quoting, by_file, known)
         command = wrapped
     return prefix + command, known
+
+
+def pinned_in(inner, shape, quoting, by_file, known):
+    """Add to known the pinned findings that wrapping inner in this shape runs into. quoting: the quoting shapes
+    already applied, inside out; by_file: whether the record is named by --data-file."""
+    if shape == "cat <<EOF $()" and re.search(r"\bcase\b", inner):
+        known.add("fuzz-6")
+    if shape in QUOTING:
+        if PATH_THEN_SEMICOLON.search(inner + (";" if shape == "eval $( ; )" else "")):
+            known.add("fuzz-2")
+        if (quoting or shape == "eval $( ; )") and (by_file or quoting[-1:] == [shape] == ["sh -c"]):
+            known.add("fuzz-3")
+        quoting.append(shape)
 
 
 # ---------------------------------------------------------------- shapes that only mention it
@@ -280,10 +307,14 @@ SUBSHELL_BUG = subshell_mentions_held()
 def mention_commands(draw):
     """A mention, beside commands that run nothing of it, or inside a shape that runs only the mention."""
     m, side = draw(mentions()), draw(SIDE)
-    shapes = [m, f"{side} && {m}", f"{m}; {side}", f"{m}\n{side}", f"cd /tmp && {m}", f"{m} 2>&1 | tail -1",
-              f"{m} || true", f"if true; then {m}; fi", f"for x in a b; do {m}; done", f"{{ {m}; }}"]
+    nl = ends_open(m)
+    sep, gap = ("\n", "\n") if nl else ("; ", " ")  # what follows a here-document or a comment starts on a new line
+    shapes = [m, f"{side} && {m}", f"{m}{sep}{side}", f"{m}\n{side}", f"cd /tmp && {m}",
+              f"if true; then {m}{sep}fi", f"for x in a b; do {m}{sep}done", f"{{ {m}{sep}}}"]
+    if not nl:
+        shapes += [f"{m} 2>&1 | tail -1", f"{m} || true"]
     if not SUBSHELL_BUG:  # fuzz-1
-        shapes += [f"( {m} )", f"(cd /tmp && {m})", f"(cd /tmp && {m}) >/dev/null 2>&1"]
+        shapes += [f"( {m}{gap})", f"(cd /tmp && {m}{gap})", f"(cd /tmp && {m}{gap}) >/dev/null 2>&1"]
     return draw(st.sampled_from(shapes))
 
 
@@ -366,6 +397,30 @@ def test_a_command_that_records_is_held_while_its_ids_are_unanswered(data, ids):
     if known & OPEN_FINDINGS:  # fuzz-2, fuzz-3, fuzz-4, fuzz-6: pinned below; the record isn't found
         return
     assert hook(command, unanswered_transcript(ids)) == set(ids), command
+
+
+SWEEP_FILE_CORE = ("python3 agentops.py event review.run --data-file "
+                   + record_file(record_of(["R1.C1"], "quick", "a"), ""))
+SWEEP_CORES = {
+    "file": SWEEP_FILE_CORE,
+    "inline": "python3 agentops.py event review.run --data " + q(json.dumps(record_of(["R1.C1"], "quick", "a"))),
+    "here-document": "cat > /tmp/r.json <<'EOF'\n" + json.dumps(record_of(["R1.C1"], "quick", "a"))
+                     + "\nEOF\npython3 agentops.py event review.run --data-file /tmp/r.json",
+    # a command that ends in a here-document: what a shape puts after it starts on a new line
+    "bash <<EOF": f"bash <<'EOF'\n{SWEEP_FILE_CORE}\nEOF",
+}
+
+
+@pytest.mark.parametrize("core", sorted(SWEEP_CORES))
+def test_every_shape_that_runs_a_recording_holds_it(core):
+    """Each shape once, so none is left to the draw: a plain recording in it is held."""
+    for shape, command in run_shapes(SWEEP_CORES[core], "git status --short"):
+        known = set()
+        pinned_in(SWEEP_CORES[core], shape, [], '"findings' not in SWEEP_CORES[core], known)
+        if "fuzz-6" not in known & OPEN_FINDINGS:
+            assert answer_check.would_record(command), (shape, command)
+        if not known & OPEN_FINDINGS:
+            assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, (shape, command)
 
 
 # fuzz-4: a --data-file path held in a variable set earlier in the same command (`F=…; … --data-file "$F"`,
