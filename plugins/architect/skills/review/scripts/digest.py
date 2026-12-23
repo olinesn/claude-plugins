@@ -751,7 +751,17 @@ def outside_name():
         return "unnamed"
 
 
-def audit_key(calls, reports, order, sub_files):
+def key_prints(steps, calls, group):
+    """The steps (numbered from 1) that printed the answer key after the audit's reviewers started: to record an
+    earlier arbiter's run, or too soon. From then on the session knows which model wrote which report, and what it
+    writes can say so."""
+    starts = [c["call_step"] for c in calls.values() if c["group"] == group and c["kind"] in JUDGED and c["call_step"]]
+    if not starts:
+        return []
+    return [i + 1 for i in range(min(starts), len(steps)) if steps[i][1] == "CALL" and AUDIT_KEY.search(steps[i][2])]
+
+
+def audit_key(calls, reports, order, sub_files, steps=()):
     """Which model wrote which report in the latest audit: what the session records once the arbiter has
     reported."""
     group, judged = latest_audit(calls, reports)
@@ -771,6 +781,14 @@ def audit_key(calls, reports, order, sub_files):
         ran = f"; ran on {model_summary(subagent_stats(sf))}" if sf else ""
         out.append(f"Reviewer {r['label']}: model {inp.get('model') or '?'}, effort {inp.get('effort') or '?'} "
                    f"(report at step {r['step']}){ran}")
+    # an arbiter started after the key was printed judged reports whose models it could read: its grades say
+    # nothing about the models, so the retro, which compares them, mustn't count them
+    arbiters = [c["call_step"] for c in calls.values() if c["group"] == group and c["kind"] == "arbiter"
+                and c["call_step"]]
+    keyed = [k for k in key_prints(list(steps), calls, group) if arbiters and k < max(arbiters)]
+    if keyed:
+        out.append(f"this audit's latest arbiter started after the key was printed (step {keyed[0]}), so it was not "
+                   "blind: record the audit without grades, so that /architect:retro doesn't compare the models on it")
     return "\n".join(out)
 
 
@@ -822,7 +840,7 @@ def main():
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path, earlier, stats.get("tool_ids", ()))
     if a.audit_key:
-        print(audit_key(calls, reports, order, sub_files))
+        print(audit_key(calls, reports, order, sub_files, steps))
         return
     group, judged, hidden = None, [], {}
     # a reviewer reading the session while its own call still waits for its report: the review it is part of is
@@ -860,12 +878,9 @@ def main():
         starts = [c["call_step"] for c in hidden.values() if c["call_step"]]
         ends = [c["call_step"] for c in calls.values()
                 if c["group"] == group and c["kind"] == "arbiter" and c["call_step"]]
-        # the answer key printed after this audit's reviewers started (to record an earlier arbiter's run, or too
-        # soon): the session knows which model wrote which report, and what it wrote since can say so. The arbiter
-        # is told the audit is no longer blind, rather than refused: a second look stays possible
-        if starts:
-            keyed = [i + 1 for i in range(min(starts), len(steps))
-                     if steps[i][1] == "CALL" and AUDIT_KEY.search(steps[i][2])]
+        # the answer key printed after this audit's reviewers started: the arbiter is told the audit is no longer
+        # blind, rather than refused, so a second look stays possible
+        keyed = key_prints(steps, calls, group)
         if starts:
             last = max(ends) if ends else len(steps) + 1
             for i in range(min(starts), last - 1):

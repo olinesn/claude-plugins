@@ -891,6 +891,19 @@ class BlindDigest(unittest.TestCase):
         head = out.partition("\n[1]")[0]
         self.assertIn("WARNING: this audit is no longer blind", head)
         self.assertRegex(head, r"answer key \(which model wrote which report\) at step \d+")
+        # and its key tells the session to record the audit without grades, which the retro compares; the first
+        # arbiter's key, printed only once it had reported, doesn't
+        self.assertNotIn("not blind", self.digest(audit, "--audit-key"))
+        again = audit + [
+            entry("assistant", [{"type": "tool_use", "id": "t8", "name": "Bash", "input": {"command": key_cmd}}],
+                  "2026-01-01T00:11:00Z", "m5"),
+            entry("user", [{"type": "tool_result", "tool_use_id": "t8", "content": "Reviewer A: model fable"}],
+                  "2026-01-01T00:11:01Z"),
+            reviewers("2026-01-01T00:20:00Z", "m7", ("t10", "fable", "arbiter")),
+            finished("t10", "a1000000000000010", "## Verdict\nARBITER AGAIN", "2026-01-01T00:30:00Z")]
+        key = self.digest(again, "--audit-key")
+        self.assertIn("Reviewer A: model", key)
+        self.assertIn("so it was not blind: record the audit without grades", key)
         # a command that only mentions the flag, not digest.py, is no key
         out = self.digest(audit + [
             entry("assistant", [{"type": "tool_use", "id": "t9", "name": "Bash",
