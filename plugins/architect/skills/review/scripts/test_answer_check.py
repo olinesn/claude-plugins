@@ -1144,6 +1144,39 @@ class BlindDigest(unittest.TestCase):
         self.assertIn("this review is number 2 in this session", later)
         self.assertIn("review 1 was an audit", later)
 
+    def test_a_reviewer_run_again_after_the_review_was_asked_for_again_works_on_its_own(self):
+        # lifecycle-5, from the reviewer's side: the rerun, reading the session while it works, was told it is review 2
+        # and shown the other reviewer's report as review 1's, beside both calls' models; its report can name them, and
+        # the arbiter reads it. The audit's own request says it is an audit, so the rerun is in it before any arbiter
+        failed = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                  reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                  finished("t1", "d2000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"),
+                  finished("t2", "d2000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True)]
+        running = [reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect"))]
+        background = self.background_audit("failed", "")[:6]
+        bg_running = [reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "fable", "architect")),
+                      launched("t4", "c1000000000000004", "2026-01-01T01:30:11Z")]
+        for how, request in self.asked_again().items():
+            for name, entries, other in (("foreground", failed + request + running, "FABLE REPORT"),
+                                         ("background", background + request + bg_running, "OPUS REPORT")):
+                with self.subTest(how=how, name=name):
+                    out = self.digest(entries, "--max-chars", "150000")
+                    self.assertIn("this review is number 1 in this session", out)
+                    self.assertNotIn(other, out)
+                    self.assertIn("REVIEW: another reviewer's report in this same review (hidden", out)
+                    self.assertNotIn("earlier architect reviews in this session", out)
+        # a request for another mode in between starts a review of its own, which may read the earlier one
+        focus = {"type": "tool_use", "id": "s1", "name": "Skill",
+                 "input": {"skill": "architect:review", "args": "the retry design"}}
+        for how, request in (("quick", [entry("user", "<command-message>architect:review</command-message>\n"
+                                              "<command-name>/architect:review</command-name>\n"
+                                              "<command-args>quick</command-args>", "2026-01-01T01:30:00Z")]),
+                             ("a focus", [entry("assistant", [focus], "2026-01-01T01:30:00Z", "ms")])):
+            with self.subTest(how=how):
+                out = self.digest(failed + request + running, "--max-chars", "150000")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("FABLE REPORT", out)
+
     def test_a_stopped_audit_leaves_the_work_before_the_next_one_to_its_arbiter(self):
         # lifecycle-2: the person stopped an audit while its reviewers ran and asked for it again after more work;
         # the new audit was taken for the stopped one's rerun, and its arbiter's digest hid everything the session

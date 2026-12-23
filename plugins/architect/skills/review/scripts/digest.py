@@ -523,6 +523,26 @@ REVIEW_REQUEST = re.compile(r"CALL Skill: .*\barchitect:review\b|(?:USER[^:]*|EV
                             r"Base directory for this skill: [^\n]*[/\\]skills[/\\]review(?:\s|$))", re.S)
 
 
+# what a request for a review asked for: the arguments of the person's command, of the session's Skill call, or those
+# the app repeats when the skill is already loaded (SKILL.md step 2 takes the mode from their first word). The skill's
+# own text, loaded the first time, gives none
+REQUEST_ARGS = (re.compile(r"(?:USER[^:]*|EVENT): .*<command-name>/architect:review</command-name>"
+                           r"(?:.*?<command-args>([^<]*))?", re.S),
+                re.compile(r'CALL Skill: (?:.*?"args": "((?:[^"\\]|\\.)*)")?', re.S),
+                re.compile(r"(?:USER[^:]*|EVENT): Skill /architect:review\b(?:.*?Arguments:[ \t]*([^\n]*))?", re.S),
+                re.compile(r"(?:USER[^:]*|EVENT): /architect:review\b[ \t]*([^\n]*)"))
+
+
+def asks_audit(request):
+    """Whether a request for a review (REVIEW_REQUEST) asked for an audit: True or False, or None where it doesn't
+    say."""
+    for form in REQUEST_ARGS:
+        m = form.match(request)
+        if m:
+            return re.match(r"\s*audit\b", m.group(1) or "", re.I) is not None
+    return None
+
+
 def join_reruns(calls, reports, steps=(), audit=False):
     """A reviewer started again in a later reply (it failed, or reported it could not find the transcript, and
     SKILL.md step 3 says to run it again) belongs to the review it replaces, not a new one: otherwise an audit's
@@ -533,25 +553,30 @@ def join_reruns(calls, reports, steps=(), audit=False):
     rerun is part of the same run of the skill, and a new review after one whose reviewer failed or was stopped is a
     new request. Not any word from the person: what they send while the reviewers work, or "run it again" after a
     failure, still leaves a rerun in its review.
-    In an audit, not even a request: an audit starts its two reviewers in one reply (SKILL.md step 4), so a later
-    reply that starts fewer than the review's first reply did is its rerun, even after the session called the skill
-    again or had it loaded again, once the review is known to be an audit: an arbiter was started for it (in that
-    reply or a later one, before the next reply that starts as many reviewers), or the digest is the latest audit's
-    own (audit: its arbiter's, or its key). The digest the rerun reads while it works can't know that yet, and counts
-    it as a new review."""
+    Nor, in an audit, a request that asks for an audit again or doesn't say what it asks for (the skill's text loaded
+    again): a session can call the skill again before it runs only the reviewers that failed. An audit starts its two
+    reviewers in one reply (SKILL.md step 4), so a later reply that starts fewer than the review's first reply did is
+    its rerun when the review is known to be an audit: its own request asked for one, an arbiter was started for it
+    (in that reply or a later one, before the next reply that starts as many reviewers), or the digest is the latest
+    audit's own (audit: its arbiter's, or its key). A request for another mode starts a new review."""
     def key(c):
         return (c["kind"], str((c.get("input") or {}).get("description") or ""))
 
-    def asked(theirs, mine):
+    def requests(theirs, mine):
+        """What each request for a review between the two calls asked for (asks_audit)."""
         after = max((c["call_step"] for c in theirs if c["call_step"]), default=0)
         before = min((c["call_step"] for c in mine if c["call_step"]), default=after + 1)
-        return any(REVIEW_REQUEST.match(s) for _, _, s in steps[after:before - 1])
+        return [asks_audit(s) for _, _, s in steps[after:before - 1] if REVIEW_REQUEST.match(s)]
 
     def audited(i, prev):
+        own = [c for c in calls.values() if c["group"] == prev]
+        start = min(c["call_step"] for c in own if c["call_step"])
+        said = [a for a in requests([c for c in calls.values() if c["call_step"] and c["call_step"] < start], own)
+                if a is not None]
         rest = order[i:]
         end = next((j for j, g in enumerate(rest) if started[g] >= started[prev]), len(rest))
-        return end > 0 and ((audit and end == len(rest)) or
-                            any(c["kind"] == "arbiter" and c["group"] in rest[:end] for c in calls.values()))
+        return (bool(said) and said[-1]) or (audit and end == len(rest)) or any(
+            c["kind"] == "arbiter" and c["group"] in rest[:end] for c in calls.values())
     started = Counter(c["group"] for c in calls.values() if c["kind"] == "architect")
     order = []
     for c in sorted((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
@@ -565,9 +590,10 @@ def join_reruns(calls, reports, steps=(), audit=False):
             theirs = [c for c in calls.values() if c["group"] == prev]
             missing = [c for c in theirs if c["kind"] == "architect" and (c.get("failed") or c.get("empty"))]
             done = sum(1 for c in theirs if c["kind"] == "architect" and not (c.get("failed") or c.get("empty")))
+            between = requests(theirs, mine)
             if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= started[prev] - done
                     and {key(c) for c in mine} <= {key(c) for c in missing}
-                    and (audited(i, prev) or not asked(theirs, mine))):
+                    and (not between or (len(mine) < started[prev] and False not in between and audited(i, prev)))):
                 moved[g] = prev
                 for c in calls.values():
                     if c["group"] == g:
