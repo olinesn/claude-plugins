@@ -190,13 +190,13 @@ class Collect(Folder):
     def changed(self, change):
         """What is collected from the real replay once change() has edited the reviewer's entries."""
         for name in ("replay.jsonl", "replay"):
-            source, target = os.path.join(DATA, name), os.path.join(self.tmp, name)
+            source, target = os.path.join(DATA, name), os.path.join(self.project, name)
             shutil.rmtree(target, ignore_errors=True)
             (shutil.copytree if os.path.isdir(source) else shutil.copy)(source, target)
         entries = records(REVIEWER)
         change(entries)
-        self.write("replay/subagents/agent-1.jsonl", "".join(json.dumps(e) + "\n" for e in entries))
-        return replay.collect(os.path.join(self.tmp, "replay.jsonl"), given_brief(), "quick")
+        self.write(os.path.join(self.project, "replay", "subagents", "agent-1.jsonl"), "".join(json.dumps(e) + "\n" for e in entries))
+        return replay.collect(os.path.join(self.project, "replay.jsonl"), given_brief(), "quick")
 
     def test_a_real_replay(self):
         report, calls, cost, bad = replay.collect(REPLAY, given_brief(), "quick")
@@ -280,6 +280,7 @@ class Main(Folder):
     def setUp(self):
         super().setUp()
         self.clock, self.lasts, self.started, self.killed = Clock(), {}, [], []
+        self.loaded = dict(replay.PLUGINS)
         self.out = os.path.join(self.tmp, "out")
         self.session = os.path.join(self.project, "5e55.jsonl")
         shutil.copy(SESSION, self.session)
@@ -292,7 +293,7 @@ class Main(Folder):
         self.started.append(case)
         sid = f"replay-{len(self.started)}"
         for line in ({"type": "system", "subtype": "init", "session_id": sid,
-                      "plugins": [{"name": "architect", "path": replay.ARCHITECT}]},
+                      "plugins": [{"name": n, "path": p} for n, p in self.loaded.items()] + [{"name": "fuzz"}]},
                      {"type": "result", "session_id": sid, "total_cost_usd": 0.5}):
             self.events.write(json.dumps(line) + "\n")
         folder = os.path.join(self.project, sid)
@@ -375,18 +376,12 @@ class Main(Folder):
         self.assertEqual((status, self.started), (1, []))
         self.assertIn("a: FAIL: 2 transcripts start with 5e55", printed)
 
-    def test_another_copy_of_the_architect_fails(self):
-        with mock.patch.object(replay, "ARCHITECT", "/elsewhere/architect"):
-            self.lasts = {}
-            real = self.popen
-
-            def popen(argv, **more):
-                with mock.patch.object(replay, "ARCHITECT", "/installed/architect"):
-                    return real(argv, **more)
-            self.popen = popen
+    def test_another_copy_of_a_plugin_fails(self):
+        for name in replay.PLUGINS:  # 23 December: agentops, synced from the claude.ai account
+            self.loaded = dict(replay.PLUGINS, **{name: "/installed/" + name})
             status, printed = self.main("--mode", "quick", cases=["a"])
-        self.assertEqual(status, 1)
-        self.assertIn("the architect it loaded was ['/installed/architect']", printed)
+            self.assertEqual(status, 1)
+            self.assertRegex(printed, f"FAIL: it didn't load this checkout's plugins, but .*'/installed/{name}'")
 
     def test_a_dry_run_starts_nothing(self):
         status, printed = self.main("--dry-run", "--mode", "approach", "--runs", "2", cases=["a"])

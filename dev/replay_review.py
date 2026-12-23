@@ -18,8 +18,8 @@ reports' text out of pull requests.
 
 For each case and run it writes the records up to the cut to a temporary file, then starts one headless session in a new
 empty folder whose only job is to start the reviewer on that file. As in dev/live_review.py, whose helpers it uses, the
-session may only read (dev/live_audit_guard.py, in dontAsk mode), the installed architect and agentops are off, and the
-registry is a throwaway one. No CLAUDE.md or memory is loaded: today's can tell what became of the decision. The brief
+session may only read (dev/live_audit_guard.py, in dontAsk mode), its architect and agentops are this checkout's and no
+other copy, and the registry is a throwaway one. No CLAUDE.md or memory is loaded: today's can tell what became of the decision. The brief
 tells the reviewer to judge only from the record; nothing stops it from reading other files, so check its transcript
 when a report knows too much. The cut file has the session's own record only, not its agents' transcripts.
 
@@ -47,8 +47,9 @@ sys.path.insert(0, HERE)
 import live_review as live  # noqa: E402
 from live_review import REPO, costs  # noqa: E402
 
-ARCHITECT = os.path.join(REPO, "plugins", "architect")
-DIGEST = os.path.join(ARCHITECT, "skills", "review", "scripts", "digest.py")
+# agentops too, though nothing here uses it: a copy synced from the claude.ai account loads when this one doesn't
+PLUGINS = {name: os.path.join(REPO, "plugins", name) for name in ("architect", "agentops")}
+DIGEST = os.path.join(PLUGINS["architect"], "skills", "review", "scripts", "digest.py")
 MODES = {"approach": live.MODES["standard"][0], "standard": live.MODES["standard"][0], "quick": live.MODES["quick"][0]}
 LIMIT = {"approach": 1200, "standard": live.LIMIT["standard"], "quick": live.LIMIT["quick"]}
 WEB = {"WebSearch": "query", "WebFetch": "url"}  # what each sends out
@@ -233,9 +234,9 @@ class Run:
         self.prompt = PROMPT.format(model=model, effort=effort, brief=self.brief)
         guard = f'python3 "{os.path.join(HERE, "live_audit_guard.py")}"'
         # the session only passes the brief and the report on: a light model does
-        self.args = ["--model", "sonnet", "--effort", "low", "--plugin-dir", ARCHITECT, "--settings", live.settings(
-            os.path.join(self.tmp, "settings.json"), [("*", guard)],
-            ["Read", "Grep", "Glob", "Agent", *(WEB if mode == "approach" else ())])]
+        self.args = ["--model", "sonnet", "--effort", "low", *(x for p in PLUGINS.values() for x in ("--plugin-dir", p)),
+                     "--settings", live.settings(os.path.join(self.tmp, "settings.json"), [("*", guard)], [
+                         "Read", "Grep", "Glob", "Agent", *(WEB if mode == "approach" else ())])]
         self.env = {"AGENTOPS_HOME": os.path.join(self.tmp, "home"), "AGENTOPS_REGISTRY": "",
                     "ARCHITECT_PENDING_DIR": os.path.join(self.tmp, "pending"), "ARCHITECT_AGENTOPS": live.AGENTOPS,
                     "LIVE_AUDIT_REPO": REPO, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -266,10 +267,10 @@ class Run:
         report, calls, cost, bad = None, [], {"usd": 0.0}, ["the session left no transcript"]
         if transcript:
             report, calls, cost, bad = collect(transcript, self.brief, self.mode)
-        loaded = [p.get("path") for e in events if e.get("subtype") == "init" for p in e.get("plugins") or []
-                  if p.get("name") == "architect"]
-        if transcript and set(loaded) != {ARCHITECT}:
-            bad.insert(0, f"the architect it loaded was {loaded}, not this checkout's")
+        loaded = {p.get("path") for e in events if e.get("subtype") == "init" for p in e.get("plugins") or []
+                  if p.get("name") in PLUGINS}
+        if transcript and loaded != set(PLUGINS.values()):
+            bad.insert(0, f"it didn't load this checkout's plugins, but {sorted(loaded, key=str)}")
         if status:
             with open(os.path.join(self.tmp, "events.err"), encoding="utf-8", errors="replace") as f:
                 said = f.read().strip().rpartition("\n")[2]
