@@ -90,7 +90,7 @@ On top of the checks below, an audit's record must be the arbiter's (Fable at xh
 | Audits only: grades and agents | The record has no grade for each reviewer setting, or an audit didn't start one reviewer on Fable at high, one on Opus at high and one arbiter on Fable at xhigh | An audit whose reviewer grades never reach the retro, or that ran on the wrong models |
 | Shown and answered | After the report arrived, neither the reply before the next review's start nor the turn's closing message points to the report card (or pastes the report) and answers each finding id | A report recorded without being shown; findings not answered by id |
 | Recorded after the relay | **warn**: recorded before the reply that answers it (the review skill says to record last) | The order the review skill asks for |
-| Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch | A cached container's stale plugins |
+| Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch (a plugin synced from claude.ai counts, at the version of its synced copy) | A cached container's stale plugins |
 | Cloud | **warn**: the session wasn't a cloud session | The cloud checkout and setup script went untested |
 
 A review with no findings carries no number in its record, so with no findings at all the result is INCOMPLETE. Run it again: the task gives the reviews something to find.

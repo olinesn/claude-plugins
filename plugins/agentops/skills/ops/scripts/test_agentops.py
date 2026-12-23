@@ -698,6 +698,37 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("NO  registry clone: none", r.stdout)
 
+    def sync_plugin(self, name, version, bucket="ebb491f4_3cb5be5a", listed=True, last_updated=1797987607791):
+        # as a cloud session had fuzz synced on 22 December 2026 (manifest.json's fields as read there, the ids
+        # replaced): the manifest's "version" is claude.ai's count, not the plugin's
+        d = os.path.join(self.home, ".claude", "plugins", "synced", bucket)
+        os.makedirs(os.path.join(d, name, ".claude-plugin"), exist_ok=True)
+        with open(os.path.join(d, name, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"$schema": "https://anthropic.com/claude-code/plugin.schema.json", "name": name,
+                       "version": version, "author": {"name": "x"}}, f)
+        entry = {"pluginId": "plugin_x", "name": name, "description": "d", "version": "0001",
+                 "updatedAt": "2026-12-23T00:56:44.619266Z", "marketplaceName": "claude-plugins",
+                 "installationPreference": "available", "marketplaceKind": "account_marketplace",
+                 "marketplaceId": "marketplace_x", "createdAt": "2026-12-23T00:56:44.619266Z"}
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"lastUpdated": last_updated, "plugins": [entry] if listed else [], "checkedIds": ["plugin_x"]}, f)
+
+    def test_a_synced_plugin_is_in_the_trace_and_doctors_list(self):
+        plugins = os.path.join(self.home, ".claude", "plugins")
+        os.makedirs(plugins, exist_ok=True)
+        with open(os.path.join(plugins, "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {"agentops@tools": [{"version": "9"}],
+                                                 "redteam@tools": [{"version": "0.1.10"}]}}, f)
+        self.sync_plugin("fuzz", "0.1.4")
+        self.sync_plugin("redteam", "0.1.9", bucket="b2")  # an installed copy takes its place
+        self.sync_plugin("mutation", "0.1.4", bucket="b3", listed=False)  # a folder no longer synced
+        self.sync_plugin("fuzz", "0.1.3", bucket="b4", last_updated=1)  # an older account's bucket
+        self.assertTrue(self.hook_end("s-1", self.repo_dir("me/tools")))
+        with open(os.path.join(self.reg, "traces", "2026", "11", "s-1.json")) as f:
+            self.assertEqual(json.load(f)["plugins"],
+                             {"agentops@tools": "9", "redteam@tools": "0.1.10", "fuzz@synced": "0.1.4"})
+        self.assertIn("fuzz@synced@0.1.4", self.ops("doctor").stdout)
+
     def repo_dir(self, name, url=None):
         # a working copy whose origin is github.com/<name>, or url (never fetched: only its URL is read)
         d = os.path.join(self.tmp, "work", name.replace("/", "_") + ("-url" if url else ""))
@@ -1270,6 +1301,19 @@ class AgentOps(unittest.TestCase):
         self.assertIn("architect 0.1.0 (released 0.2.0)", out)
         self.assertIn("FAIL review 2 recorded as quick on opus at high effort; quick wants sonnet at medium", out)
         self.assertIn("FAIL architect 'Architect quick review' asked for opus at high, ran on claude-opus-5-5", out)
+
+    def test_fresh_check_counts_a_synced_plugin(self):
+        # 22 December: fuzz moved from the setup script to claude.ai's sync, and the check failed with "fuzz not
+        # installed" on a session that had it
+        reviews = [{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}]
+        code, out = self.fresh_session(reviews, plugins={"architect@mk": "0.2.0", "agentops@synced": "0.3.0"})
+        self.assertEqual(code, 0, out)
+
+    def test_fresh_check_fails_a_stale_synced_plugin(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}],
+                                       plugins={"architect@mk": "0.2.0", "agentops@synced": "0.2.9"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("agentops 0.2.9 (released 0.3.0)", out)
 
     def test_fresh_check_warns_when_a_review_is_recorded_before_it_is_answered(self):
         code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}], relay_first=False)
