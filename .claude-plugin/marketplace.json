@@ -18,25 +18,25 @@
       "name": "mutation",
       "source": "./plugins/mutation",
       "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
-      "version": "0.1.5"
+      "version": "0.1.6"
     },
     {
       "name": "redteam",
       "source": "./plugins/redteam",
       "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
-      "version": "0.1.12"
+      "version": "0.1.13"
     },
     {
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.30"
+      "version": "0.1.31"
     },
     {
       "name": "fuzz",
       "source": "./plugins/fuzz",
       "description": "Fuzz testing with Hypothesis property tests: rules the code must keep for every input, thousands of generated inputs to break them, every failure pinned, and the properties left running in CI without flaking.",
-      "version": "0.1.5"
+      "version": "0.1.6"
     },
     {
       "name": "pr-standards",

@@ -1,6 +1,6 @@
 ---
 name: ops
-description: The agent registry and its tools. Publish agents, skills, workflows and policies as versioned entries; look up or compare their versions; see session traces and metrics (sessions, tokens, agents, mutation scores, red-team verdicts, PRs, loops); record an outcome; run a workflow from the registry. Use when the user says /agentops:ops, asks about the registry, traces, metrics or how agents have been doing, wants to publish or compare agent versions, or wants to run a registered workflow.
+description: The agent registry and its tools. Publish agents, skills, workflows and policies as versioned entries; look up or compare their versions; see session traces and metrics (sessions, tokens, cost, agents, mutation scores, red-team verdicts, PRs, loops); hold a run to a spending limit; record an outcome; run a workflow from the registry. Use when the user says /agentops:ops, asks about the registry, traces, metrics, what sessions or agents cost, or how agents have been doing, wants to publish or compare agent versions, or wants to run a registered workflow.
 ---
 
 # agentops
@@ -58,11 +58,20 @@ Each trace also keeps, for every subagent, the effort it was asked to run at (`e
 
 `agentops fresh-check --marker <text> --plugins-repo <clone>` checks what a fresh session's architect reviews left in the registry: recorded, numbered, shown and answered by id, on the mode's model and effort, with the newest plugins. The plugin's `fresh-check` skill (`/agentops:fresh-check`) starts that session and runs it.
 
+## Cost, and a spending limit
+
+All in dollars at API list prices (`costs.py` has the table and the day it was checked); a subscription pays in usage limits instead.
+
+- `agentops cost [--days N] [--json]` (7 days by default): what the sessions started in that period cost, in all, by project and by technique (the architect's reviewers, the red team's agents…), the dearest sessions, and the runs held to a limit. The sessions' own part is separate from their agents': it is usually most of the total. Sessions traced before 0.1.31 have estimates, which run low.
+- `agentops cost --session [<id>]`: one session now, from its transcript, with each agent's part (default: this session).
+- `agentops budget start --limit <dollars> --for <technique>`: a limit for a run in this session, from now on, the session's own tokens included. A hook checks it each time the session starts an agent: from 80% it tells the session, and past the limit it refuses until the user raises it (`budget raise --limit`) or stops it (`budget stop`, which records what the run cost). `agentops budget` alone shows what is spent, and exits 3 past the limit. Only the user sets or raises a limit. The red-team, fuzz and mutation skills use it. It can't stop agents already running, or the session's own work.
+
 ## Metrics
 
 `agentops metrics [--days N] [--json]` reports:
 - sessions, hours and tokens, by project and model;
 - tool use and the tool error rate;
+- the cost, in all and by technique (`agentops cost` has the details);
 - each agent's runs, median time, output tokens and error rate;
 - how often each skill was used;
 - outcome metrics from events;
