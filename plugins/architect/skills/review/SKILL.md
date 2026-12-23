@@ -7,6 +7,10 @@ description: Bring in the architect, an outside agent with no stake in the work,
 
 The aim is a review that is **not anchored on your own view**. The architect reads the session transcript itself, so your part is only to start it, respond to it and record it.
 
+What the user typed after `/architect:review` is on the next line, after the colon. Nothing there means no mode and no focus: a standard review.
+
+ARGUMENTS: $ARGUMENTS
+
 ## Steps
 
 1. **Say the review has started, first, before anything else.** Your first output in this turn is one line saying the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. Write it before you start the architect (the same message will do), so the user sees it while the review runs.
@@ -66,7 +70,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
    python3 "${A}skills/ops/scripts/agentops.py" event review.run --data-file /tmp/architect-review-$$.json
    ```
 
-   The file holds one JSON object: `architect` (this plugin's version: `0.1.37`), `mode`, `focus`, `reviewer` (`{"model", "effort"}`), `findings` (one per finding: `{"id", "kind": correction|speedup|tradeoff|question|model|reusable, "severity", "confidence", "claim": "<one line, at most 120 characters, no secrets>", "verdict": adopt|decline|needs-your-call}`) and `followup` (one per line under "Since the last review": `{"finding": "<id>", "status": done|not done|not followed|answered|still open|moot}`). A deep review's and an audit's records hold more (`deep-and-audit.md`).
+   The file holds one JSON object: `architect` (this plugin's version: `0.1.38`), `mode`, `focus`, `reviewer` (`{"model", "effort"}`), `findings` (one per finding: `{"id", "kind": correction|speedup|tradeoff|question|model|reusable, "severity", "confidence", "claim": "<one line, at most 120 characters, no secrets>", "verdict": adopt|decline|needs-your-call}`) and `followup` (one per line under "Since the last review": `{"finding": "<id>", "status": done|not done|not followed|answered|still open|moot}`). A deep review's and an audit's records hold more (`deep-and-audit.md`).
 
    - **Give the recording command a Bash call of its own:** when this plugin's hook holds it, nothing else in the same Bash call runs either.
    - **The hook usually holds it** ("Not recorded yet", naming the finding ids with no answer in your messages since the report), because your answer comes later, in the closing message. That is harmless. When it adds "but saved", don't run the command again: go on, and in your closing message write one line saying the full report is in its card (if the report came back as a message), then the Executor response, one line per finding by its id. The plugin records the review when your turn ends, once your messages answer every id, and asks once more if one is still missing. When it doesn't say "saved" (the hook couldn't read the whole record), write the missing lines in your closing message and run the command again at the start of your next turn.

@@ -2543,6 +2543,20 @@ class BlindDigest(unittest.TestCase):
             self.assertNotIn(text, skill)
         self.assertLess(len(skill.split("\n---\n", 1)[1]), 11000)
 
+    def test_the_skill_shows_what_the_user_typed(self):
+        # with no argument the app adds no line about it, and one session took a standard review for a quick one in 5
+        # of 20 tries (23 December). The app fills in $ARGUMENTS
+        import digest
+        skill, _ = self.skill_files()
+        self.assertEqual(skill.count("$ARGUMENTS"), 1)
+        self.assertLess(skill.index("\nARGUMENTS: $ARGUMENTS\n"), skill.index("\n## Steps\n"))
+        # the form this script reads the mode from, when the skill is called again in a session
+        for typed, audit in (("", False), ("audit", True), ("audit the plan", True), ("quick", False),
+                             ("the retry design", False)):
+            text = RELOADED + "\n\n" + skill.replace("$ARGUMENTS", typed)
+            step = "EVENT: " + digest.reload_text(text, [{"type": "text", "text": text}])
+            self.assertEqual(digest.asks_audit(step), audit, typed)
+
     def skill_files(self):
         for name in ("SKILL.md", "deep-and-audit.md"):
             with open(os.path.join(HERE, "..", name), encoding="utf-8") as f:
