@@ -50,7 +50,7 @@ REDIRECT = re.compile(r"^\d*(>>?|>\||<<-?|<>?)(.*)$", re.S)
 PUSH_OPTS_WITH_ARG = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 
 _PULLS = ("pullRequests(headRefName:$head,first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state url "
-          "createdAt mergedAt closedAt baseRefName headRepository{nameWithOwner}}}")
+          "createdAt lastEditedAt mergedAt closedAt baseRefName headRepository{nameWithOwner}}}")
 QUERY = ("query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){nameWithOwner "
          + _PULLS + " parent{nameWithOwner " + _PULLS + "}}}")
 # A cloud session's remotes go through a local proxy to GitHub: http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>

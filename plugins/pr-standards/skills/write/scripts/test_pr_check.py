@@ -1267,7 +1267,7 @@ class After(Base):
             groups = json.load(f)["hooks"]["PostToolUse"]
         for tool in ("Bash", "mcp__github__create_pull_request", "mcp__github__update_pull_request"):
             self.assertTrue(any(re.fullmatch(g["matcher"], tool) for g in groups), tool)
-        self.assertTrue(all("after_check.py" in h["command"] for g in groups for h in g["hooks"]))
+        self.assertTrue(all(any("after_check.py" in h["command"] for h in g["hooks"]) for g in groups))
         fake = tempfile.mkdtemp()
         with open(os.path.join(fake, "gh"), "w") as f:  # the real fetch, with a gh that answers for GitHub
             f.write("#!/bin/sh\necho '{\"body\": \"Fixes it.\"}'\n")

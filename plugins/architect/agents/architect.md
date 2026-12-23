@@ -31,7 +31,7 @@ The brief may give you a **focus** (what to look at), a **working directory** an
 
 ## Modes
 
-- **Quick** (a routine checkpoint, on a lighter model): run the digest with `--max-chars 60000`. Report the Verdict, "Since the last review", and at most **three** findings in all, the most consequential. Leave out the tradeoff table and "Model and effort" unless a mismatch there is critical.
+- **Quick** (a routine checkpoint, on a lighter model): run the digest with `--max-chars 60000`. Report the Verdict, "Since the last review", and at most **three** findings in all, the most consequential. Leave out the tradeoff table. Raise no model-or-effort finding, in any section, unless it is critical: in one week quick reviews raised 13, none critical, and the sessions declined 8.
 - **Standard:** everything below.
 - **Deep** (a plan that is costly to undo, or work that went wrong): everything below, plus: for each major decision name the strongest alternative and what would make it win, and read the model guide closely for the phases ahead. You may be one of two reviewers working on the same session on different models; work as if you were the only one.
 
@@ -99,6 +99,10 @@ Every finding gets an id, a severity and a confidence, so the executor can answe
 - **Rank by consequence.** A wrong approach outranks ten speed tweaks. Lead with what would change the outcome.
 - **No padding.** Three sharp findings beat twelve thin ones. "Nothing material in this area" is a valid and useful answer. Do not invent problems to look thorough.
 - **Respect the user's explicit decisions.** Do not reopen a choice the user made themselves. You may flag it only if it seems to rest on a fact that has turned out to be wrong, and then say which fact.
+- **Know how the session works before you fault it.** Two "checked" findings in one week were wrong because the reviewer didn't:
+  - *"It never told the coordinator"* (or the session that started it): when a local session that another one started ends its turn, the desktop app sends that turn's closing message there by itself (a cloud session's note has none of its words). Say it wasn't told only when the closing message lacks what the other session needs.
+  - *"Mark the pull request ready"*: first read its "Checks run" and `gh pr checks`. While a check listed there has no result yet, a draft is what the user's rule asks for.
+- **Don't repeat a declined finding.** When the executor declined one with a reason, raise it again only with evidence it didn't have, and say what is new.
 - **Do not anchor on the executor's framing.** Its summary of its own work is a claim, not a fact. Do not anchor on any hypothesis in your brief either. Check it.
 - **Concrete recommendations.** Write "Run X and Y in parallel at step [14]", not "consider parallelism". Write "Ask the user whether output must be idempotent before building the retry layer", not "think about edge cases".
 - **Be brief.** The executor and the user should take this in within two minutes.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for merged_push_check.py, pr-standards' hook that refuses a `git push` to a merged pull request's branch.
+"""Tests for merged_push_check.py, pr-standards' hook that refuses a `git push` to a merged pull request's branch, and
+push_note.py, the one that says when a push leaves a description behind.
 
 Standard library and git only, and offline: gh and GitHub's REST API are replaced by canned answers.
 Run: python3 test_merged_push_check.py"""
@@ -9,6 +10,7 @@ import urllib.error
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import merged_push_check as m  # noqa: E402
+import push_note  # noqa: E402
 
 SCRIPT = os.path.join(HERE, "merged_push_check.py")
 REAL_RUN = subprocess.run
@@ -449,6 +451,165 @@ class Hook(Fakes):
         self.gh_answer = (0, graphql([dict(MERGED, headRepository={"nameWithOwner": "a/c"})], me="a/c"), "")
         out = m.answer(self.event("cd ../other && git push"))["hookSpecificOutput"]
         self.assertIn("branch `b` of a/c", out["permissionDecisionReason"])
+
+
+class PushNote(Fakes):
+    """push_note.py: a pull request's description that is older than the commits on it, after real pushes to a local
+    repository standing in for GitHub."""
+    PR = dict(OPEN, createdAt="2026-12-23T10:00:00Z", lastEditedAt="2026-12-23T12:00:00Z")
+
+    def setUp(self):
+        super().setUp()
+        self.repo, self.hub = os.path.join(self.home, "repo"), os.path.join(self.home, "hub.git")
+        REAL_RUN(["git", "init", "-q", "--bare", self.hub], check=True, capture_output=True)
+        init_repo(self.repo, "dev")
+        self.commit("base", "09:00")
+        self.push("dev")
+        self.git("switch", "-q", "-c", "w")
+        self.commit("first", "09:30")
+        self.push("w")
+        self.gh_answer = (0, graphql([self.PR]), "")
+
+    def git(self, *args, at="09:00"):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t", GIT_COMMITTER_DATE="2026-12-23T%s:00Z" % at)
+        return REAL_RUN(["git", "-C", self.repo, *args], check=True, capture_output=True, text=True, env=env).stdout
+
+    def commit(self, subject, at):
+        self.git("commit", "-q", "--allow-empty", "-m", subject, at=at)
+
+    def push(self, branch):
+        self.git("remote", "set-url", "origin", self.hub)
+        self.git("push", "-q", "origin", branch)
+        self.git("remote", "set-url", "origin", "https://github.com/o/r.git")
+
+    def note(self, command="git push", session="s", output=""):
+        out = push_note.answer({"session_id": session, "cwd": self.repo, "tool_name": "Bash", "tool_response": {
+            "stdout": output, "stderr": ""}, "tool_input": {"command": command}})
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def test_commits_newer_than_the_description_are_named(self):
+        self.commit("change the limit", "12:30")
+        self.push("w")
+        note = self.note("git add -A && git commit -qm x && git push 2>&1 | tail -1")
+        self.assertIn("https://github.com/o/r/pull/6's description was last written on 23 December 2026 at", note)
+        self.assertIn("before 1 commit now on it:\n- ", note)
+        self.assertIn(" change the limit\n", note)
+        self.assertNotIn("first", note)
+        self.assertIn("lastEditedAt", " ".join(self.gh_calls[0]))
+
+    def test_nothing_to_say(self):
+        self.assertIsNone(self.note())  # the description was edited after every commit
+        self.commit("described before it was pushed", "11:30")
+        self.push("w")
+        self.assertIsNone(self.note())
+        self.commit("not pushed: the push failed, or never ran", "12:30")
+        self.assertIsNone(self.note("git push | tail -1"))
+        self.push("w")
+        for command in ("git status", "git push --dry-run", "git push origin :w", "echo git push"):
+            self.assertIsNone(self.note(command), command)
+        for prs in ([], [MERGED]):
+            self.gh_answer = (0, graphql(prs), "")
+            self.assertIsNone(self.note())
+
+    def test_the_base_branchs_commits_dont_count(self):
+        self.git("switch", "-q", "dev")
+        self.commit("someone else's work", "12:10")
+        self.push("dev")
+        self.git("switch", "-q", "w")
+        self.git("merge", "-q", "--no-ff", "-m", "merge dev", "dev", at="12:20")
+        self.push("w")
+        self.assertIsNone(self.note())
+
+    def test_once_per_session_and_version_of_the_description(self):
+        self.commit("a", "12:30")
+        self.push("w")
+        self.assertIsNotNone(self.note())
+        self.commit("b", "12:40")
+        self.push("w")
+        self.assertIsNone(self.note())
+        self.assertIsNotNone(self.note(session="another"))
+        self.gh_answer = (0, graphql([dict(self.PR, lastEditedAt="2026-12-23T12:45:00Z")]), "")
+        self.assertIsNone(self.note())
+        self.commit("c", "12:50")
+        self.push("w")
+        note = self.note()
+        self.assertIn("1 commit now on it", note)
+        self.assertIn(" c\n", note)
+
+    def test_a_description_never_edited_counts_from_when_it_was_opened(self):
+        self.gh_answer = (0, graphql([dict(self.PR, lastEditedAt=None)]), "")
+        self.commit("later", "10:30")
+        self.push("w")
+        self.assertIn(" later\n", self.note())
+
+    def test_a_long_list_is_cut(self):
+        for i in range(8):
+            self.commit("change %d" % i, "12:3%d" % i)
+        self.push("w")
+        note = self.note()
+        self.assertIn("before 8 commits now on it", note)
+        self.assertEqual(note.count("\n- "), 7)
+        self.assertIn("- and 2 more", note)
+
+    def test_where_only_the_rest_api_answers_it_names_what_the_push_sent(self):
+        # a cloud session: GraphQL is blocked, and REST has no time for a description's last edit
+        self.gh_answer = (1, "", "blocked")
+        self.rest_answers = {"repos/o/r/pulls": [rest_pr(6, "open")], "repos/o/r": {"full_name": "o/r"}}
+        self.commit("sent now", "11:00")
+        self.push("w")
+        note = self.note()
+        self.assertIn("this push added 1 commit to https://github.com/x/pull/6, whose description may be older", note)
+        self.assertIn(" sent now\n", note)
+
+    def test_marked_ready_with_an_older_description(self):
+        def pr(edited, body="", edits=()):
+            commits = [("a1", "2026-12-23T11:00:00Z", "old", 1), ("b2", "2026-12-23T12:30:00Z", "new", 1),
+                       ("c3", "2026-12-23T12:40:00Z", "merge dev", 2)]
+            return json.dumps({"data": {"repository": {"pullRequest": {
+                "url": "https://github.com/o/r/pull/6", "state": "OPEN", "createdAt": "2026-12-23T10:00:00Z",
+                "lastEditedAt": edited, "body": body, "userContentEdits": {"nodes": [
+                    {"editedAt": at, "diff": text} for at, text in edits]}, "commits": {"nodes": [{"commit": {
+                    "abbreviatedOid": oid, "committedDate": at, "messageHeadline": subject,
+                    "parents": {"totalCount": parents}}} for oid, at, subject, parents in commits]}}}}})
+        said = '\u2713 Pull request o/r#6 is marked as "ready for review"\n'  # as gh 2 prints it
+        self.gh_answer = (0, pr("2026-12-23T12:00:00Z"), "")
+        for _ in range(2):  # each time
+            note = self.note("gh pr ready 6 --repo o/r", output=said)
+            self.assertIn("before 1 commit now on it:\n- b2 new\n", note)
+            self.assertIn("now: it is marked ready", note)
+        self.assertIsNone(self.note("gh pr ready 6 --undo", output='Pull request o/r#6 is converted to "draft"'))
+        self.assertIsNone(self.note("cat notes.txt", output=said))
+        self.gh_answer = (0, pr("2026-12-23T12:35:00Z"), "")
+        self.assertIsNone(self.note("gh pr ready 6", output=said))
+        # CI's result written into "Checks run" just before, as the owner's rule asks, leaves the rest as old as it was
+        # (its architect review, R5.C2); an edit elsewhere doesn't
+        old = "## Why\nx\n## Checks run\n- CI: running\n## Docs\nnone"
+        checks = old.replace("running", "passed")
+        history = [("2026-12-23T12:50:00Z", checks), ("2026-12-23T12:00:00Z", old), ("2026-12-23T10:00:00Z", "## Why")]
+        self.gh_answer = (0, pr("2026-12-23T12:50:00Z", checks, history), "")
+        note = self.note("gh pr ready 6", output=said)
+        self.assertIn("description, apart from its checks, was last written on", note)
+        self.assertIn("before 1 commit now on it:\n- b2 new\n", note)
+        changed = checks.replace("\nx\n", "\ny\n")
+        self.gh_answer = (0, pr("2026-12-23T12:50:00Z", changed, [("2026-12-23T12:50:00Z", changed), *history[1:]]), "")
+        self.assertIsNone(self.note("gh pr ready 6", output=said))
+
+    def test_it_never_fails_the_session(self):
+        self.commit("a", "12:30")
+        self.push("w")
+        script = os.path.join(HERE, "push_note.py")
+        for stdin in ("", "not json", "[]", json.dumps({"tool_name": "Bash", "tool_input": {"command": 7}}),
+                      json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr ready 6"}, "tool_response": "x"})):
+            r = REAL_RUN([sys.executable, script], input=stdin, capture_output=True, text=True, timeout=60,
+                         env=dict(os.environ, PR_STANDARDS_HOME=self.home))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), stdin)
+
+    def test_the_hook_runs_it_after_each_bash_call(self):
+        with open(os.path.join(HERE, "..", "..", "..", "hooks", "hooks.json"), encoding="utf-8") as f:
+            groups = json.load(f)["hooks"]["PostToolUse"]
+        self.assertEqual([g["matcher"] for g in groups if any("push_note.py" in h["command"] for h in g["hooks"])],
+                         ["Bash"])
 
 
 class Script(unittest.TestCase):

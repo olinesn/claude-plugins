@@ -15,6 +15,7 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 - **A pull request to another repository** than the session's own is held first, the same way: once, then the next call goes through. The desktop app binds a pull request, and runs CI Auto-fix on it, only for the repository the session started in, so the message names both repositories and says to start a session in the target's checkout (`start_session` with that folder as its `cwd`) and do the pull request work there. See below.
 - **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks, and reminds it when a pull request it opened isn't a draft. See below.
 - **A third hook, before each `git push`,** asks GitHub about the branch the push writes and refuses the push when that branch's pull requests are all merged or closed. See below.
+- **A fourth hook, after each `git push` and `gh pr ready`,** says when the open pull request's description is older than the commits on it. See below.
 
 ## After the call
 
@@ -46,6 +47,17 @@ The owner merges pull requests on GitHub at any time. A push to a merged pull re
 - **When `gh` can't answer** (none installed, signed out, or a cloud session, whose `gh` has a token but whose GitHub GraphQL API is blocked), it asks GitHub's REST API instead: two requests, three for a fork, signed in with `$GH_TOKEN` or `$GITHUB_TOKEN` when one is set. Without a token, GitHub answers for public repositories only, 60 requests an hour from one address.
 - **When neither answers** (a private repository with no token, a repository other than a cloud session's own, past the rate limit, no network), the push runs. The session is told once per repository that its pushes there go unchecked, with the REST command to check a pull request's state itself, and every such push goes to `~/.pr-standards/hook.log`.
 - **Not seen:** a push from a script or an alias the command runs (`./ship.sh`, `git p`), and one inside `ssh`, `xargs` or `eval`.
+
+## Descriptions behind the commits
+
+The retro of 23 December 2026 found seven sessions in one day whose pull request description was behind its commits, or wrong; reviews flagged it again and again. So since 0.1.16 `push_note.py` compares the two:
+
+- **After a `git push`** to the branch of an open pull request, it lists the commits on that branch that are newer than the description's last edit, up to 6 by name, and says to update the description before the final review if they change what it says. Merges and the base branch's own commits don't count. It speaks once per session for each version of the description, so a draft pushed ten times gets one note.
+- **After `gh pr ready`** it checks again, each time: that is when the owner starts reading. Here an edit that changed only "Checks run" doesn't count, since CI's result is written there just before: GitHub keeps the text of each edit, so the hook finds the last one that changed anything else.
+- **It reminds, it doesn't hold.** Only the session knows whether a commit changes what the description says. A commit made before the description's last edit counts as described, even when it was pushed after it.
+- **A failed push** says nothing, also when its exit code is lost in a pipe (`git push | tail -1`): it reads the remote-tracking branch, which git updates only when the push succeeds.
+- **In a cloud session,** where GitHub's GraphQL API is blocked, GitHub doesn't say when a description was edited: the note comes after every push, not once per version, and names what that push sent; `gh pr ready` gets none.
+- **Not seen:** a push to a URL instead of a remote, one from a script or an alias, and work pushed by another session.
 
 ## The first line
 
