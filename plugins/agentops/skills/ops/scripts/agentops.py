@@ -573,12 +573,34 @@ def git_info(cwd):
             "branch": g("rev-parse", "--abbrev-ref", "HEAD"), "commit": g("rev-parse", "HEAD")}
 
 
+def synced_plugins():
+    """{name: version} of the plugins synced from the claude.ai account, which installed_plugins.json doesn't list.
+    Each bucket's manifest.json names what it syncs; its "version" is claude.ai's own count ("0001"), so the version
+    comes from the synced copy's plugin.json."""
+    out, stamp = {}, {}
+    for path in glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/manifest.json")):
+        m = read_json(path, {}) or {}
+        for p in m.get("plugins") or []:
+            name = p.get("name")
+            if not name:
+                continue
+            own = read_json(os.path.join(os.path.dirname(path), name, ".claude-plugin", "plugin.json"), {}) or {}
+            when = m.get("lastUpdated") or 0
+            if own.get("version") and when >= stamp.get(name, 0):
+                out[name], stamp[name] = own["version"], when
+    return out
+
+
 def installed_plugins():
+    """{"name@marketplace": version}; a synced plugin is "name@synced", unless an installed copy of that name takes
+    its place."""
     d = read_json(os.path.expanduser("~/.claude/plugins/installed_plugins.json"), {}) or {}
     out = {}
     for key, installs in (d.get("plugins") or {}).items():
         if installs:
             out[key] = installs[0].get("version")
+    installed = {k.partition("@")[0] for k in out}
+    out.update({f"{n}@synced": v for n, v in synced_plugins().items() if n not in installed})
     return out
 
 
@@ -1714,8 +1736,8 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     if not versions:
         out.append(("??", "no marketplace to compare the session's plugins with (pass --plugins-repo)"))
     else:
-        stale = [f"{n} {have.get(f'{n}@{market}', 'not installed')} (released {v})"
-                 for n, v in sorted(versions.items()) if have.get(f"{n}@{market}") != v]
+        got = {n: have.get(f"{n}@{market}", have.get(f"{n}@synced")) for n in versions}
+        stale = [f"{n} {got[n] or 'not installed'} (released {v})" for n, v in sorted(versions.items()) if got[n] != v]
         ran = sorted({str((e.get("data") or {}).get("architect")) for e in evs} - {versions.get("architect")})
         if ran:
             stale.append(f"reviews ran architect {', '.join(ran)} (released {versions.get('architect')})")
