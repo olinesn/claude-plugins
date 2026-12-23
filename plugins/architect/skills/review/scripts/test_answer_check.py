@@ -270,6 +270,40 @@ class AnswerCheck(unittest.TestCase):
                 self.assertTrue(answer_check.would_record(command))
                 self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
 
+    def test_a_subshell_that_only_prints_or_commits_the_recording_is_not_recording(self):
+        # fuzz-1 (21 December): `( … )` was taken for a command that may run what its own commands print
+        rec = f"python3 agentops.py event review.run --data-file {self.file}"
+        unanswered = started() + [hand_back(REPORT), says("Committing.")]
+        for command in (f"(git commit -m \"note: {rec}\")", f"(cd {self.dir} && echo \"{rec}\") > {self.dir}/notes.md",
+                        f"(cd {self.dir} && echo \"{rec}\") >/dev/null 2>&1"):
+            with self.subTest(command[:50]):
+                self.assertFalse(answer_check.would_record(command))
+                self.assertIsNone(self.hook(unanswered, command=command))
+        # what a subshell prints and something then runs, or what is piped or fed into one, is still held
+        for command in (f"(echo \"{rec}\") | sh", f"echo \"{rec}\" | (sh)", f"(bash) <<'EOF'\n{rec}\nEOF",
+                        f"(echo \"{rec}\") > {self.dir}/run.sh; sh {self.dir}/run.sh"):
+            with self.subTest(command[:50]):
+                self.assertTrue(answer_check.would_record(command))
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
+
+    def test_a_record_quoted_for_another_shell_or_named_by_a_variable_is_read(self):
+        # fuzz-2, fuzz-3, fuzz-4 (21 December): each let a recording through with its record unread. 10 of the
+        # owner's 324 past recordings named their record only by a variable set in the same command
+        rec = "python3 agentops.py event review.run"
+        folder, name = os.path.split(self.file)
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        for command in (f"bash -c \"{rec} --data-file {self.file}; echo ok\"",
+                        f"ssh lab 'cd /tmp; {rec} --data-file {self.file}; echo ok'",
+                        f"bash -c \"bash -c \\\"{rec} --data-file {self.file}\\\"\"",
+                        f"F={self.file}; {rec} --data-file \"$F\" 2>&1 | tail -2",
+                        f"S={folder} && {rec} --data-file \"${{S}}/{name}\"",
+                        f"export F=\"{self.file}\"; {rec} --data-file=$F"):
+            with self.subTest(command[:50]):
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
+        # an inline record in double quotes inside double quotes: three backslashes before each of its quotes
+        inline = json.dumps(json.dumps(json.dumps(RECORD)))[1:-1]
+        self.assertEqual(answer_check.ids_in(f'sh -c "sh -c \\"{rec} --data {inline}\\""'), IDS)
+
     def test_a_compact_summary_is_not_the_report(self):
         # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
         summary = user(f"This session is being continued. <agent-message from=\"x\"> {REPORT}", isCompactSummary=True)

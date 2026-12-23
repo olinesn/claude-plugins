@@ -88,8 +88,9 @@ def named(fid, text):
 
 
 def ids_in(text):
-    """Finding ids in a record's text as JSON, or as JSON quoted inside a shell command."""
-    return re.findall(r'\\?"id\\?"\s*:\s*\\?"([^"\\]+)', text)
+    """Finding ids in a record's text as JSON, or as JSON quoted inside a shell command, at any depth (`sh -c "sh -c
+    \\"…\\""` puts three backslashes before each quote)."""
+    return re.findall(r'\\*"id\\*"\s*:\s*\\*"([^"\\]+)', text)
 
 
 def loop_values(command):
@@ -110,25 +111,37 @@ def braces(path):
     return [p for v in m.group(1).split(",") for p in braces(path[:m.start()] + v + path[m.end():])]
 
 
-def data_files(command, cwd):
-    """The --data-file paths the command names, resolved. A path the hook can't resolve is left out: a variable
-    it can't see, or `$$` (the shell's process id) matching no file. `$$` gives the newest file that fits, and a
-    `for` loop's variable gives one path per value."""
+def shell_words(text):
+    """The command's words, as the shell splits them: `;`, `&&` and `|` end a word, and quotes are taken off."""
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)  # `;`, `&&` and `|` end a word
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
-        words = list(lexer)
+        return list(lexer)
     except ValueError:
-        words = command.split()
-    for w in [w for w in words if "--data-file" in w and any(c.isspace() for c in w)]:
-        try:  # a recording handed to another command as one word (`bash -c "… --data-file f"`, `ssh host '…'`)
-            words += shlex.split(w)
-        except ValueError:
-            words += w.split()
+        return text.split()
+
+
+SET = re.compile(r"^([A-Za-z_]\w*)=([^$`\0]*)$")
+
+
+def data_files(command, cwd):
+    """The --data-file paths the command names, resolved. A path the hook can't resolve is left out: a variable
+    it can't see, or `$$` (the shell's process id) matching no file. `$$` gives the newest file that fits, a `for`
+    loop's variable gives one path per value, and a variable set earlier in the command (`F=/tmp/r.json; …
+    --data-file "$F"`) its value."""
+    words, i = shell_words(command), 0
+    while i < len(words):  # a recording handed to another command as one word (`bash -c "… --data-file f"`,
+        w = words[i]       # `ssh host '…'`), at any depth (`bash -c "bash -c \\"…\\""`)
+        if "--data-file" in w and any(c.isspace() for c in w):
+            words += shell_words(w)
+        i += 1
     loops = loop_values(command)
-    out = []
+    out, sets = [], {}
     for i, w in enumerate(words):
+        m = SET.match(w)
+        if m:
+            sets[m.group(1)] = m.group(2)
         path = None
         if w == "--data-file" and i + 1 < len(words):
             path = words[i + 1]
@@ -136,6 +149,8 @@ def data_files(command, cwd):
             path = w.split("=", 1)[1]
         if path is None:
             continue
+        for var, value in sets.items():
+            path = re.sub(r"\$(?:" + var + r"\b|\{" + var + r"\})", lambda _: value, path)
         paths = [path.rstrip("`)")]  # `… --data-file f` in backticks, `$(… --data-file f)`
         for var, values in loops.items():
             pattern = re.compile(r"\$(?:" + var + r"\b|\{" + var + r"\})")
@@ -195,6 +210,7 @@ class Cmd:
 
     def __init__(self):
         self.words, self.subs, self.stdin, self.targets, self.stdout = [], [], [], [], True
+        self.subshell = False  # `( … )`: what its commands print is its output, as a MENTION command's is
 
 
 class Shell:
@@ -231,6 +247,8 @@ class Shell:
                 if c == ")":
                     self.pattern, cmd = False, Cmd()
             elif c == "(" or s.startswith(("<(", ">("), self.i):  # a subshell or a process substitution
+                if c == "(" and not [w for w in cmd.words if w not in KEYWORDS]:
+                    cmd.subshell = True
                 self.i += 1 if c == "(" else 2
                 cmd.words.append("\0")
                 cmd.subs.append(self.script(")"))
@@ -398,16 +416,18 @@ def runs(script, targets):
         for cmd in pipe:
             text = flowing or bool(RECORDING.search(" ".join(cmd.words))) or any(RECORDING.search(b)
                                                                                 for b in cmd.stdin)
+            printed_inside = False
             for sub in cmd.subs:
                 ran, out = runs(sub, targets)
                 if ran:
                     return True, False
-                text = text or out
-            if not text:
+                printed_inside = printed_inside or out
+            if not (text or printed_inside):
                 flowing = False
                 continue
             name = command_name(cmd)
-            if name not in MENTION:
+            # a subshell passes on what its own commands print; text piped or fed into it may be run there
+            if name not in MENTION and not (cmd.subshell and not text):
                 return True, False
             targets.extend(cmd.targets)
             if name == "tee":
