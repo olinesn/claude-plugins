@@ -111,10 +111,23 @@ def braces(path):
     return [p for v in m.group(1).split(",") for p in braces(path[:m.start()] + v + path[m.end():])]
 
 
+# a single-quoted string, a double-quoted one, or a backslash and the character it escapes, as shlex reads them
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
+
+
+def in_double_quotes(m):
+    """A double-quoted string without the backslash the shell takes off before `$` and a backtick, which shlex keeps
+    (it takes it off only before `"` and `\\`): `sh -c "… --data-file \\"\\$F\\""` hands on "$F", not "\\$F"."""
+    s = m.group(0)
+    if not s.startswith('"'):
+        return s
+    return re.sub(r"\\(.)", lambda e: e.group(1) if e.group(1) in "$`" else e.group(0), s, flags=re.S)
+
+
 def shell_words(text):
     """The command's words, as the shell splits them: `;`, `&&` and `|` end a word, and quotes are taken off."""
     try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(QUOTED.sub(in_double_quotes, text), posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
         return list(lexer)

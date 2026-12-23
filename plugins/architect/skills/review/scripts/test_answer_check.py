@@ -330,6 +330,20 @@ class AnswerCheck(unittest.TestCase):
         inline = json.dumps(json.dumps(json.dumps(RECORD)))[1:-1]
         self.assertEqual(answer_check.ids_in(f'sh -c "sh -c \\"{rec} --data {inline}\\""'), IDS)
 
+    def test_a_variable_escaped_inside_double_quotes_for_another_shell_names_its_record(self):
+        # fuzz-8 (22 December): in `sh -c "… \"\$F\""` the hook kept the backslash the outer shell takes off `\$`,
+        # read the record as <cwd>/\<path> and let the recording through: 28 of 40 such recordings
+        rec = "python3 agentops.py event review.run"
+        folder, name = os.path.split(self.file)
+        unanswered = started() + [hand_back(REPORT), says("Recording it.")]
+        for command in (f"sh -c \"F={self.file}; {rec} --data-file \\\"\\$F\\\"\"",
+                        f"sh -c \"S={folder} && {rec} --data-file \\\"\\$S/{name}\\\"\"",
+                        f"sh -c \"F={self.file}; {rec} --data-file \\\"\\${{F}}\\\"\"",
+                        f"sh -c \"sh -c \\\"F={self.file}; {rec} --data-file \\\\\\\"\\\\\\$F\\\\\\\"\\\"\""):
+            with self.subTest(command[:50]):
+                self.assertEqual(answer_check.data_files(command, self.dir), [self.file])
+                self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
+
     def test_a_compact_summary_is_not_the_report(self):
         # a session continued in a new transcript starts with the summary; the report and the answers are elsewhere
         summary = user(f"This session is being continued. <agent-message from=\"x\"> {REPORT}", isCompactSummary=True)
