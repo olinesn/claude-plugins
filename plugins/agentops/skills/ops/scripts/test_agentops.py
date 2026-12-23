@@ -1336,11 +1336,13 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("agentops 0.2.9 (released 0.3.0)", out)
 
-    def test_fresh_check_warns_when_a_review_is_recorded_before_it_is_answered(self):
+    def test_fresh_check_passes_a_review_recorded_before_it_is_answered(self):
+        # the order the review skill asks for (step 7): the record first, the answer in the turn's closing message. The
+        # check still warned about it on 23 December
         code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}], relay_first=False)
         self.assertEqual(code, 0, out)
-        self.assertIn("warn review 1 was recorded (step 10) before its relay (step 11)", out)
-        self.assertTrue(out.rstrip().endswith("PASS (2 warning(s))"), out)
+        self.assertNotIn("warn", out)
+        self.assertTrue(out.rstrip().endswith("PASS"), out)
 
     def test_fresh_check_with_no_numbers_to_read_is_incomplete(self):
         code, out = self.fresh_session([{}, {}])
@@ -1358,7 +1360,6 @@ class AgentOps(unittest.TestCase):
         self.assertIn("ok   review 1 shown: report handed back; the reply points to its card; answered R1.S1, R1.T1",
                       out)
         self.assertIn("ok   review 2 shown: report handed back; the reply points to its card; answered R2.C1", out)
-        self.assertNotIn("before its relay", out)  # no recording step to order against
         self.assertEqual(code, 0, out)
         self.assertTrue(out.rstrip().endswith("PASS"), out)
 

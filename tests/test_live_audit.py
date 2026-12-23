@@ -158,6 +158,97 @@ class Report(unittest.TestCase):
         for model, dollars in costs.items():
             self.assertIn(f"- architect:architect '{model}': {dollars}", r.stdout, r.stderr)
 
+    def test_the_arbiters_whole_report_is_saved(self):
+        # the audit runs in a fork: the session that asked for it never sees the report, only the ids printed here
+        text = "## Verdict\nWHOLE REPORT\n- **R2.C1** [minor] x (A:C1)"
+        stub = 'This agent\'s report was delivered to you as a message from "a9". Read it there; it is not repeated here.'
+
+        def result(content):
+            return {"type": "user", "uuid": "u2", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": content}]}]}}
+        ways = {"in its result": [result(text)],
+                "as a message": [result(stub), {"type": "user", "uuid": "u3", "message": {
+                    "content": f'<agent-message from="a9">\n{text}\n</agent-message>'}}],
+                "none": [result("[Request interrupted by user]")]}
+        for way, records in ways.items():
+            with self.subTest(way), tempfile.TemporaryDirectory() as tmp:
+                run, project = os.path.join(tmp, "run"), os.path.join(tmp, "config", "projects", "p")
+                os.makedirs(run)
+                os.makedirs(project)
+                call = {"type": "assistant", "uuid": "u1", "session_id": "sid", "message": {"content": [
+                    {"type": "tool_use", "id": "t1", "name": "Agent", "input": {"subagent_type": "architect:arbiter"}}]}}
+                for path in (os.path.join(run, "events.jsonl"), os.path.join(project, "sid.jsonl")):
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write("".join(json.dumps(r) + "\n" for r in [call, *records]))
+                r = subprocess.run([sys.executable, os.path.join(ROOT, "dev", "live_audit_report.py"), run, ROOT],
+                                   capture_output=True, text=True, encoding="utf-8",
+                                   env=dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"),
+                                            PYTHONIOENCODING="utf-8"))
+                saved = os.path.join(run, "arbiter-report.md")
+                self.assertEqual(os.path.exists(saved), way != "none", r.stdout + r.stderr)
+                if way != "none":
+                    self.assertIn(f"its whole report: {saved}", r.stdout)
+                    with open(saved, encoding="utf-8") as f:
+                        self.assertIn(text, f.read())
+
+
+class TimeLimit(unittest.TestCase):
+    """dev/time_limit.py: macOS has no `timeout`, so a hung audit held the rig lock without end."""
+    LIMIT = os.path.join(ROOT, "dev", "time_limit.py")
+
+    def run_limited(self, seconds, script):
+        return subprocess.run([sys.executable, self.LIMIT, str(seconds), "bash", "-c", script], capture_output=True,
+                              text=True, timeout=60)
+
+    def alive(self, pid):
+        # a zombie nobody has reaped yet is not running
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(out) and not out.startswith("Z")
+
+    def test_a_command_that_ends_keeps_its_output_and_status(self):
+        for status in (0, 3):
+            r = self.run_limited(30, f"echo out; echo err >&2; exit {status}")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (status, "out\n", "err\n"))
+        self.assertEqual(self.run_limited(30, "kill -9 $$").returncode, 137)
+
+    def test_a_hung_command_is_stopped_with_what_it_started(self):
+        r = self.run_limited(1, "sleep 50 > /dev/null 2>&1 & echo $!; wait")
+        self.assertEqual(r.returncode, 124)
+        self.assertIn("stopped after 1 s", r.stderr)
+        self.assertFalse(self.alive(int(r.stdout)))
+
+    def test_stopping_it_stops_the_command(self):
+        p = subprocess.Popen([sys.executable, self.LIMIT, "50", "bash", "-c", "echo $$; exec sleep 50"],
+                             stdout=subprocess.PIPE, text=True)
+        pid = int(p.stdout.readline())
+        p.terminate()
+        self.assertEqual(p.wait(30), 128 + 15)
+        p.stdout.close()
+        self.assertFalse(self.alive(pid))
+
+    def test_live_audit_stops_a_hung_audit(self):
+        # the script itself, with a stand-in for claude that never ends
+        with tempfile.TemporaryDirectory() as tmp:
+            fake, project = os.path.join(tmp, "bin"), os.path.join(tmp, "config", "projects", "p")
+            os.makedirs(fake)
+            os.makedirs(project)
+            with open(os.path.join(fake, "claude"), "w") as f:
+                f.write("#!/bin/bash\nsleep 50\n")
+            os.chmod(os.path.join(fake, "claude"), 0o755)
+            with open(os.path.join(project, "sid.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:00:00Z",
+                                    "message": {"role": "user", "content": "hello"}}) + "\n")
+            r = subprocess.run(["bash", os.path.join(ROOT, "dev", "live-audit.sh"), "--session", "sid"],
+                               capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"], TMPDIR=tmp,
+                                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), LIVE_AUDIT_LIMIT="1",
+                                        # the throwaway registry's first commit: CI's Linux runner has no git identity
+                                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                        GIT_COMMITTER_EMAIL="t@t"))
+        self.assertIn("the fork exited 124", r.stdout, r.stderr)
+        self.assertIn("it was stopped at the time limit (1 s)", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
