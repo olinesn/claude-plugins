@@ -3,9 +3,11 @@
 
     dev/live_audit_note.py write <folder>
         writes note.txt and settings.json, the settings of a run whose files are in <folder> (dev/live-audit.sh)
+    dev/live_audit_note.py fork <folder> <session> <claude arguments>
+        becomes `claude`, forking that session with those settings and this checkout's plugins (dev/live-audit.sh)
     dev/live_audit_note.py check
-        starts a small session on Haiku, forks it as dev/live-audit.sh forks a session, with the same settings plus a
-        codeword at the end of the note, and asks the fork for the codeword (a few cents, under a minute)
+        starts a small session on Haiku, forks it with the same flags and settings plus a codeword at the end
+        of the note, and asks the fork for the codeword (a few cents, under a minute)
 
 A SessionStart hook prints the note, because a fork gets no --append-system-prompt: Claude Code 2.1.357 drops it when it
 resumes or forks a session (23 December 2026). In the prompt, the note would become the review's focus. The hook has no
@@ -35,7 +37,7 @@ given no codeword, reply NONE.
 
 
 def write(folder, note=NOTE):
-    """The run's note and settings, in its folder. Returns the settings' path."""
+    """The run's note and settings, in its folder."""
     said, path = (os.path.join(folder, name) for name in ("note.txt", "settings.json"))
     with open(said, "w", encoding="utf-8") as f:
         f.write(note)
@@ -52,7 +54,14 @@ def write(folder, note=NOTE):
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=1)
-    return path
+
+
+def fork_args(folder, session):
+    """What starts the fork, in an audit and in the check: all that decides whether the note reaches it."""
+    return ["--resume", session, "--fork-session", "--settings", os.path.join(folder, "settings.json"),
+            "--permission-mode", "dontAsk", "--plugin-dir", os.path.join(REPO, "plugins", "architect"),
+            "--plugin-dir", os.path.join(REPO, "plugins", "agentops"),
+            "--output-format", "stream-json", "--verbose", "--include-hook-events"]
 
 
 def claude(tmp, name, prompt, *args):
@@ -64,8 +73,7 @@ def claude(tmp, name, prompt, *args):
     with open(out + ".jsonl", "w") as f, open(out + ".err", "w") as err:
         # no tools: a fork that could read note.txt would know the codeword without having been told
         status = subprocess.run([sys.executable, os.path.join(HERE, "time_limit.py"), "180", "claude", "-p", prompt,
-                                 "--model", "haiku", "--tools", "", "--permission-mode", "dontAsk", *args,
-                                 "--output-format", "stream-json", "--verbose", "--include-hook-events"],
+                                 "--model", "haiku", "--tools", "", *args],
                                 cwd=os.path.join(tmp, "work"), env=env, stdin=subprocess.DEVNULL, stdout=f,
                                 stderr=err).returncode
     result = {}
@@ -88,11 +96,10 @@ def check():
     with open(os.path.join(commands, "ask.md"), "w") as f:  # a slash command, as the audit's own prompt is
         f.write(ASK)
     codeword = "heron-" + secrets.token_hex(4)
-    settings = write(tmp, NOTE + f"The codeword of this test run is {codeword}.\n")
-    base = claude(tmp, "session", "Reply with the word ready.", "--settings", json.dumps({"enabledPlugins": OFF}))
-    fork = claude(tmp, "fork", "/ask", "--resume", base["session_id"], "--fork-session", "--settings", settings,
-                  "--plugin-dir", os.path.join(REPO, "plugins", "architect"),
-                  "--plugin-dir", os.path.join(REPO, "plugins", "agentops")) if base.get("session_id") else {}
+    write(tmp, NOTE + f"The codeword of this test run is {codeword}.\n")
+    base = claude(tmp, "session", "Reply with the word ready.", "--settings", json.dumps({"enabledPlugins": OFF}),
+                  "--output-format", "stream-json", "--verbose")
+    fork = claude(tmp, "fork", "/ask", *fork_args(tmp, base["session_id"])) if base.get("session_id") else {}
     forked = fork.get("session_id") not in (None, base.get("session_id"))
     ok = forked and codeword in str(fork.get("result"))
     print("verdict: " + (f"the note reached the fork: it knew {codeword}" if ok else
@@ -106,6 +113,8 @@ if __name__ == "__main__":
         sys.exit(check())
     if len(sys.argv) == 3 and sys.argv[1] == "write":
         write(sys.argv[2])
+    elif len(sys.argv) > 4 and sys.argv[1] == "fork":
+        os.execvp("claude", ["claude", *sys.argv[4:], *fork_args(sys.argv[2], sys.argv[3])])
     else:
         print(__doc__)
         sys.exit(2)

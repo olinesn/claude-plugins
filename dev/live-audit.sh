@@ -23,8 +23,8 @@
 # remote is a local bare repository, so the record goes nowhere real.
 #
 # A SessionStart hook in the run's settings tells the fork how to record the review and not to carry its findings out
-# (dev/live_audit_note.py). `dev/live_audit_note.py check` shows, for a few cents, that a fork still gets that note: run it
-# before an audit.
+# (dev/live_audit_note.py). `dev/live_audit_note.py check` shows, for a few cents, that a fork started the same way still gets
+# that note: run it before an audit.
 #
 # A fork of a session that was compacted holds only what came after the compaction; digest.py puts the record from
 # before it first, from the session's own transcript, so the reviewers and the arbiter read the whole session. The
@@ -87,10 +87,9 @@ limit=${LIVE_AUDIT_LIMIT:-4200}
 	export AGENTOPS_HOME="$tmp/home" ARCHITECT_PENDING_DIR="$tmp/pending" ARCHITECT_AGENTOPS="$agentops" \
 		LIVE_AUDIT_REPO="$repo"
 	[ -n "$outside" ] && export ARCHITECT_OUTSIDE_REVIEWER="$outside"
-	env -u CLAUDE_CODE_SESSION_ID python3 "$repo/dev/time_limit.py" "$limit" claude -p "$prompt" --resume "$session" --fork-session \
-		--model "$model" --effort "$effort" --plugin-dir "$repo/plugins/architect" --plugin-dir "$repo/plugins/agentops" \
-		--settings "$tmp/settings.json" --permission-mode dontAsk \
-		--output-format stream-json --verbose --include-hook-events < /dev/null > "$tmp/events.jsonl" 2> "$tmp/events.err"
+	env -u CLAUDE_CODE_SESSION_ID python3 "$repo/dev/time_limit.py" "$limit" \
+		python3 "$repo/dev/live_audit_note.py" fork "$tmp" "$session" -p "$prompt" --model "$model" --effort "$effort" \
+		< /dev/null > "$tmp/events.jsonl" 2> "$tmp/events.err"
 )
 status=$?
 tree_state > "$tmp/tree-after.txt"

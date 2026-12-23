@@ -17,6 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "dev"))
 import live_audit_guard as guard  # noqa: E402
+import live_audit_note as note  # noqa: E402
 
 DIGEST = os.path.join(ROOT, "plugins", "architect", "skills", "review", "scripts", "digest.py")
 AGENTOPS = os.path.join(ROOT, "plugins", "agentops", "skills", "ops", "scripts", "agentops.py")
@@ -294,7 +295,9 @@ class Note(unittest.TestCase):
         self.assertIn('python3 "$ARCHITECT_AGENTOPS" event review.run --data-file', ran["told"])
         self.assertIn("don't carry any of them out", ran["told"])
         self.assertEqual(ran["args"][:2], ["-p", "/architect:review audit the tests"])  # the note isn't the focus
-        self.assertIn("--fork-session", ran["args"])
+        # the flags the real script gives claude are the ones the live check tries
+        self.assertEqual(ran["args"][2:7], ["--model", "opus", "--effort", "high", "--resume"])
+        self.assertEqual(ran["args"][6:], note.fork_args(os.path.dirname(ran["args"][ran["args"].index("--settings") + 1]), "sid"))
         guards = [h["command"] for g in ran["settings"]["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
         self.assertEqual(guards, ['python3 "%s"' % os.path.join(ROOT, "dev", "live_audit_guard.py")])
 
