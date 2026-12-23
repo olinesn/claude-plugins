@@ -33,7 +33,6 @@ log=$(mktemp "${TMPDIR:-/tmp}/trial-merge-ci-XXXXXX")
 trap 'cd "$repo"; git worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$tree" "$log"' EXIT
 git worktree add -q --detach "$tree" origin/main || exit 2
 cd "$tree" || exit 2
-git config user.name "trial merge" && git config user.email "trial-merge@localhost"
 
 bad=0
 merged=""
@@ -42,7 +41,10 @@ for n in $prs; do
 	if ! git fetch -q origin "pull/$n/head:refs/trial/$n" 2>/dev/null; then
 		echo "#$n: can't fetch it"; bad=1; continue
 	fi
-	if git merge -q --no-edit "refs/trial/$n" >/dev/null 2>&1; then
+	# -c, not `git config`: in a worktree that writes the .git/config every worktree shares, and commits made
+	# after the script were authored "trial merge" (#87 to #90)
+	if git -c user.name="trial merge" -c user.email="trial-merge@localhost" \
+		merge -q --no-edit "refs/trial/$n" >/dev/null 2>&1; then
 		echo "#$n: merged"; merged="$merged $n"
 	else
 		echo "#$n: CONFLICT in $(git diff --name-only --diff-filter=U | tr '\n' ' ')- left out"

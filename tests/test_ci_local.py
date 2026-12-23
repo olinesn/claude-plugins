@@ -140,10 +140,13 @@ class TrialMerge(unittest.TestCase):
         os.chmod(os.path.join(self.bin, "python3"), 0o755)
         self.log = os.path.join(self.dir, "calls.log")
 
-    def fake(self, name):
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-C", cwd or self.clone, *args], capture_output=True, text=True).stdout
+
+    def fake(self, name, then=""):
         path = os.path.join(self.bin, name)
         with open(path, "w") as f:
-            f.write(f"#!/bin/sh\necho {name} \"$*\" >> '{self.log}'\nexit 0\n")
+            f.write(f"#!/bin/sh\necho {name} \"$*\" >> '{self.log}'\n{then}\nexit 0\n")
         os.chmod(path, 0o755)
 
     def run_it(self):
@@ -170,6 +173,39 @@ class TrialMerge(unittest.TestCase):
         self.fake("claude")
         code, lines, _ = self.run_it()
         self.assertEqual((code, lines[-1]), (1, "checks: INCOMPLETE: NOT RUN: ruff check ."), lines)
+
+    def test_the_repositorys_identity_is_left_as_it_was(self):
+        # it ran `git config user.name "trial merge"` in its worktree, which shares the repository's config, so
+        # the owner's later commits carried that author (#87 to #90)
+        self.git("config", "user.name", "owner")
+        self.git("config", "user.email", "owner@localhost")
+        with open(os.path.join(self.clone, ".git", "config")) as f:
+            before = f.read()
+        self.fake("uvx")
+        self.fake("claude")
+        code, lines, _ = self.run_it()
+        self.assertIn("#1: merged", lines, self.stderr[-1500:])
+        self.assertEqual((self.git("config", "user.name"), self.git("config", "user.email")),
+                         ("owner\n", "owner@localhost\n"))
+        with open(os.path.join(self.clone, ".git", "config")) as f:
+            self.assertEqual(f.read(), before)
+
+    def test_the_merge_commit_is_the_trial_merges_own(self):
+        # main has moved on, so this is a real merge, on a machine with no identity configured
+        work = os.path.join(self.dir, "work")
+        self.git("checkout", "-q", "main", cwd=work)
+        self.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m",
+                 "main moved", cwd=work)
+        self.git("push", "-q", os.path.join(self.dir, "origin.git"), "main", cwd=work)
+        seen = os.path.join(self.dir, "author.log")
+        self.fake("uvx", then=f"git log -1 --format='%an <%ae>, %cn <%ce>' > '{seen}'")
+        self.fake("claude")
+        code, lines, _ = self.run_it()
+        self.assertIn("#1: merged", lines, self.stderr[-1500:])
+        with open(seen) as f:
+            who = "trial merge <trial-merge@localhost>"
+            self.assertEqual(f.read(), f"{who}, {who}\n")
+        self.assertEqual(self.git("config", "--local", "--get-regexp", "^user\\."), "")
 
 
 if __name__ == "__main__":
