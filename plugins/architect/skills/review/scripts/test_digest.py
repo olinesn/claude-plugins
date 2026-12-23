@@ -2444,6 +2444,29 @@ class BlindDigest(unittest.TestCase):
         end = self.arbiter(back + looks, "--review", rid).partition("# Reports to judge")[2]
         self.assertEqual(end.count("\n## Reviewer "), 2)
 
+    def test_an_id_the_transcript_does_not_spell_out_is_taken_from_the_calls(self):
+        # a session can keep the id in a shell variable, so its commands don't show it; or write its brief's line in bold
+        rid = "1766500001"
+        printed = self.outside_output("## Verdict\nOUTSIDE BODY", rid)
+        audit = self.id_audit(rid)
+        content = audit[1]["message"]["content"]
+        content[0]["input"]["prompt"] = f"Mode: deep\n**Review id:** `{rid}`\n"
+        for command in ('python3 /p/scripts/outside_opinion.py --mode audit --review "$ID"',
+                        f"python3 /p/scripts/outside_opinion.py --mode audit --review {rid} --focus 'unclosed"):
+            with self.subTest(command):
+                content[2:] = [{"type": "tool_use", "id": "t9", "name": "Bash", "input": {"command": command}}]
+                entries = audit + [entry("user", [{"type": "tool_result", "tool_use_id": "t9", "content": printed}],
+                                         "2026-01-01T00:05:02Z")]
+                out = self.arbiter(entries, "--review", rid)
+                end = out.partition("# Reports to judge")[2]
+                self.assertEqual([end.count("\n## Reviewer "), end.count("\nOUTSIDE BODY\n")], [3, 1])
+                self.assertNotIn("outside opinion for review", out)
+                wrote = ran("t30", 'python3 digest.py --arbiter --review "$ID"',
+                            "wrote /tmp/arbiter-digest-1.md (9 chars, 4 steps)", "2026-01-01T00:05:30Z", "m5")
+                key = self.digest(entries + wrote + self.later_deep_review("1766500002"), "--audit-key")
+                self.assertIn("review 1 is an audit", key)
+                self.assertEqual(key.count("\nReviewer "), 3)
+
     def test_only_a_command_that_runs_the_outside_opinion_is_one(self):
         # a gap #89 left: a command that only names it was hidden from the arbiter as a reviewer's call
         run = "outside_opinion.py --mode audit"

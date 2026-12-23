@@ -4,7 +4,8 @@ for the architect agent.
 
 Usage:
   digest.py [TRANSCRIPT.jsonl] [--out PATH] [--result-chars N] [--max-chars N]
-            [--include-subagents] [--arbiter | --audit-key] [--reports ID,ID]
+            [--include-subagents] [--arbiter | --audit-key] [--review ID]
+            [--reports ID,ID]
 
 With no transcript argument, finds <config>/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl, where <config> is
 $CLAUDE_CONFIG_DIR, or ~/.claude when that is not set.
@@ -22,14 +23,15 @@ the record from before it first, from the transcript of the session it came from
 line), and says which steps are the session's and where the fork's own record starts.
 
 An audit (/architect:review audit) is deep's two reviewers (and an outside opinion, where this machine runs one),
-then an arbiter that judges their reports. All are one review, with one number. --arbiter writes the digest the
+then an arbiter that judges their reports. All are one review, with one number: the skill gives a deep review
+or an audit an id, which each of its calls carries and --review names. --arbiter writes the digest the
 arbiter reads, to a temp file named arbiter-digest-*.md unless --out names one (the arbiter has no shell, so the
 session writes it and gives the arbiter its path): the reports move to the end as Reviewer A, B (and C), in an order
 fixed by a hash (random, but the same on every run), with who wrote which hidden: every reviewer's call and subagent
 line, in any review, and what the session wrote from the audit's first reviewer call to the end of the record. It
 writes nothing when it finds fewer than two reviewers' reports; --reports ID,ID names the calls whose reports to judge,
-where it counted a reviewer run again as a review of its own. --audit-key prints which was which, for the session to
-record once the arbiter has reported: for the reports the latest --arbiter run judged, by the same --reports. If the
+where the review ids don't tell. --audit-key prints which was which, for the session to
+record once the arbiter has reported: for the reports the latest --arbiter run judged, by the same --review and --reports. If the
 session saw the key (in a tool's output) after the audit's reviewers started (an arbiter run again after it, say), the
 arbiter's digest warns at the top that the audit is no longer blind.
 """
@@ -335,7 +337,14 @@ def is_audit_outside(name, inp):
 
 # The id the skill gives a deep review or an audit (SKILL.md step 2): a line of each reviewer's and the arbiter's
 # brief, and --review for the outside opinion and this script. Calls with one id are one review, whenever they started
-REVIEW_ID = re.compile(r"(?m)^[ \t]*Review id:[ \t]*([\w-]{4,64})[ \t]*$")
+REVIEW_ID = re.compile(r"(?mi)^\W*Review id\b[^\w\n]+([\w-]{4,64})\b")
+
+
+def given_id(words):
+    """The review id a command's words give --review, or None: also where they hold a shell variable, whose value the
+    transcript doesn't show (the call's review is then its reply's)."""
+    rid = option(words, "--review")
+    return rid if rid and re.fullmatch(r"[\w-]{4,64}", rid) else None
 
 
 def review_id(name, inp):
@@ -344,19 +353,19 @@ def review_id(name, inp):
         m = REVIEW_ID.search(as_text(inp.get("prompt")))
         return m.group(1) if m else None
     try:
-        return option(script_words(as_text(inp.get("command")), "outside_opinion.py") or [], "--review") or None
+        return given_id(script_words(as_text(inp.get("command")), "outside_opinion.py") or [])
     except ValueError:
         return None
 
 
-def outside_report(text, review):
+def outside_report(text, review=None):
     """The outside opinion's report between the lines outside_opinion.py --review puts around it, or None: a command
-    that only looks at its output file (ls, wc, tail) shows no such first line."""
-    m = re.search(rf"(?m)^\[outside opinion for review {re.escape(review)}\][ \t]*$\n?", text)
+    that only looks at its output file (ls, wc, tail) shows no such first line. With no review, whichever it names."""
+    m = re.search(rf"(?m)^\[outside opinion for review ({re.escape(review) if review else '[^\n]+'})\][ \t]*$\n?", text)
     if not m:
         return None
     body = text[m.end():]
-    end = body.rfind(f"[end of the outside opinion for review {review}]")
+    end = body.rfind(f"[end of the outside opinion for review {m.group(1)}]")
     return (body[:end] if end >= 0 else body).strip("\n")
 
 
@@ -651,19 +660,18 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                             # session reads it, and missing until then
                             background[task] = review_calls[tid]
                             review_calls[tid]["background"] = task
-                        elif review_calls[tid]["review"]:
+                        else:
                             report = outside_report(text, review_calls[tid]["review"])
                             if report is not None:
                                 told, text = review_calls[tid], report
-                        elif is_outside_report(text):
-                            told = review_calls[tid]
+                            elif not review_calls[tid]["review"] and is_outside_report(text):
+                                told = review_calls[tid]
                     task = reading.pop(tid, None)
                     if task is not None:
                         rid = background[task]["review"]
-                        if rid:
-                            # a Read shows line numbers; nothing else is unwrapped, since the report has its own marks
-                            report = outside_report(re.sub(r"(?m)^ *\d+\t", "", text) if tool == "Read" else text, rid)
-                        else:
+                        # a Read shows line numbers; nothing else is unwrapped, since the report has its own marks
+                        report = outside_report(re.sub(r"(?m)^ *\d+\t", "", text) if tool == "Read" else text, rid)
+                        if report is None and not rid:
                             report = task_output(tool, text)
                             report = report if is_outside_report(report) else None
                         if task in read_done and (report is not None or not rid):
@@ -1113,12 +1121,12 @@ def name_audit(calls, reports, ids):
 
 
 def run_option(command, name):
-    """The value a command that ran this script gave an option, or None."""
+    """The value a command that ran this script gave an option, or None (for --review, as given_id())."""
     try:
         words = shlex.split(command)
     except ValueError:
         words = command.split()
-    return option(words, name)
+    return given_id(words) if name == "--review" else option(words, name)
 
 
 def latest_audit(calls, reports, before=None, group=None):
