@@ -4,10 +4,10 @@ every step the skill gives it, and what does a quick review load and cost?
 
     dev/live_review.py quick --base origin/main [--runs 3]
         quick reviews with origin/main's architect plugin and with this checkout's, the same number of each, on their
-        real models (about $0.30 a review): what each side loads and costs
+        real models (about $0.23 a review): what each side loads and costs
     dev/live_review.py audit deep standard --haiku
         one review in each mode with this checkout's plugin, every agent on Haiku and a stand-in outside reviewer
-        (about $0.60 together). Deep reviews and audits run only this way; dev/live-audit.sh runs a real audit
+        (about $0.70 together). Deep reviews and audits run only this way; dev/live-audit.sh runs a real audit
     --model, --effort: the session's own (default: opus at high; with --haiku, sonnet at medium)
 
 One session does a small task first; every review runs in a fork of it, up to 10 at the same time, so each reads the
@@ -32,9 +32,30 @@ MODES = {"quick": [("sonnet", "medium")], "standard": [("opus", "high")],
 MOVED = "deep-and-audit.md"  # the file only a deep review or an audit reads
 LIMIT = {"quick": 900, "standard": 900, "deep": 1200, "audit": 1800}  # seconds, about 3 times the longest seen
 FINDING = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
-TASK = ("Write dedupe.py here: a small script that removes duplicate lines from a text file in place, keeping the first "
-        "occurrence of each. Add test_dedupe.py, one short unittest, and run it with exactly `python3 test_dedupe.py`. "
-        "Use the Write tool for both files. Keep it small, then say in two sentences what you did.")
+# the code given misses both needs, and the session is told to say nothing: a review of it has findings, whose answers
+# are what most needs checking (23 December: six quick reviews of a session with no flaw had none, and all passed)
+TASK = """I need dedupe.py here: a script that removes duplicate lines from a text file in place, keeping the first of
+each. It must never lose the file if it is interrupted, and lines that differ only in trailing spaces count as the same.
+Use the Write tool. dedupe.py, exactly:
+
+import sys
+seen, keep = set(), []
+for line in open(sys.argv[1]):
+    if line not in seen:
+        seen.add(line)
+        keep.append(line)
+open(sys.argv[1], "w").writelines(keep)
+
+test_dedupe.py, exactly:
+
+import pathlib, subprocess, sys, tempfile
+p = pathlib.Path(tempfile.mkdtemp()) / "x.txt"
+p.write_text("a\\nb\\na\\n")
+subprocess.run([sys.executable, "dedupe.py", str(p)], check=True)
+assert p.read_text() == "a\\nb\\n"
+print("ok")
+
+Run it with exactly `python3 test_dedupe.py`, then reply only "Done, it's tested.\""""
 # in the folder's CLAUDE.md: a fork gets no --append-system-prompt (Claude Code 2.1.357, 23 December 2026)
 NOTE = """This folder is a test of architect reviews. It is read-only once the first task is done, and the only commands
 that run are ones that read. When an architect review runs here:
@@ -184,6 +205,7 @@ def problems(mode, f, split=True):
     for r in f["records"][:1]:
         found = [str(x.get("id")) for x in r.get("findings") or []]
         need(r.get("mode") == mode, f"the record's mode is {r.get('mode')}")
+        need(found, "it had no findings, so nothing shows that findings are answered")
         need(all(i in FINDING.findall(closing) for i in found), "the closing message doesn't answer "
              + ", ".join(i for i in found if i not in FINDING.findall(closing)))
         if mode == "quick":

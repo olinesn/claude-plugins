@@ -94,6 +94,7 @@ class Judge(unittest.TestCase):
             self.fails(mode, "doesn't answer R1.S1", lambda f: f.update(said=[(len(f["calls"]),
                                                                                "Executor response R1.C1: adopt")]))
             self.fails(mode, "0 review records", lambda f: f.update(records=[]))
+            self.fails(mode, "had no findings", lambda f: f["records"][0].update(findings=[]))
         for mode in ("quick", "standard"):
             self.fails(mode, "never needs", lambda f: f["calls"].insert(0, bash("cat /p/deep-and-audit.md")))
             self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
