@@ -36,6 +36,8 @@ jobs:
         run: python plugins/architect/skills/review/scripts/test_digest.py
       - name: architect answer check
         run: python plugins/architect/skills/review/scripts/test_answer_check.py
+      - name: architect digest comparison
+        run: python plugins/architect/skills/review/scripts/test_compare_digests.py
       - name: architect digest properties
         run: python -m pytest -q -p no:cacheprovider tests/test_digest_properties.py
       - name: architect answer check properties
@@ -92,6 +94,8 @@ jobs:
         run: python plugins/architect/skills/review/scripts/test_digest.py
       - name: architect answer check
         run: python plugins/architect/skills/review/scripts/test_answer_check.py
+      - name: architect digest comparison
+        run: python plugins/architect/skills/review/scripts/test_compare_digests.py
       - run: python -m pip install pytest hypothesis==6.141.1
       - name: architect answer check properties
         run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.py
