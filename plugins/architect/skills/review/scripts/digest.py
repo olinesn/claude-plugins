@@ -554,11 +554,13 @@ def join_reruns(calls, reports, steps=(), audit=False):
     new request. Not any word from the person: what they send while the reviewers work, or "run it again" after a
     failure, still leaves a rerun in its review.
     Nor, in an audit, a request that asks for an audit again or doesn't say what it asks for (the skill's text loaded
-    again): a session can call the skill again before it runs only the reviewers that failed. An audit starts its two
-    reviewers in one reply (SKILL.md step 4), so a later reply that starts fewer than the review's first reply did is
-    its rerun when the review is known to be an audit: its own request asked for one, an arbiter was started for it
-    (in that reply or a later one, before the next reply that starts as many reviewers), or the digest is the latest
-    audit's own (audit: its arbiter's, or its key). A request for another mode starts a new review."""
+    again), or a description that isn't the failed call's: a session can call the skill again before it runs only the
+    reviewers that failed, and label them as reruns ("Retry audit reviewer"; SKILL.md names the audit's first two
+    calls). An audit starts its two reviewers in one reply (SKILL.md step 4), so a later reply that starts fewer than
+    the review's first reply did is its rerun when the review is known to be an audit: its own request asked for one,
+    an arbiter was started for it (in that reply or a later one, before the next reply that starts as many
+    reviewers), or the digest is the latest audit's own (audit: its arbiter's, or its key). A request for another mode
+    starts a new review."""
     def key(c):
         return (c["kind"], str((c.get("input") or {}).get("description") or ""))
 
@@ -592,8 +594,8 @@ def join_reruns(calls, reports, steps=(), audit=False):
             done = sum(1 for c in theirs if c["kind"] == "architect" and not (c.get("failed") or c.get("empty")))
             between = requests(theirs, mine)
             if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= started[prev] - done
-                    and {key(c) for c in mine} <= {key(c) for c in missing}
-                    and (not between or (len(mine) < started[prev] and False not in between and audited(i, prev)))):
+                    and ((not between and {key(c) for c in mine} <= {key(c) for c in missing})
+                         or (len(mine) < started[prev] and False not in between and audited(i, prev)))):
                 moved[g] = prev
                 for c in calls.values():
                     if c["group"] == g:

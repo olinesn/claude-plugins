@@ -813,11 +813,11 @@ def entry(role, content, t, msg_id=None, **kw):
     return dict({"type": role, "timestamp": t, "message": m}, **kw)
 
 
-def reviewers(t, msg_id, *calls_):
+def reviewers(t, msg_id, *calls_, description="Audit reviewer"):
     """One reply starting reviewers, as an audit does: (tool id, model, kind) each, all described "Audit reviewer"."""
     return entry("assistant", [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
         "subagent_type": f"architect:{kind}", "model": model, "effort": "high" if kind == "architect" else "xhigh",
-        "description": "Audit reviewer" if kind == "architect" else "Audit arbiter", "prompt": "Mode: deep"}}
+        "description": description if kind == "architect" else "Audit arbiter", "prompt": "Mode: deep"}}
         for tid, model, kind in calls_], t, msg_id)
 
 
@@ -996,6 +996,60 @@ class BlindDigest(unittest.TestCase):
                 self.assertIn("this review is number 1 in this session, an audit", out)
                 self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
                 self.assertNotIn("FABLE REPORT", timeline)
+
+    def test_a_reviewer_run_again_under_another_description_stays_in_its_audit(self):
+        # lifecycle-6: SKILL.md step 3 runs a failed reviewer again, and a session labelled the rerun as one ("Retry
+        # audit reviewer"); a rerun joined its audit only under the same description, so this one opened a review of
+        # its own: its arbiter was told it is review 2, judged the rerun's report alone, and read the other reviewer's
+        # report and both calls' models in its timeline (C6, C9)
+        for first in (finished("t2", "e1000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True),
+                      finished("t2", "e1000000000000002", "I could not find the session transcript.",
+                               "2026-01-01T00:05:01Z")):
+            failed = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                      reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                      finished("t1", "e1000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"), first]
+            for description in ("Retry audit reviewer", "Audit reviewer (rerun)", "Retry opus reviewer"):
+                rerun = reviewers("2026-01-01T00:06:00Z", "m2", ("t4", "opus", "architect"), description=description)
+                report = finished("t4", "e1000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T00:12:00Z")
+                # with no request in between, or after the skill was asked for again (lifecycle-5)
+                for how, request in (("no request", []),
+                                     ("asked again", self.asked_again("2026-01-01T00:05:30Z")["skill loaded again"])):
+                    with self.subTest(first=first["message"]["content"][0]["content"][0]["text"][:20],
+                                      description=description, how=how):
+                        # the rerun, while it works, is in review 1 and doesn't read the other reviewer's report
+                        out = self.digest(failed + request + [rerun], "--max-chars", "150000")
+                        self.assertIn("this review is number 1 in this session", out)
+                        self.assertNotIn("FABLE REPORT", out)
+                        self.assertIn("REVIEW: another reviewer's report in this same review (hidden", out)
+                        # its arbiter judges both reports, and reads neither call (model, description) in its timeline
+                        out = self.digest(failed + request + [rerun, report])
+                        timeline, _, end = out.partition("# Reports to judge")
+                        self.assertIn("this review is number 1 in this session, an audit", out)
+                        self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                        for secret in ("FABLE REPORT", '"model"', "e1000000000000002"):
+                            self.assertNotIn(secret, timeline)
+                        self.assertNotIn(description, out)
+        # the key, once the arbiter has reported, names the letters it read
+        key = self.digest(failed + request + [rerun, report, reviewers("2026-01-01T00:13:00Z", "m3", (
+            "t5", "fable", "arbiter")), finished("t5", "e1000000000000005", "## Verdict\nARBITER", "2026-01-01T00:20:00Z")],
+            "--audit-key")
+        self.assertIn("review 1 is an audit", key)
+        a = "fable" if end.index("FABLE REPORT") < end.index("## Reviewer B") else "opus"
+        self.assertIn(f"Reviewer A: model {a}, effort high", key)
+        # a full set of reviewers under another description is no rerun: after a stopped audit and more work, the new
+        # audit's arbiter reads that work (lifecycle-2)
+        stopped = "[Request interrupted by user for tool use]"
+        out = self.digest([
+            entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+            reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+            finished("t1", "e2000000000000001", stopped, "2026-01-01T00:01:30Z", err=True),
+            finished("t2", "e2000000000000002", stopped, "2026-01-01T00:01:30Z", err=True),
+            entry("assistant", "SESSION WORK: retries now back off.", "2026-01-01T00:10:00Z", "m2"),
+            reviewers("2026-01-01T01:31:00Z", "m3", ("t4", "fable", "architect"), ("t5", "opus", "architect"),
+                      description="Audit reviewer, second try"),
+            finished("t4", "e2000000000000004", "## Verdict\nFABLE REPORT", "2026-01-01T01:40:00Z"),
+            finished("t5", "e2000000000000005", "## Verdict\nOPUS REPORT", "2026-01-01T01:40:01Z")])
+        self.assertIn("SESSION WORK", out.partition("# Reports to judge")[0])
 
     def background_audit(self, status, result):
         """An audit whose reviewers ran in the background: the fable one ended without a report, the opus one
