@@ -604,6 +604,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                             # call's end, as when the hand-back comes after it
                             placed, report = early.pop(aid)
                             handbacks.pop(aid, None)
+                            # the report itself from the result where it has one (in its text, or on its
+                            # handbackReport), as when no hand-back came first: the message has lost what the report
+                            # quotes between <system-reminder> tags
+                            report = text if "Verdict" in text else hb if hb and "Verdict" in hb else report
                             add_report(steps[placed][0], report, call, placed)
                         elif "Verdict" not in text:
                             text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
@@ -749,11 +753,16 @@ NOTIFIED = re.compile(r"<result>(.*)(?:</result>|\Z)", re.S)
 FOOTER = re.compile(r"\s*(?:\nagentId: [^\n]*)?\s*<usage>(?:(?!<usage>).)*</usage>\s*$", re.S)
 
 
-# a hand-back message's tag (a bracketed label can come before it). Inside the message, and in an Agent result the
+# a hand-back message's tag (a bracketed label can come before it, or the line the app puts above a peer message:
+# "Another Claude session sent a message while you were working:"). Inside the message, and in an Agent result the
 # app writes today, the report is framed: any notes, the app's frame line ("[Subagent hand-back] The text below is
 # the final report …"), then the report, every line but the frame indented by two spaces, so a frame-like line in a
 # note or the report can't be at column zero
-HANDED_BACK = re.compile(r"\A\s*(?:\[[^\]\n]{1,80}\][ \t]*)?<agent-message\b[^>]*>\n?")
+HANDED_BACK = re.compile(r"\A\s*(?:\[[^\]\n]{1,80}\][ \t]*|(?:Another Claude session|A peer session) sent a message"
+                         r"(?: while you were working)?:\s*)?<agent-message\b[^>]*>\n?")
+# its closing tag, and the paragraph the app can put after a peer message's ('That "other Claude session" is an agent
+# working inside this same session …'), which follows a closing tag at column zero
+CLOSING = re.compile(r"(?:\n</agent-message>\n\n(?:(?!</agent-message>).)+|\n?</agent-message>)\s*\Z", re.S)
 
 
 def report_body(text):
@@ -768,7 +777,7 @@ def report_body(text):
     if "<task-notification>" in text[:400]:
         m = re.search(r"<result>(.*)</result>", text, re.S) or NOTIFIED.search(text)
     elif tag:
-        text = re.sub(r"\n?</agent-message>\s*\Z", "", text[tag.end():])
+        text = CLOSING.sub("", text[tag.end():])
     lines = FOOTER.sub("", m.group(1) if m else text).split("\n")
     frame = [i for i, line in enumerate(lines) if line.startswith("[Subagent hand-back]")]
     # a hand-back message is framed; other text only where the frame is its one line at column zero, as the app
