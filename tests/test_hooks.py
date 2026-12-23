@@ -179,12 +179,12 @@ class Hooks(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "Stop")
         self.assertIn("a Stop hook has blocked the end of the turn 3 times", out["hookSpecificOutput"]["additionalContext"])
 
-    def reviewers_web_call(self, mode, query, names=""):
+    def reviewers_web_call(self, mode, query, names="", command=None):
         """Run architect's web guard as hooks.json does, on a real event of a search the reviewer made, whose brief
-        says this mode, with this list of private names."""
+        says this mode, with this list of private names; or on this shell command in the search's place."""
         root = os.path.join(ROOT, "plugins", "architect")
         guards = [h["command"] for g in json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
-                  if all(re.fullmatch(g["matcher"], tool) for tool in ("WebSearch", "WebFetch")) for h in g["hooks"]]
+                  if all(re.fullmatch(g["matcher"], tool) for tool in ("WebSearch", "WebFetch", "Bash")) for h in g["hooks"]]
         self.assertEqual(len(guards), 1)
         real = os.path.join(root, "skills", "review", "scripts", "testdata", "web-guard")
         project = tempfile.mkdtemp(dir=self.home)
@@ -193,6 +193,8 @@ class Hooks(unittest.TestCase):
         session, agent = event["session_id"], f"agent-{event['agent_id']}.jsonl"
         event["transcript_path"] = os.path.join(project, session + ".jsonl")
         event["tool_input"]["query"] = query
+        if command:
+            event.update(tool_name="Bash", tool_input={"command": command})
         with open(os.path.join(real, session, "subagents", agent), encoding="utf-8") as f:
             transcript = f.read()
         self.assertIn("\\nMode: approach\\n", transcript)
@@ -215,6 +217,15 @@ class Hooks(unittest.TestCase):
         self.assertIn("approach reviews", out["permissionDecisionReason"])
         with open(os.path.join(self.home, ".claude", "architect", "web-guard.log"), encoding="utf-8") as f:
             self.assertEqual([ln.split(" ", 1)[1] for ln in f.read().splitlines()], ["mode a0000000000000001"])
+
+    def test_architects_guard_reads_the_reviewers_shell_commands_too(self):
+        def ruled(mode, command):
+            out = self.reviewers_web_call(mode, None, "quill feather\n", command)
+            return out and out["permissionDecision"]
+        self.assertEqual(ruled("standard", "curl -s https://docs.pytest.org | head"), "deny")
+        self.assertIsNone(ruled("approach", "curl -s https://docs.pytest.org | head"))
+        self.assertEqual(ruled("approach", "gh search repos 'quill feather'"), "deny")
+        self.assertIsNone(ruled("standard", "gh pr checks 12; grep -rn curl ."))
 
     def test_architects_web_guard_catches_every_name_pr_standards_does(self):
         # each plugin is installed alone, so the guard has its own copy of pr-standards' matching: they mustn't drift
