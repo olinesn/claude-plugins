@@ -26,6 +26,16 @@ Read the target code, its docstrings, the repo's docs and its `CLAUDE.md`. Write
 
 Show the user the promises. They are what the red team will try to break.
 
+**Agree a spending limit, in the same message.** Give an estimate and ask for a limit, in dollars at API list prices (a subscription pays in usage limits instead). From past runs: an attacker about $2 (at most $4), the verifier about $1.50, a fixer about $4 (at most $11), and your own session on top. So a first round is about $15, each confirmed break about $5 more to fix, and the same again when the fix is attacked. Suggest $40, as a checkpoint: two past runs that went on to fixes and new attacks came to $51 and $108, about $37 of each in the session itself, so tell the user to expect the question. If nobody is there to answer, use $40 and say so. Then, when `agentops` is installed, set it:
+
+```bash
+A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
+A=${A:-$(ls -dt ~/.claude/plugins/synced/*/agentops*/ 2>/dev/null | head -1)}   # synced from claude.ai
+python3 "${A}skills/ops/scripts/agentops.py" budget start --limit <dollars> --for redteam
+```
+
+From then on every start of an agent is checked, and every message that would start a finished one again: past the limit, the hook refuses them, and from 80% on it tells you. A session you start with `start_session` isn't counted, so don't move the run's work to one. **When it refuses, stop and ask the user**: what was found so far, what is left, and about what that would cost. Only on their word run the same script with `budget raise --limit <dollars>`; never raise it yourself, or do the agents' work in your own session to get around it. Agents already running finish, so before you start several at once, check that what is left covers them all (`budget` alone prints what is spent, by agent). At the end, `budget stop` closes it and records what the run cost. Without agentops, say that nothing enforces the limit, and keep to it yourself.
+
 ## 2. Attack (in parallel)
 
 Create one worktree per lens with `git -C <repo> worktree add --detach <out>/wt/<lens> <base>`. Then start **4 `red-team` agents in a single message**, all in the background, one each for the lenses `inputs`, `environment`, `lifecycle` and `contract`. Brief each one with exactly:
@@ -104,7 +114,7 @@ Fixers open each PR as a **draft** and mark it ready for review only once the fi
 
 **Know when to stop.** A round is one attack by `red-team` agents and the `verifier`'s verdicts on it: steps 2 and 3 are the first, and each later attack on the fixes is another. (A fixer's own attack in its step 7 isn't a round.) Attacking each fix once stays the norm, but the rounds must converge. When a later round confirms as many breaks as the round before it, or more, or when a break a later round found would give one function its third fix, stop fixing and attacking. Tell the user, offer `/architect:review deep` on that code's design (offer it, don't run it), and go on only as they choose. Breaks that keep coming usually point at the design, not the last patch. On claude-plugins, six rounds on one audit digest confirmed 7, 2, 3, 4, 3 and 3 breaks, one fix made two cases worse than the base, and the whole task cost about $119 at API list prices against a first estimate of $15 to $30.
 
-**Every question about whether to fix a break or leave it as a known gap** gives the last round's number of confirmed breaks and its cost. The cost comes from the architect plugin's session digest, when that plugin is installed: run its `skills/review/scripts/digest.py --out <out>/digest.md` from your working directory (`installed_plugins.json`, in the config folder's `plugins/`, gives its `installPath`; a copy synced from claude.ai isn't listed there and is at `plugins/synced/*/architect*/`), and add up the "at list prices" figures on the lines for that round's `red-team` agents and `verifier`, and for the fixers whose fixes it attacked (the first round has none, so say fixing is extra). Name the round in each of those agents' descriptions so you can tell them apart. The sum leaves out your own session's tokens, so say that. Without the plugin, or without a figure on those lines, give the count and say the cost isn't known.
+**Every question about whether to fix a break or leave it as a known gap** gives the last round's number of confirmed breaks and its cost. The cost comes from `agentops budget` (step 1), which lists what each agent cost since the run began, and your own session's part: add up that round's `red-team` agents and `verifier`, and the fixers whose fixes it attacked (the first round has none, so say fixing is extra). Name the round in each of those agents' descriptions so you can tell them apart. Give the run's total against its limit too. Without agentops, give the count and say the cost isn't known.
 
 The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
 
@@ -125,6 +135,8 @@ Give the user:
 - the doc PR for any shared paragraph left out of the fixes, or, if the series isn't all merged yet, that it comes after;
 - the ideas that held up, meaning where the code is strong;
 - what is left: S4 findings, `needs-human` items and anything out of scope.
+
+- what the run cost, against its limit: run `budget stop` (step 1) and give its first line.
 
 Never merge a PR. Then remove the worktrees with `git -C <repo> worktree remove --force <path>` for each one.
 

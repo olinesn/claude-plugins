@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import datetime as dt, glob, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
+import ast, datetime as dt, glob, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
+sys.path.insert(0, HERE)
+import agentops, costs  # noqa: E402
 
 FAKE_CLAUDE = textwrap.dedent("""\
     #!/usr/bin/env python3
@@ -873,6 +875,198 @@ class AgentOps(unittest.TestCase):
         self.assertIn("newest trace: " + stamp, out)
 
     # ---------------------------------------------------------------- metrics
+
+    # ---- what it cost, and a run's spending limit (costs.py)
+
+    @staticmethod
+    def reply(mid, model, at, usage, **more):
+        return dict({"type": "assistant", "timestamp": at, "message": {
+            "id": mid, "model": model, "role": "assistant", "usage": usage, "content": []}}, **more)
+
+    def priced_session(self, sid="s-cost", now=None, usd=1.0):
+        """A session's transcript on Opus 5.6 worth `usd` (output tokens at $20 a million), with one agent on Sonnet 5.6
+        worth half of it; now: the replies' time (default: this minute)."""
+        at = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        proj = os.path.join(self.home, ".claude", "projects", "-w")
+        sub = os.path.join(proj, sid, "subagents")
+        os.makedirs(sub, exist_ok=True)
+        path = os.path.join(proj, sid + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps(self.reply("m1", "claude-opus-5-6", at, {"output_tokens": int(usd * 50_000)})) + "\n")
+        with open(os.path.join(sub, "agent-1.jsonl"), "w") as f:
+            f.write(json.dumps(self.reply("a1", "claude-sonnet-5-6", at, {"output_tokens": int(usd * 50_000)},
+                                          effort="high")) + "\n")
+        with open(os.path.join(sub, "agent-1.meta.json"), "w") as f:
+            json.dump({"agentType": "redteam:red-team", "description": "Attack: inputs"}, f)
+        return path
+
+    def test_a_replys_cost_by_model_cache_lifetime_and_prompt_length(self):
+        million = 10 ** 6
+        for model, tokens, want in (
+                ("claude-opus-5-6", [million, million, million, million, million], 4 + 5 + 8 + 0.2 + 20),
+                ("claude-haiku-5-5", [100_000, 0, 0, 0, million], 0.01 + 0.5),
+                ("claude-haiku-5-5", [100_001, 0, 0, 0, million], 0.0500005 + 2.5),
+                ("claude-haiku-5-5-20261101", [0, 0, 0, 0, million], 0.5),
+                ("claude-opus-9", [million] * 5, None)):
+            with self.subTest(model=model, tokens=tokens):
+                got = costs.dollars(model, tokens)
+                self.assertEqual(got, want) if want is None else self.assertAlmostEqual(got, want)
+        self.assertEqual(costs.tokens_of({"input_tokens": 1, "cache_creation_input_tokens": 9, "output_tokens": 4,
+                                          "cache_read_input_tokens": 3, "cache_creation": {
+                                              "ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 7}}),
+                         [1, 2, 7, 3, 4])
+        self.assertEqual(costs.tokens_of({"cache_creation_input_tokens": 9}), [0, 9, 0, 0, 0])
+
+    def test_the_price_tables_agree(self):
+        # the architect's digest.py and dev/live_audit_report.py have their own copies: each runs where the others may
+        # not be installed
+        root = os.path.join(HERE, "..", "..", "..", "..", "..")
+
+        def table(*path):
+            with open(os.path.join(root, *path), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                        and getattr(n.targets[0], "id", "") == "PRICES")
+        self.assertEqual(table("plugins", "architect", "skills", "review", "scripts", "digest.py"), costs.PRICES)
+        for model, (inp, out, read, short, hour) in table("dev", "live_audit_report.py").items():
+            self.assertEqual(costs.PRICES[model][-1][1], (inp, short, hour, read, out), model)
+
+    def test_a_reply_written_in_pieces_counts_once_at_its_largest(self):
+        path = os.path.join(self.tmp, "t.jsonl")
+        lines = [self.reply("m1", "claude-opus-5-6", "2026-12-23T10:00:00Z", {"output_tokens": 1000}),
+                 self.reply("m1", "claude-opus-5-6", "2026-12-23T10:00:01Z", {"output_tokens": 50_000}),
+                 self.reply("m2", "<synthetic>", "2026-12-23T10:00:02Z", {"output_tokens": 5}),
+                 self.reply("m3", "claude-opus-9", "2026-12-23T11:00:00Z", {"output_tokens": 5}),
+                 self.reply("m4", "claude-opus-5-6", "2026-12-23T11:00:00Z", {"output_tokens": 50_000})]
+        with open(path, "w") as f:
+            f.write("not json with \"usage\"\n[\"usage\"]\n" + "".join(json.dumps(x) + "\n" for x in lines))
+        usd, unpriced = costs.cost_of(path)
+        self.assertAlmostEqual(usd, 2.0)
+        self.assertEqual(unpriced, {"claude-opus-9"})
+        self.assertAlmostEqual(costs.cost_of(path, costs.seconds("2026-12-23T10:30:00Z"))[0], 1.0)
+        nums, _ = agentops.summarize(path)
+        self.assertEqual(nums["tokens"]["output"], 100_010)
+        self.assertEqual((nums["cost_usd"], nums["unpriced"]), (2.0, ["claude-opus-9"]))
+
+    def test_the_cost_report(self):
+        path = self.priced_session()
+        self.ops("trace", "--transcript", path, "--session", "s-cost")
+        trace = json.load(open(glob.glob(os.path.join(self.reg, "traces", "*", "*", "s-cost.json"))[0]))
+        self.assertEqual((trace["cost_usd"], trace["subagents"][0]["cost_usd"]), (1.0, 0.5))
+        self.assertEqual(trace["cost_days"], {trace["started"][:10]: 1.0})
+        # one saved before agentops kept costs: estimated from its sums, a session's cache writes as 1-hour ones
+        stamp = trace["started"]
+        old = {"id": "s-old", "kind": "session", "started": stamp, "project": {"repo": "o/r"}, "wall_s": 7200,
+               "models": {"claude-opus-5-6": 3, "claude-sonnet-5-6": 1, "<synthetic>": 1},
+               "tokens": {"input": 0, "output": 100_000, "cache_read": 0, "cache_write": 1_000_000},
+               "subagents": [{"agent_type": "architect:architect", "ran_on": [["claude-sonnet-5-6", "medium", 4]],
+                              "tokens": {"cache_write": 1_000_000}}, {"agent_type": "x", "ran_on": [["gpt", "?", 1]],
+                                                                      "tokens": {"output": 9}}]}
+        with open(os.path.join(os.path.dirname(glob.glob(os.path.join(self.reg, "traces", "*", "*", "s-cost.json"))[0]),
+                               "s-old.json"), "w") as f:
+            json.dump(old, f)
+        r = json.loads(self.ops("cost", "--json").stdout)
+        own_old = 0.75 * (8 + 2) + 0.25 * (4 + 1)
+        self.assertAlmostEqual(r["sessions_usd"], round(1 + own_old, 2))
+        self.assertEqual({k: v["usd"] for k, v in r["by_technique"].items()},
+                         {"architect reviews": 2.5, "red team": 0.5, "other agents": 0})
+        self.assertEqual((r["estimated"], r["unpriced"], r["dearest"][0]["id"]), (1, 1, "s-old"))
+        text = self.ops("cost").stdout
+        for said in ("What it cost since 20", "1 of 2 sessions were traced before", "| o/r | 1 |"):
+            self.assertIn(said, text)
+        self.assertIn("Cost at API list prices: $13 (", self.ops("metrics").stdout)
+        self.assertIn("$0.50  redteam:red-team: Attack: inputs", self.ops("cost", "--session", "s-cost").stdout)
+
+    def test_a_long_session_counts_by_the_day_it_spent(self):
+        # the report counted sessions by when they started, and so left out the long ones: 68 of them in one week (the
+        # architect's review of #105, R6.C3)
+        days = {"2026-12-10": 50.0, "2026-12-20": 3.0, "2026-12-21": 4.0}
+        long = {"id": "s-long", "started": "2026-12-10T08:00:00Z", "updated": "2026-12-21T09:00:00Z", "cost_usd": 57.0,
+                "cost_days": days, "models": {"claude-opus-5-6": 9}, "subagents": [
+                    {"agent_type": "redteam:fixer", "cost_usd": 9.0, "cost_days": {"2026-12-10": 7.0, "2026-12-20": 2.0}}]}
+        ended = dict(long, id="s-ended", updated="2026-12-11T09:00:00Z")
+        before = {"id": "s-before", "started": "2026-12-10T08:00:00Z", "updated": "2026-12-21T09:00:00Z",
+                  "models": {"claude-opus-5-6": 1}, "tokens": {"output": 100}}  # traced by an older agentops
+        event = {"type": "cost.run", "data": {"technique": "fuzz", "usd": 2}}
+        r = costs.report([long, ended, before], [dict(event, at="2026-12-20T10:00:00Z"), dict(event, at="2026-12-01T10:00:00Z")],
+                         "2026-12-20T00:00:00Z")
+        self.assertEqual((r["sessions_usd"], r["agents_usd"], r["traces"], r["left_out"], len(r["runs"])), (7, 2, 1, 1, 1))
+        self.assertIn("**Not counted: 1 older sessions**", costs.report_text(r))
+        self.assertEqual(costs.report([long, ended], [])["total_usd"], 132)
+
+    def agent_hook(self, sid="s-cost", path=None, tool="Agent", **inp):
+        out = self.ops("hook", "agent", stdin=json.dumps({"session_id": sid, "tool_name": tool, "tool_input": inp,
+                                                          "transcript_path": path or ""})).stdout
+        return json.loads(out)["hookSpecificOutput"] if out else None
+
+    def test_a_run_past_its_limit_starts_no_new_agent(self):
+        # #89's red team was estimated at $15 to $30 and came to about $119: nothing stopped it
+        path = self.priced_session(usd=100, now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.assertIsNone(self.agent_hook(path=path))  # no limit set: never in the way
+        self.ops("budget", "start", "--limit", "3", "--for", "redteam", "--session", "s-cost")
+        os.utime(path)
+        self.assertIsNone(self.agent_hook(path=path))  # what was spent before the run doesn't count
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)
+        self.priced_session(usd=1.0, now=later)
+        self.assertIsNone(self.agent_hook(path=path))
+        self.priced_session(usd=1.7, now=later)
+        note = self.agent_hook(path=path)
+        self.assertNotIn("permissionDecision", note)
+        self.assertIn("$2.55 of its $3.00 limit", note["additionalContext"])
+        self.priced_session(usd=2.0, now=later)
+        no = self.agent_hook(path=path)
+        self.assertEqual(no["permissionDecision"], "deny")
+        self.assertIn("this redteam run has spent $3.00 of its $3.00 limit at API list prices (the session $2.00, its "
+                      "agents $1.00)", no["permissionDecisionReason"])
+        self.assertIn("budget raise --limit", no["permissionDecisionReason"])
+        self.assertRegex(no["permissionDecisionReason"], r"limit at API.*, opened \d+ \w+ at \d+:\d\d [AP]M\. If that run is "
+                                                         r"already finished, close it")
+        # a message that starts a finished agent again is held too (#89's session went on that way), and no other message
+        agent = os.path.join(path[:-len(".jsonl")], "subagents", "agent-1.jsonl")
+
+        def says(*tools):
+            with open(agent, "a") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {
+                    "id": "x", "content": [{"type": "tool_use", "name": t} for t in tools]}}) + "\n{\"type\": \"user\"}\n")
+        for tools, held in (((), True), (("Bash",), False), (("SubagentHandback",), True)):
+            says(*tools)
+            for to in ("1", "1 [3fa9c1]"):
+                got = self.agent_hook(path=path, tool="SendMessage", to=to, message="go on")
+                self.assertEqual(bool(got) and got.get("permissionDecision") == "deny", held, (tools, to))
+        for to in ("local_1", "main", "", None):
+            self.assertIsNone(self.agent_hook(path=path, tool="SendMessage", to=to, message="hello"), to)
+        self.assertIsNone(self.agent_hook(sid="another", path=path))  # one session's limit holds no other
+        r = self.ops("budget", "--session", "s-cost", check=False)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("$1.00  redteam:red-team: Attack: inputs", r.stdout)
+        # raised on the user's word, it goes on; stopped, the run's cost is kept for the report
+        self.assertNotEqual(self.ops("budget", "raise", "--limit", "2", "--session", "s-cost", check=False).returncode, 0)
+        self.ops("budget", "raise", "--limit", "10", "--session", "s-cost")
+        self.assertIsNone(self.agent_hook(path=path))
+        self.assertIn("limit closed", self.ops("budget", "stop", "--session", "s-cost").stdout)
+        self.assertIsNone(self.agent_hook(path=path))
+        run = json.loads(self.ops("cost", "--json").stdout)["runs"]
+        self.assertEqual([(x["technique"], x["usd"], x["limit_usd"], x["raised"], x["agents"]) for x in run],
+                         [("redteam", 3.0, 10.0, 1, 1)])
+        self.assertIn("| redteam |", self.ops("cost").stdout)
+
+    def test_budget_refuses_what_makes_no_sense(self):
+        self.priced_session()
+        for args in (("start", "--for", "fuzz"), ("start", "--limit", "0"), ("raise", "--limit", "5"), ("stop",), ()):
+            self.assertNotEqual(self.ops("budget", *args, "--session", "s-cost", check=False).returncode, 0, args)
+        self.ops("budget", "start", "--limit", "5", "--session", "s-cost")
+        r = self.ops("budget", "start", "--limit", "50", "--session", "s-cost", check=False)
+        self.assertIn("a limit is already open", r.stderr)
+        self.assertIn("no transcript", self.ops("budget", "--session", "nobody", check=False).stderr)
+
+    def test_a_broken_limit_or_transcript_stops_no_agent(self):
+        path = self.priced_session()
+        self.ops("budget", "start", "--limit", "5", "--session", "s-cost")
+        self.assertIsNone(self.agent_hook(path=os.path.join(self.tmp, "gone.jsonl")))
+        with open(os.path.join(self.home, ".agentops", "budgets", "s-cost.json"), "w") as f:
+            f.write("{")
+        self.assertIsNone(self.agent_hook(path=path))
+        self.assertEqual(self.ops("hook", "agent", stdin="not json").stdout, "")
 
     def test_metrics_from_traces_and_events(self):
         self.ops("trace", "--transcript", self.write_session("s-3"), "--cwd", self.tmp)

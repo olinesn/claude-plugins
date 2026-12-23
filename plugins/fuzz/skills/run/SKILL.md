@@ -40,6 +40,16 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
 Pick 1–3 functions in the target, following "What to target" in `properties.md`. Where the bugs would be in a **series of calls** rather than in one call (save, restore, change and restore again; a cache; undo), pick the object and test it with a state machine instead ("Stateful tests" in `properties.md`). Write the properties in `tests/test_<module>_properties.py`, using the catalog, and **generators that look like real data**, paths and names above all. Show the user each property as one sentence: the rule, not the code.
 
+**Agree a spending limit with the estimate.** Suggest one in dollars at API list prices (a subscription pays in usage limits instead): a session that fuzzed one hook, from the properties to two pull requests, cost about $28, so $30 when you have nothing better to go by. If nobody is there to answer, use $30 and say so. Then, when `agentops` is installed, set it:
+
+```bash
+A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
+A=${A:-$(ls -dt ~/.claude/plugins/synced/*/agentops*/ 2>/dev/null | head -1)}   # synced from claude.ai
+python3 "${A}skills/ops/scripts/agentops.py" budget start --limit <dollars> --for fuzz
+```
+
+Past the limit the hook refuses to start another agent, but most of this work runs in your own session, which it can't stop. So check it yourself before steps 3 and 4, and before each fix or new round of properties: `budget` alone prints what is spent, and exits 3 once the limit is reached. **Then stop and ask the user**: what the run has found, what is left, and about what that would cost. Only on their word run `budget raise --limit <dollars>`. When the work is done, `budget stop` closes it and records the cost: give its first line in your report. Without agentops, say that nothing measures the cost.
+
 ## 2. Check that CI can carry them
 
 ```bash

@@ -53,7 +53,17 @@ It copies the repo into N workspaces and runs the tests in all of them at once, 
   - If it is the project's own failure, stop and tell the user.
   - If a few tests are timing-sensitive under load, try fewer `--jobs` first. Otherwise exclude those tests (`--deselect`) and say which ones you excluded.
 - **Canary PROBLEM:** the tests pass with the target emptied, so they don't exercise this file, or they import an installed copy. Fix the test selection before going on.
-- **Budget:** about the number of mutants × median seconds ÷ jobs. Tell the user the estimate.
+- **Time:** about the number of mutants × median seconds ÷ jobs. Tell the user the estimate.
+
+**Agree a spending limit with the estimate.** Suggest one in dollars at API list prices (a subscription pays in usage limits instead): a session that mutation-tested one file and wrote the missing tests cost about $7, so $15 when you have nothing better to go by. If nobody is there to answer, use $15 and say so. Then, when `agentops` is installed, set it:
+
+```bash
+A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
+A=${A:-$(ls -dt ~/.claude/plugins/synced/*/agentops*/ 2>/dev/null | head -1)}   # synced from claude.ai
+python3 "${A}skills/ops/scripts/agentops.py" budget start --limit <dollars> --for mutation
+```
+
+Past the limit the hook refuses to start another agent, but most of this work runs in your own session, which it can't stop. So check it yourself before each `run`, and before you write tests for the survivors: `budget` alone prints what is spent, and exits 3 once the limit is reached. **Then stop and ask the user**: what the run has found, what is left, and about what that would cost. Only on their word run `budget raise --limit <dollars>`. When the work is done, `budget stop` closes it and records the cost: give its first line in your report. Without agentops, say that nothing measures the cost.
 
 ## 3. Write the mutants
 
