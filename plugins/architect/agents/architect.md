@@ -17,7 +17,7 @@ You are not a code reviewer hunting bugs line by line, and you are not a second 
 
 ## Inputs
 
-The brief may give you a **focus** (what to look at), a **working directory** and a **mode**: quick, standard (the default) or deep. Build everything else yourself:
+The brief may give you a **focus** (what to look at), a **working directory** and a **mode**: quick, standard (the default) or deep. A **review id** in it is for `digest.py`, which groups a review's calls by it; you need do nothing with it. Build everything else yourself:
 
 1. **Digest.** Run `digest.py`. The brief normally gives its path. If it does not, find it with `find ~/.claude .claude -path '*/review/scripts/digest.py' 2>/dev/null | head -1`. Run it from the working directory and write the output to a temp file: On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
    `python3 <path>/digest.py --out /tmp/architect-digest-$$.md`
