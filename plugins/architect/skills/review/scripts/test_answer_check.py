@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests for answer_check.py, the hook that holds a review's record until each finding is answered by id.
 Run: python3 test_answer_check.py"""
-import base64, json, os, subprocess, sys, tempfile, time, unittest
+import base64, json, os, shutil, subprocess, sys, tempfile, time, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -620,6 +621,46 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(bash, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
         stop = [h["command"] for g in hooks.get("Stop", []) for h in g["hooks"]]
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
+
+
+class FindAgentops(unittest.TestCase):
+    """answer_check finds agentops.py installed, or synced from the claude.ai account."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home)
+        env = {k: v for k, v in os.environ.items() if k not in ("ARCHITECT_AGENTOPS", "CLAUDE_CONFIG_DIR")}
+        patch = mock.patch.dict(os.environ, dict(env, HOME=self.home, USERPROFILE=self.home), clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def copy(self, version, *folder):
+        top = os.path.join(self.home, ".claude", "plugins", *folder)
+        os.makedirs(os.path.join(top, ".claude-plugin"))
+        os.makedirs(os.path.join(top, "skills", "ops", "scripts"))
+        with open(os.path.join(top, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"name": "agentops", "version": version}, f)
+        script = os.path.join(top, "skills", "ops", "scripts", "agentops.py")
+        open(script, "w").close()
+        return script
+
+    def test_a_synced_copy_is_found_and_the_newest_wins(self):
+        self.assertIsNone(answer_check.agentops_script())
+        self.copy("0.1.9", "synced", "b1", "agentops")
+        newer = self.copy("0.1.30", "synced", "b1", "agentops~g2")
+        self.assertEqual(answer_check.agentops_script(), newer)
+
+    def test_an_installed_copy_takes_its_place(self):
+        self.copy("0.1.30", "synced", "b1", "agentops")
+        installed = self.copy("0.1.2", "cache", "tools", "agentops", "0.1.2")
+        self.assertEqual(answer_check.agentops_script(), installed)
+
+    def test_the_skills_own_recording_command_is_still_seen_as_one(self):
+        with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
+            fenced = f.read().split("```")[1::2]
+        block = next(x for x in fenced if "event review.run --data-file" in x)
+        self.assertIn("plugins/synced/", block)
+        self.assertTrue(answer_check.would_record(block))
 
 
 class Audit(unittest.TestCase):

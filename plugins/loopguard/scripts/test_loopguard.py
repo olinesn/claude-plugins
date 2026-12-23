@@ -54,6 +54,39 @@ PYTEST_FAIL = ("Exit code 1\n.F\nFAILED tests/test_calc.py::test_divide - ZeroDi
                "1 failed, 1 passed in 0.02s")
 
 
+class FindAgentops(unittest.TestCase):
+    """L finds agentops.py installed, or synced from the claude.ai account."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home)
+        env = {k: v for k, v in os.environ.items() if k not in ("LOOPGUARD_AGENTOPS", "CLAUDE_CONFIG_DIR")}
+        patch = mock.patch.dict(os.environ, dict(env, HOME=self.home, USERPROFILE=self.home), clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def copy(self, version, *folder):
+        top = os.path.join(self.home, ".claude", "plugins", *folder)
+        os.makedirs(os.path.join(top, ".claude-plugin"))
+        os.makedirs(os.path.join(top, "skills", "ops", "scripts"))
+        with open(os.path.join(top, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"name": "agentops", "version": version}, f)
+        script = os.path.join(top, "skills", "ops", "scripts", "agentops.py")
+        open(script, "w").close()
+        return script
+
+    def test_a_synced_copy_is_found_and_the_newest_wins(self):
+        self.assertIsNone(L.agentops_script())
+        self.copy("0.1.9", "synced", "b1", "agentops")
+        newer = self.copy("0.1.30", "synced", "b1", "agentops~g2")
+        self.assertEqual(L.agentops_script(), newer)
+
+    def test_an_installed_copy_takes_its_place(self):
+        self.copy("0.1.30", "synced", "b1", "agentops")
+        installed = self.copy("0.1.2", "cache", "tools", "agentops", "0.1.2")
+        self.assertEqual(L.agentops_script(), installed)
+
+
 class Parsing(unittest.TestCase):
     def key(self, cmd):
         return L.parse_command(cmd, "/home/user/proj", HOME)["key"]
@@ -985,6 +1018,18 @@ class Setup(unittest.TestCase):
         with open(guide, "w") as f:
             f.write("a guide with no such row\n")
         self.assertEqual(L.model_advice(self.tmp), L.MODEL_ADVICE)
+
+    def test_the_model_advice_follows_a_synced_architects_guide(self):
+        cache = os.path.join(self.tmp, "plugins", "cache")
+        for folder, version, advice in (("architect", "0.1.9", "Old advice"), ("architect~g2", "0.1.30", "New advice")):
+            top = os.path.join(self.tmp, "plugins", "synced", "b1", folder)
+            os.makedirs(os.path.join(top, ".claude-plugin"))
+            os.makedirs(os.path.join(top, "skills", "review"))
+            with open(os.path.join(top, ".claude-plugin", "plugin.json"), "w") as f:
+                json.dump({"name": "architect", "version": version}, f)
+            with open(os.path.join(top, "skills", "review", "model-guide.md"), "w") as f:
+                f.write(f"| Debugging after two or three failed tries | {advice} | Going around in circles |\n")
+        self.assertEqual(L.model_advice(cache), "New advice")
 
     def test_the_model_advice_copy_matches_this_repos_guide(self):
         here = os.path.join(HERE, "..", "..", "architect", "skills", "review", "model-guide.md")

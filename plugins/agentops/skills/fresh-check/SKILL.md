@@ -24,7 +24,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 1. **Make a marker**, unique to this run: `echo "fsc-$(date -u +%Y%m%d-%H%M)-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n')"`.
 
 2. **Start the fresh session** with `create_session`:
-   - `source_url`: `https://github.com/olinesn/agent-registry`. With the registry as its repository, the environment's setup script installs the newest plugins and runs `agentops init`, so the session records to the registry and pushes its trace at the end of each turn. No approval is needed.
+   - `source_url`: `https://github.com/olinesn/agent-registry`. With the registry as its repository, the session gets the newest plugins (synced from claude.ai, or installed by the environment's setup script) and the setup script runs `agentops init`, so the session records to the registry and pushes its trace at the end of each turn. No approval is needed.
    - `model`: `claude-opus-5-6`, at `effort`: `high`. That is what the owner's app sessions run on, and the bugs this catches were behavioural.
    - `title`: `Fresh-session check (automated): two quick architect reviews`, `tags`: `["fresh-session-check"]`.
    - `prompt`: exactly this, with your marker:

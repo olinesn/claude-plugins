@@ -44,11 +44,11 @@
 
 Once per batch of merges (pull requests the owner merges within about an hour of each other), not after each one:
 
-- **If a merged pull request bumped a plugin's version:** change the date on the first line of the Default cloud environment's setup script (`# plugin refresh: 2026-12-11d`: the day's date, with a letter after it from the second change of the day on), using `update_environment`, which the owner approves. New cloud sessions then install the latest plugins; containers that are already running keep the ones they have.
+- **Cloud sessions:** a plugin that syncs from the owner's claude.ai account needs nothing after a merge. Only if a merged pull request bumped a plugin that the Default cloud environment's setup script still installs (its `for p in ...` line), change the date on the script's first line (`# plugin refresh: 2026-12-11d`: the day's date, with a letter after it from the second change of the day on), using `update_environment`, which the owner approves. New cloud sessions then install the latest; containers that are already running keep the ones they have.
 - **Give the owner the Mac update commands**, once, with an `update` line for each plugin whose version changed, then say that no relaunch is needed: desktop sessions, open ones included, pick up the new versions by themselves, and a terminal session needs `/reload-plugins` or a new session:
   ```bash
   claude plugin marketplace update olinesn-tools
   claude plugin update <plugin>@olinesn-tools
   ```
-- **Check a fresh session**, once new cloud sessions install the new versions: run `/agentops:fresh-check`, and report PASS, or each FAIL line with its evidence. Until an agentops with that skill is installed, follow `plugins/agentops/skills/fresh-check/SKILL.md` from this repo instead.
+- **Check a fresh session**, once new cloud sessions get the new versions: run `/agentops:fresh-check`, and report PASS, or each FAIL line with its evidence. Until an agentops with that skill is installed, follow `plugins/agentops/skills/fresh-check/SKILL.md` from this repo instead.
 - **Batch follow-up fixes:** fixes that come up within the same hour go into one pull request, so a batch costs one round of these chores.

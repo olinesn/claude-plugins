@@ -994,12 +994,28 @@ MODEL_ADVICE = "Fable 5.2 at High, or Opus 5.6 at Max"  # a copy of the guide's 
 
 def model_advice(cache=None):
     """The model guide's advice for "Debugging after two or three failed tries", from the newest architect
-    installed, so the note keeps up when the guide changes; the copy above when there is none."""
+    installed, or else synced from the claude.ai account, so the note keeps up when the guide changes; the copy
+    above when there is neither."""
     cache = cache or os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache")
-    found = glob.glob(os.path.join(cache, "*", "architect", "*", "skills", "review", "model-guide.md"))
+    tail = ("skills", "review", "model-guide.md")
+    found = glob.glob(os.path.join(cache, "*", "architect", "*", *tail))
+
+    def number(v):
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
 
     def version(p):  # <cache>/<marketplace>/architect/<version>/skills/review/model-guide.md
-        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", p.split(os.sep)[-4])]
+        return number(p.split(os.sep)[-4])
+    if not found:  # <plugins>/synced/<bucket>/architect[~g<generation>]/, its version in its plugin.json
+        synced = os.path.join(os.path.dirname(cache), "synced")
+        found = [p for name in ("architect", "architect~g*") for p in glob.glob(os.path.join(synced, "*", name, *tail))]
+
+        def version(p):
+            top = os.path.dirname(os.path.dirname(os.path.dirname(p)))
+            try:
+                with open(os.path.join(top, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                    return number(str(json.load(f).get("version")))
+            except (OSError, ValueError, AttributeError):
+                return []
     for p in sorted(found, key=version, reverse=True)[:1]:
         try:
             with open(p, encoding="utf-8") as f:
@@ -1099,16 +1115,34 @@ def signature(alarm):
 
 
 def agentops_script():
-    p = os.environ.get("LOOPGUARD_AGENTOPS")
-    if p:
+    """agentops.py, from the newest agentops plugin installed, or else the newest synced from the claude.ai account
+    (plugins/synced/<bucket>/agentops, or agentops~g<generation>); None when there is neither."""
+    if os.environ.get("LOOPGUARD_AGENTOPS"):
+        p = os.environ["LOOPGUARD_AGENTOPS"]
         return p if os.path.isfile(p) else None
-    found = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache", "*", "agentops", "*",
-                                   "skills", "ops", "scripts", "agentops.py"))
+    plugins = os.path.join(os.path.expanduser("~"), ".claude", "plugins")
+    tail = ("skills", "ops", "scripts", "agentops.py")
 
-    def version(p):
-        v = p.split(os.sep)[-5]
+    def number(v):
         return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
-    return max(found, key=version) if found else None
+
+    found = glob.glob(os.path.join(plugins, "cache", "*", "agentops", "*", *tail))
+    if found:
+        return max(found, key=lambda p: number(p.split(os.sep)[-5]))
+
+    def synced_version(p):
+        try:
+            top = p
+            for _ in tail:
+                top = os.path.dirname(top)
+            with open(os.path.join(top, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                return number(str(json.load(f).get("version")))
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    found = [p for name in ("agentops", "agentops~g*")
+             for p in glob.glob(os.path.join(plugins, "synced", "*", name, *tail))]
+    return max(found, key=synced_version) if found else None
 
 
 def record(etype, data, session):

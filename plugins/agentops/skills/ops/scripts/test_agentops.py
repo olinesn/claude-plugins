@@ -738,6 +738,18 @@ class AgentOps(unittest.TestCase):
                              {"agentops@tools": "9", "redteam@tools": "0.1.10", "fuzz@synced": "0.1.4"})
         self.assertIn("fuzz@synced@0.1.4", self.ops("doctor").stdout)
 
+    def test_a_synced_plugin_in_its_generations_folder_is_counted(self):
+        # as on a Mac on 23 December 2026: the manifest says generation 2 and the copy is in fuzz~g2
+        self.sync_plugin("fuzz", "0.1.5")
+        d = os.path.join(self.home, ".claude", "plugins", "synced", "ebb491f4_3cb5be5a")
+        os.rename(os.path.join(d, "fuzz"), os.path.join(d, "fuzz~g2"))
+        with open(os.path.join(d, "manifest.json")) as f:
+            m = json.load(f)
+        m["plugins"][0]["generation"] = 2
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        self.assertIn("fuzz@synced@0.1.5", self.ops("doctor", check=False).stdout)
+
     def repo_dir(self, name, url=None):
         # a working copy whose origin is github.com/<name>, or url (never fetched: only its URL is read)
         d = os.path.join(self.tmp, "work", name.replace("/", "_") + ("-url" if url else ""))

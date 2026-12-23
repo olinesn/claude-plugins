@@ -14,6 +14,8 @@ Then, once per machine:
 python3 ~/.claude/plugins/cache/olinesn-tools/agentops/*/skills/ops/scripts/agentops.py init --remote https://github.com/olinesn/agent-registry
 ```
 
+A copy synced from your claude.ai account is in `~/.claude/plugins/synced/*/agentops*/` instead. A cloud environment's setup script runs before synced plugins arrive, so there run `init` from a clone of this repository, such as the marketplace's in `~/.claude/plugins/marketplaces/olinesn-tools/plugins/agentops/`.
+
 ## The pieces
 
 | Piece | What it does | Where it lives in the registry repo |
