@@ -411,6 +411,15 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(out["summary"]["reviews"], 1)
         self.assertNotIn(test_id, [x["id"] for x in out["reviews"]])
 
+    def test_reviews_keep_a_follow_up_saved_before_the_review_it_answers(self):
+        # 22 December: review 1's record was held to the turn's end, so review 2's follow-up was saved first and
+        # `agentops reviews` showed R1.T1 as never looked at
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-held")
+        self.record_review(env, [], [("R1.T1", "still open")])
+        self.record_review(env, [self.finding("R1.T1", "adopt", "atomic replace drops hard links")])
+        out = json.loads(self.ops("reviews", "--json").stdout)["reviews"]
+        self.assertEqual([[x["outcome"] for x in r["findings"]] for r in out], [["still open"], []])
+
     def test_reviews_follow_up_only_earlier_reviews_of_a_known_session(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-4")
         f = self.finding
