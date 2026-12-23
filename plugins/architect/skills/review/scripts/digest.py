@@ -33,7 +33,7 @@ record once the arbiter has reported: for the reports the latest --arbiter run j
 session saw the key (in a tool's output) after the audit's reviewers started (an arbiter run again after it, say), the
 arbiter's digest warns at the top that the audit is no longer blind.
 """
-import base64, binascii, hashlib, json, os, re, shlex, sys, glob, argparse, tempfile, textwrap
+import base64, binascii, hashlib, json, os, re, shlex, sys, glob, argparse, tempfile
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -749,29 +749,35 @@ NOTIFIED = re.compile(r"<result>(.*)(?:</result>|\Z)", re.S)
 FOOTER = re.compile(r"\s*(?:\nagentId: [^\n]*)?\s*<usage>(?:(?!<usage>).)*</usage>\s*$", re.S)
 
 
-# a hand-back message: its tag (the app may put a bracketed label before it), notes, the app's frame line, the report
-# with every line indented, and the closing tag. The frame is the last line at column zero that opens with
-# "[Subagent hand-back]": the app indents the report so that none inside it can be
-HANDED_BACK = re.compile(r"\A\s*(?:\[[^\]\n]{1,80}\][ \t]*)?<agent-message\b[^>]*>")
-FRAME = re.compile(r"(?m)^\[Subagent hand-back\][^\n]*(?:\n|\Z)")
+# a hand-back message's tag (a bracketed label can come before it). Inside the message, and in an Agent result the
+# app writes today, the report is framed: any notes, the app's frame line ("[Subagent hand-back] The text below is
+# the final report …"), then the report, every line but the frame indented by two spaces, so a frame-like line in a
+# note or the report can't be at column zero
+HANDED_BACK = re.compile(r"\A\s*(?:\[[^\]\n]{1,80}\][ \t]*)?<agent-message\b[^>]*>\n?")
 
 
 def report_body(text):
     """A judged report without the task notification it arrived in: the notification's summary names the
     reviewer's call (Agent "<its description>" finished) and its usage says how long it ran, either of which can say
     which reviewer wrote it. A foreground reviewer's result ends the same way, with its agent id and a usage footer
-    (tokens, tool calls, run time), which go too. So does a hand-back message's wrapper (its tag, the app's frame
-    and the indent it adds): a report taken from the result's handbackReport, or from the outside opinion's output,
-    has none, so the wrapper would say how, and so when, a report came back, or which is the outside opinion's.
-    Every report, whichever way it came, is shown as its writer wrote it."""
+    (tokens, tool calls, run time), which go too. So do a hand-back message's tag and the app's frame (its notes,
+    frame line and the indent it adds): a report taken from the result's handbackReport, or from the outside
+    opinion's output, has none, so they would say how, and so when, a report came back, or which is the outside
+    opinion's. Every report, whichever way it came, is shown as its writer wrote it."""
     m, tag = None, HANDED_BACK.match(text)
     if "<task-notification>" in text[:400]:
         m = re.search(r"<result>(.*)</result>", text, re.S) or NOTIFIED.search(text)
     elif tag:
         text = re.sub(r"\n?</agent-message>\s*\Z", "", text[tag.end():])
-        frame = list(FRAME.finditer(text))
-        text = text[frame[-1].end():] if frame else text
-    return textwrap.dedent(FOOTER.sub("", m.group(1).strip() if m else text))
+    lines = FOOTER.sub("", m.group(1) if m else text).split("\n")
+    frame = [i for i, line in enumerate(lines) if line.startswith("[Subagent hand-back]")]
+    # a hand-back message is framed; other text only where the frame is its one line at column zero, as the app
+    # writes it, so a report that quotes the frame stays whole
+    if frame and (tag or sum(bool(line.strip()) and not line.startswith("  ") for line in lines) == 1):
+        lines = lines[frame[-1] + 1:]
+        if all(line.startswith("  ") or not line.strip() for line in lines):
+            lines = [line[2:] for line in lines]
+    return "\n".join(lines)
 
 
 def secrets(calls):
