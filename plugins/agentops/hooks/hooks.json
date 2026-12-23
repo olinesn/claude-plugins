@@ -1,5 +1,5 @@
 {
-  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open; tell the user when a terminal session started before a plugin's last update; when a session has set a spending limit for a run (agentops budget), refuse to start another agent, or a finished one again, once the limit is spent",
+  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open; tell the user when a terminal session started before a plugin's last update; when a session has set a spending limit for a run (agentops budget), refuse to start another agent, or a finished one again, once the limit is spent, and hold one back while the agents at work could take the run past it",
   "hooks": {
     "Stop": [
       {
