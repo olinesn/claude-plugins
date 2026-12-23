@@ -15,7 +15,7 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
 - **Out:** the directory where your findings go.
 - **Claims:** the command for the list you share with the other attackers, when your brief gives one (see step 3).
 - **Test command:** how this project runs its tests.
-- **Known** (in a later round): a file of verdicts from the rounds before. Don't report a break listed there again, or another way to trigger it; one that a fix has brought back is new.
+- **Known** (in a later round): the verdicts of the rounds before, one file for each. Don't report again a break that is `confirmed`, `duplicate` or `needs-human` there, or another way to trigger it; one that a fix has brought back is new. A `rejected` one is open: its `reason` says what was wrong with the proof, so report it only with a proof that answers that.
 - **Budget:** at most the number of findings it gives, usually 5. One proven break of a serious promise is worth more than five cosmetic ones.
 
 ## Lenses
@@ -35,6 +35,7 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
    ```
    - **Claimed:** go on and prove it. When it's proven, `proven <claim> --finding <your finding's id>`. When it holds up after all, `drop <claim> --why "<why it holds>"`, so nobody tries it again.
    - **Refused (exit 3):** it prints who has a claim there, and on what. If yours has the same root cause, leave it, even if your lens reaches it another way, and go on to your next idea. If it's a different cause in the same place, claim it again with `--not <the ids it prints> --new "<what makes it different>"`: one function can hold several bugs. If it refuses again, somebody has claimed something there since: read that one too.
+   - **Any other failure of the command:** carry on without it, and say so in your summary with what it printed.
    - Read the code and form your own ideas first. The list is for checking an idea you have, not for getting one, and it says nothing about where bugs aren't.
    - One claim, and one finding, for each root cause: two ways to trigger the same mistake are one finding, so name the second way in it.
 4. **Prove it.** Write a test in the project's own framework, naming and location (`tests/test_*.py` for pytest, `tests/test-*.mjs` or `*.test.js` for Node, `*_test.go` for Go: copy what the repo's existing tests do) that drives the code through its real entry points and **fails on the current code**, with an assertion that names the broken promise. Run it and watch it fail. Run it twice more to make sure it fails every time. A finding with no reproducer that fails is not a finding.

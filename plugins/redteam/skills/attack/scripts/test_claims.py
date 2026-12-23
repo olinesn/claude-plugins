@@ -108,7 +108,7 @@ class Claims(unittest.TestCase):
             agent = f.read()
         with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
             skill = f.read()
-        self.assertIn("\nClaims: python3 ${CLAUDE_SKILL_DIR}/scripts/claims.py <out>/claims\n", skill)
+        self.assertIn('\nClaims: python3 "${CLAUDE_SKILL_DIR}/scripts/claims.py" "<out>/claims"\n', skill)
         for command in ("claim --lens <your lens> --at <file>:<function> --cause", "proven <claim> --finding",
                         "drop <claim> --why", "--not <the ids it prints> --new"):
             self.assertIn(command, agent)
