@@ -785,6 +785,129 @@ WRAP_UP = re.compile(r"\b(archiv(e|ing) (this|the) session|(this |the )?session 
                      r"(work|task|everything) is (done|complete|finished)", re.I)
 
 
+# ---------------------------------------------------------------- sessions behind on plugin updates
+
+# A session loads its plugins when its process starts, and keeps those versions until the process ends.
+
+def alive(pid):
+    if os.name == "nt":  # os.kill(pid, 0) on Windows sends the process a Ctrl+C
+        import ctypes
+        k = ctypes.windll.kernel32
+        handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(handle, ctypes.byref(code))
+        k.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def open_sessions():
+    """The sessions running on this machine, from Claude Code's own record of them
+    (~/.claude/sessions/<pid>.json). Not a documented format: whatever doesn't look as expected is left out."""
+    out = []
+    for path in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(s, dict) and type(s.get("pid")) is int and s["pid"] > 0
+                and isinstance(s.get("startedAt"), (int, float)) and alive(s["pid"])):
+            out.append(s)
+    return out
+
+
+def plugin_updates():
+    """[(name, version, when in seconds since 1970)] of each plugin installed for the user: its last install or
+    update."""
+    d = read_json(os.path.expanduser("~/.claude/plugins/installed_plugins.json"), {}) or {}
+    out = []
+    for key, installs in sorted((d.get("plugins") or {}).items()):
+        for i in installs or []:
+            if i.get("scope", "user") != "user":
+                continue  # a project's own plugin: other sessions never had it
+            try:
+                at = dt.datetime.fromisoformat(str(i.get("lastUpdated")).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            out.append((key.partition("@")[0], i.get("version"), at.timestamp()))
+    return out
+
+
+def behind(session, updates):
+    """The updates that came after the session's process started, so it doesn't run them."""
+    return [u for u in updates if u[2] > session["startedAt"] / 1000]
+
+
+def versions(updates):
+    return ", ".join(f"{n} {v}" for n, v, _ in updates)
+
+
+def session_label(s):
+    return str(s.get("name") or s.get("sessionId") or s["pid"])
+
+
+def told(key, newest):
+    """True, and remembered, when `newest` is later than any update already told of under this key."""
+    path = os.path.join(HOME, "stale", re.sub(r"[^\w.-]", "_", key))
+    try:
+        with open(path) as f:
+            seen = float(f.read())
+    except (OSError, ValueError):
+        seen = 0.0
+    if newest <= seen:
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(repr(newest))
+    return True
+
+
+def stale_notice(sid, shown=5):
+    """What to tell the user about plugin updates that open sessions don't run yet, or None. Each session says its
+    own and the other sessions' once per update: a machine-wide "already said" would be used up by whichever
+    session prompted first, a headless one the user never reads included."""
+    updates = plugin_updates()
+    mine, others = [], []
+    for s in open_sessions():
+        missed = behind(s, updates)
+        if not missed:
+            continue
+        if sid and s.get("sessionId") == sid:
+            mine = missed
+        else:
+            others.append((s, missed))
+    out = []
+    if mine and told(f"own-{sid}", max(u[2] for u in mine)):
+        out.append("this session started before these plugin updates, so it still runs the older versions: "
+                   f"{versions(mine)}. Start a new session to use them (the app needn't be relaunched).")
+    if others and told(f"others-{sid}", max(u[2] for _, missed in others for u in missed)):
+        names = [session_label(s) for s, _ in others]
+        more = f", and {len(names) - shown} more" if len(names) > shown else ""
+        out.append(f"{len(names)} other open session(s) also run older plugins: "
+                   f"{'; '.join(names[:shown])}{more}. `agentops stale` lists them all.")
+    return "agentops: " + " ".join(out) if out else None
+
+
+def cmd_stale(a):
+    updates = plugin_updates()
+    found = sorted(((s, m) for s in open_sessions() for m in [behind(s, updates)] if m),
+                   key=lambda x: x[0]["startedAt"])
+    if not found:
+        print("every open session started after the last plugin update")
+    for s, missed in found:
+        started = dt.datetime.fromtimestamp(s["startedAt"] / 1000).strftime("%b %d %I:%M %p")
+        print(f"{session_label(s)}  (started {started}): without {versions(missed)}")
+
+
 def remind_once(sid, kind):
     """True the first time for this session and kind, False after that."""
     d = os.path.join(HOME, "in-lab")
@@ -852,6 +975,18 @@ def cmd_hook(a):
         data = {}
     if not isinstance(data, dict):
         data = {}
+    if a.event == "prompt":  # needs no registry
+        try:
+            notice = stale_notice(data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+            if notice:
+                # systemMessage is the app's own line; an app that doesn't show it still gets it from the session
+                print(json.dumps({"systemMessage": notice, "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": f"Tell the user this in one short line, then answer them: {notice}"}}))
+        except Exception as e:
+            with open(log, "a") as f:
+                f.write(f"{iso()} prompt stale error: {type(e).__name__}: {e}\n")
+        return
     try:
         answer = in_lab_check(a.event, data)
         if answer:
@@ -2071,8 +2206,10 @@ def main():
     p.add_argument("--transcript", help="a transcript's path instead of a session id")
     p.set_defaults(fn=cmd_effort)
     p = sub.add_parser("hook")
-    p.add_argument("event", choices=("start", "stop", "end", "archive"))
+    p.add_argument("event", choices=("start", "stop", "end", "archive", "prompt"))
     p.set_defaults(fn=cmd_hook)
+    p = sub.add_parser("stale", help="open sessions on this machine that don't run the latest installed plugins")
+    p.set_defaults(fn=cmd_stale)
     p = sub.add_parser("policy", help="show or set the registry's rules (agentops.json)")
     p.add_argument("--trace-repos", nargs="+", help='repos whose sessions are traced: "owner/*", "owner/name", "none"')
     p.add_argument("--trace-all", action="store_true", help="trace every session (removes trace_repos)")

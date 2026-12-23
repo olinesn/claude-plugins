@@ -44,7 +44,7 @@
 Once per batch of merges (pull requests the owner merges within about an hour of each other), not after each one:
 
 - **If a merged pull request bumped a plugin's version:** change the date on the first line of the Default cloud environment's setup script (`# plugin refresh: 2026-12-11d`: the day's date, with a letter after it from the second change of the day on), using `update_environment`, which the owner approves. New cloud sessions then install the latest plugins; containers that are already running keep the ones they have.
-- **Give the owner the Mac update commands**, once, with an `update` line for each plugin whose version changed, then say to relaunch the Claude app:
+- **Give the owner the Mac update commands**, once, with an `update` line for each plugin whose version changed, then say that new sessions use the new versions (no relaunch of the app needed) and sessions already open keep the old ones:
   ```bash
   claude plugin marketplace update olinesn-tools
   claude plugin update <plugin>@olinesn-tools

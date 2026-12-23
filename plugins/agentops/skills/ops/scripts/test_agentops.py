@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import datetime as dt, glob, json, os, subprocess, sys, tempfile, textwrap, time, unittest
+import datetime as dt, glob, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -1457,6 +1457,90 @@ class AgentOps(unittest.TestCase):
 
 
 import re  # noqa: E402  (here, not in the import line above, so this file merges cleanly with other agentops changes)
+
+
+class StalePlugins(unittest.TestCase):
+    """Sessions whose process started before a plugin's last update still run the older version."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.sessions = os.path.join(self.tmp, ".claude", "sessions")
+        os.makedirs(self.sessions)
+        os.makedirs(os.path.join(self.tmp, ".claude", "plugins"))
+        self.env = dict(os.environ, HOME=self.tmp, USERPROFILE=self.tmp, PYTHONUTF8="1",
+                        AGENTOPS_HOME=os.path.join(self.tmp, ".agentops"))
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.live = []
+        self.addCleanup(lambda: [(p.kill(), p.wait()) for p in self.live])
+
+    def installed(self, **plugins):
+        """plugins: name=(version, minute of the hour its last update came)"""
+        d = {f"{n}@m": [{"scope": "user", "version": v, "lastUpdated": f"2026-12-23T10:{m:02d}:00.500Z"}]
+             for n, (v, m) in plugins.items()}
+        d["local@m"] = [{"scope": "project", "version": "9", "lastUpdated": "2026-12-23T10:59:00Z"}]
+        with open(os.path.join(self.tmp, ".claude", "plugins", "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": d}, f)
+
+    def session(self, sid, minute, name=None, pid=None):
+        if pid is None:
+            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            self.live.append(p)
+            pid = p.pid
+        started = dt.datetime(2026, 12, 23, 10, minute, tzinfo=dt.timezone.utc).timestamp()
+        with open(os.path.join(self.sessions, f"{pid}.json"), "w") as f:
+            json.dump({"pid": pid, "sessionId": sid, "startedAt": int(started * 1000), "name": name or sid,
+                       "kind": "interactive", "status": "idle"}, f)
+
+    def prompt(self, sid):
+        r = subprocess.run([sys.executable, TOOL, "hook", "prompt"], input=json.dumps({"session_id": sid}),
+                           capture_output=True, text=True, encoding="utf-8", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if not r.stdout:
+            return None
+        answer = json.loads(r.stdout)
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn(answer["systemMessage"], answer["hookSpecificOutput"]["additionalContext"])
+        return answer["systemMessage"]
+
+    def test_a_session_behind_is_told_once_per_update(self):
+        self.installed(agentops=("0.1.2", 20), fuzz=("0.1.0", 5))
+        self.session("old", 10)
+        said = self.prompt("old")
+        self.assertIn("agentops 0.1.2", said)
+        self.assertNotIn("fuzz", said)   # updated before it started
+        self.assertNotIn("local", said)  # a project's plugin
+        self.assertIsNone(self.prompt("old"))
+        self.installed(agentops=("0.1.3", 30), fuzz=("0.1.0", 5))
+        self.assertIn("agentops 0.1.3", self.prompt("old"))
+
+    def test_other_open_sessions_are_named_once_per_session(self):
+        self.installed(agentops=("0.1.2", 20))
+        self.session("new", 40)
+        self.session("newer", 45)
+        for k in range(7):
+            self.session(f"old{k}", 10, name=f"job {k}")
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.session("closed", 10, name="closed one", pid=gone.pid)
+        said = self.prompt("new")
+        self.assertIn("7 other open session(s)", said)
+        self.assertIn("and 2 more", said)
+        self.assertNotIn("this session", said)
+        self.assertNotIn("closed one", said)
+        self.assertIsNone(self.prompt("new"))  # already said in this session
+        self.assertIn("7 other open session(s)", self.prompt("newer"))  # one session's prompt doesn't use it up
+        r = subprocess.run([sys.executable, TOOL, "stale"], capture_output=True, text=True, encoding="utf-8",
+                           env=self.env)
+        self.assertEqual(r.stdout.count("without agentops 0.1.2"), 7, r.stdout + r.stderr)
+
+    def test_nothing_to_say(self):
+        self.assertIsNone(self.prompt("x"))  # no records at all
+        self.installed(agentops=("0.1.2", 20))
+        self.session("new", 40)
+        with open(os.path.join(self.sessions, "1.json"), "w") as f:
+            f.write("not json")
+        self.assertIsNone(self.prompt("new"))
 
 
 class LockTest(unittest.TestCase):

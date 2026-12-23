@@ -1,5 +1,5 @@
 {
-  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open",
+  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open; tell the user when this session or other open ones don't run the latest installed plugins",
   "hooks": {
     "Stop": [
       {
@@ -37,6 +37,18 @@
           {
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/in-lab.md\"",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook prompt",
             "timeout": 10,
             "onFailure": "continue"
           }
