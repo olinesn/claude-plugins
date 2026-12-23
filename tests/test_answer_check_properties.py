@@ -214,7 +214,8 @@ def run_wrapped(draw, inner):
 # shapes that hand the command to another shell as one quoted word (`eval $( ; )` quotes it twice: '…' in "…")
 QUOTING = {"bash -c", "sh -c", "zsh -lc", "eval", "ssh", "echo | sh", "printf | bash", "bash <<<", "tee then run",
            "eval $( ; )"}
-SPACED_PATH = re.compile(r"--data-file[= ]'[^']* [^']*'")  # a quoted path with a space in it
+SPACED_PATH = re.compile(r"(?:--data-file[= ]|\b[FS]=)'[^']* [^']*'")  # a quoted path with a space in it
+VAR_IN_QUOTES = re.compile(r'"\$\{?[FS]\b')  # a record path's variable in double quotes: "$F", "${F}", "$S/…"
 PATH_THEN_SEMICOLON = re.compile(r"--data-file[= ](?:'[^']*'|\"[^\"]*\"|[^\s;'\"]+);")
 
 
@@ -242,6 +243,8 @@ def pinned_in(inner, shape, quoting, by_file, known):
             known.add("fuzz-3")
         if shape == "eval $( ; )" and by_file and (quoting or SPACED_PATH.search(inner)):
             known.add("fuzz-7")  # quoted three levels deep: `eval "$(echo '…')"` is two, a path in quotes the third
+        if shape == "sh -c" and by_file and VAR_IN_QUOTES.search(inner):
+            known.add("fuzz-8")  # `sh -c "…"` writes it \"\$F\"
         quoting.append(shape)
 
 
@@ -397,7 +400,7 @@ def test_a_command_that_records_is_held_while_its_ids_are_unanswered(data, ids):
     command, known = data.draw(recording_commands(ids))
     if "fuzz-6" not in known & OPEN_FINDINGS:  # fuzz-6, pinned below: the command isn't read as recording
         assert answer_check.would_record(command), command
-    if known & OPEN_FINDINGS:  # fuzz-2, 3, 4, 6, 7: pinned below; the record isn't found
+    if known & OPEN_FINDINGS:  # fuzz-2, 3, 4, 6, 7, 8: pinned below; the record isn't found
         return
     assert hook(command, unanswered_transcript(ids)) == set(ids), command
 
@@ -452,7 +455,14 @@ PINNED = {
     "fuzz-7": ['eval "$(echo ' + q(f"python3 agentops.py event review.run --data-file {q(PINNED_SPACED)}")
                + '; true)"',
                'eval "$(echo ' + q("bash -c " + q(f"python3 agentops.py event review.run --data-file {PINNED_RECORD}"))
+               + '; true)"',
+               'eval "$(echo ' + q(f"F={q(PINNED_SPACED)}; python3 agentops.py event review.run --data-file \"$F\"")
                + '; true)"'],
+    # fuzz-8: in `sh -c "…"`, a record path's variable in double quotes, written \"\$F\", isn't resolved: the `\`
+    # stays in the path. Found by exploring the red team's fix of fuzz-4 (seeds 601–606), which reads "$F" elsewhere.
+    "fuzz-8": ["sh -c " + dq(f'F={PINNED_RECORD}; python3 agentops.py event review.run --data-file "$F"'),
+               "sh -c " + dq(f'S={PINNED_RECORD.rsplit("/", 1)[0]} && python3 agentops.py event review.run '
+                             f'--data-file "$S/{PINNED_RECORD.rsplit("/", 1)[1]}"')],
 }
 
 
@@ -484,10 +494,18 @@ def test_a_recording_quoted_two_levels_deep_is_still_held():
         assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
 
 
+# fuzz-7 is accepted as a known gap for now (the owner, 22 December): kept pinned as the record, for a later fix.
 @pytest.mark.xfail("fuzz-7" in OPEN_FINDINGS, strict=True,
-                   reason="fuzz-7: a --data-file quoted three levels deep hides the record")
+                   reason="fuzz-7, a known gap: a --data-file quoted three levels deep hides the record")
 def test_a_record_quoted_three_levels_deep_is_still_held():
     for command in PINNED["fuzz-7"]:
+        assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
+
+
+@pytest.mark.xfail("fuzz-8" in OPEN_FINDINGS, strict=True,
+                   reason="fuzz-8: a record path's variable in double quotes inside sh -c \"…\" isn't resolved")
+def test_a_quoted_variable_path_inside_sh_c_is_read():
+    for command in PINNED["fuzz-8"]:
         assert hook(command, unanswered_transcript(["R1.C1"])) == {"R1.C1"}, command
 
 
