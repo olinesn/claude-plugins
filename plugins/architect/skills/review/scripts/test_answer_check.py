@@ -286,6 +286,18 @@ class AnswerCheck(unittest.TestCase):
                 self.assertTrue(answer_check.would_record(command))
                 self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
 
+    def test_a_word_with_another_kind_of_space_ends(self):
+        # the first version of the fuzz-3 fix split a quoted word again and again while it held --data-file and a
+        # space: a non-breaking one (U+00A0) never splits, and the hook never ended (the fuzz session's timing)
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import answer_check as a\n"
+                  "for s in ('\\u00a0', '\\u2003', '\\u3000', '\\x0b', '\\x0c', '\\r'):\n"
+                  "    for c in (f'python3 a.py event review.run \"x{s}--data-file\"',\n"
+                  "              f'bash -c \"python3 a.py event review.run --data-file{s}/tmp/r.json\"'):\n"
+                  "        a.would_record(c); a.records_in(c, '/tmp')\n"
+                  "print('done')")
+        r = subprocess.run([sys.executable, "-c", script, HERE], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "done", r.stderr)
+
     def test_a_case_inside_a_quoted_substitution_that_records_is_held(self):
         # fuzz-6 (21 December): the first case pattern's `)` closed the `$(`, so the recording inside went unseen
         rec = f"python3 agentops.py event review.run --data-file {self.file}"

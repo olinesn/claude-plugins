@@ -133,8 +133,12 @@ def data_files(command, cwd):
     words, i = shell_words(command), 0
     while i < len(words):  # a recording handed to another command as one word (`bash -c "… --data-file f"`,
         w = words[i]       # `ssh host '…'`), at any depth (`bash -c "bash -c \\"…\\""`)
-        if "--data-file" in w and any(c.isspace() for c in w):
-            words += shell_words(w)
+        # only the shell's own blanks split a word: one that holds another kind of space (U+00A0) comes back whole,
+        # and splitting it again and again never ended (the fuzz session's timing found it)
+        if "--data-file" in w and any(c in " \t\n" for c in w):
+            more = shell_words(w)
+            if more != [w]:
+                words += more
         i += 1
     loops = loop_values(command)
     out, sets = [], {}
