@@ -2556,15 +2556,15 @@ class BlindDigest(unittest.TestCase):
         for line in ("**The one change:** x", "**No change to the approach.**"):
             self.assertIn(line.removesuffix(" x") if sys.version_info >= (3, 9) else line[:20], mode)
             self.assertTrue(d.is_report(line))
-        # when to run it: the start of a session, the skill's description and the mode's own file name the three moments
+        # it is offered, never started by a session itself: the same in the start of a session, the skill's description
+        # and the mode's own file (a test on 18 past decisions, 23 December 2026, is why)
         with open(SESSION_START, encoding="utf-8") as f:
             start = f.read()
         said = re.search(r"^description: (.*)$", skill, re.M).group(1)
         for text in (start, said, mode):
-            self.assertRegex(text, r"(?i)without asking")
-            self.assertIn("each new piece of work", text)
-            for moment in (r"offer the user", r"brief another", r"first edit", r"small fixes, housekeeping,? or a way the user gave"):
-                self.assertRegex(text, moment)
+            self.assertRegex(text, r"without running it|never start it yourself")
+            self.assertRegex(text, r"(?i)choose between ways of solving something new, or propos")
+            self.assertNotRegex(text, r"(?i)without asking")
         # what a session's app and claude.ai show of a skill's description ends at 1,024 characters
         self.assertLessEqual(len(said), 1024)
 
@@ -2875,7 +2875,7 @@ class SessionStartTextTest(unittest.TestCase):
         self.assertIn("/architect:review", text)
         self.assertIn("going around the same problem two or three times, or when a loopguard note says you are in "
                       "a loop", text)
-        self.assertLess(len(text), 1000)  # it is in every session's context: two rules since the approach review, one before
+        self.assertLess(len(text), 800)  # it is in every session's context
         # the words the session sees from loopguard: its note starts "loopguard:" and says it is a loop
         sys.path.insert(0, LOOPGUARD_DIR)
         try:

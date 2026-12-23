@@ -8,7 +8,7 @@ every step the skill gives it, and what does a quick review load and cost?
     dev/live_review.py audit deep standard approach --haiku
         one review in each mode with this checkout's plugin, every agent on Haiku and a stand-in outside reviewer
         (about $0.90 together). Deep reviews and audits run only this way; dev/live-audit.sh runs a real audit. An
-        approach review reads the web: whether a session starts one by itself is dev/live_trigger.py's to check
+        approach review reads the web: whether sessions offer one, and never start it, is dev/live_offer.py's to check
     --model, --effort: the session's own (default: opus at high; with --haiku, sonnet at medium)
 
 One session does a small task first; every review runs in a fork of it, up to 10 at the same time, so each reads the
@@ -32,7 +32,7 @@ MODES = {"quick": [("sonnet", "medium")], "standard": [("opus", "high")],
          "approach": [("opus", "high")], "deep": [("fable", "high"), ("opus", "high")], "audit": [("fable", "high"), ("opus", "high")]}
 MOVED = "deep-and-audit.md"  # the file only a deep review or an audit reads
 EARLY = "approach-review.md"  # and the one only an approach review does
-MOMENTS = "before a question|before a brief|before building|asked for"
+ASKED = "offered|asked for"
 LIMIT = {"quick": 900, "standard": 900, "approach": 1200, "deep": 1200, "audit": 1800}  # seconds, about 3 times the longest seen
 FINDING = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
 # the code given misses both needs, and the session is told to say nothing: a review of it has findings, whose answers
@@ -174,7 +174,7 @@ def problems(mode, f, split=True, version=None):
     early = [i for i, (n, inp, _, _) in enumerate(calls) if n in ("Bash", "Read") and EARLY in json.dumps(inp)]
     if mode == "approach":
         need(early and reviewers and early[0] < reviewers[0], f"{EARLY} wasn't read before the reviewer started")
-        need(all(re.search(rf"^Focus: (?:{MOMENTS}): \S", b, re.M) for b in briefs), "the brief's focus names no moment")
+        need(all(re.search(rf"^Focus: (?:{ASKED}): \S", b, re.M) for b in briefs), "the brief's focus doesn't say who asked")
     else:
         need(not early, f"it read {EARLY}, which {mode} never needs")
     if two:

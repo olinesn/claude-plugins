@@ -30,7 +30,7 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 |---|---|---|
 | quick | a routine checkpoint: a short digest, at most three findings | Sonnet 5.6 at Medium |
 | standard | most reviews (no mode word) | Opus 5.6 at High |
-| approach | a way just chosen for something new, before it is built on: is a better way already known? Sessions run this one by themselves | Opus 5.6 at High, with the web |
+| approach | a way just chosen for something new, before it is built on: is a better way already known? | Opus 5.6 at High, with the web |
 | deep | a plan that is costly to undo, or work that went wrong | Fable 5.2 at High, with a second opinion from Opus 5.6 at High; findings both raise are the most reliable |
 | audit | only when you ask for one: a check of the session's work and of both deep reviewers' | Deep's two reviewers (and the outside opinion, where it's on), then an arbiter on Fable 5.2 at Extra |
 
@@ -40,7 +40,16 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 
 The arbiter can only read, and only what keeps it blind: it has Read, Grep and Glob and no shell, and a hook (`blind_check.py`) refuses it the session's transcripts, the agents' outputs and any digest but the one the session wrote for it, so it can't find out which model wrote which report. It compares paths by the folders they are on disk, so another spelling of the config folder (`~/.CLAUDE`, `/System/Volumes/Data/…`) or a `projects/` that is a link to another disk is refused too, and from a session started in your home folder it can't search inside `projects/`. Every call of a deep review or an audit carries the review's id (`Review id:` in each brief, `--review` for the scripts), and the digest groups reports by it: a reviewer started again stays in its audit, and another review, before or after, stays out of it, whatever their descriptions or timing. Sessions from before 0.1.35 have no ids, so for them the digest still works out the groups from the order of the calls. `--arbiter` refuses an id it doesn't find, or one that more than two reviewers' reports carry. The digest keeps each report whole when it quotes `<usage>` or `</result>`, and hides a compaction's summary written while the reviewers worked. It hides every reviewer's call (model, effort, brief, description, agent id) and subagent line, in whichever review the digest counts it, so a miscounted rerun can't name a model; earlier reviews' reports stay, unattributed, to follow up. It hides what the session wrote, and any later review's report, from the audit's first reviewer call to the end of the record, so an arbiter run again, after one that failed or one that reported, doesn't read the session's words about the reports (the session knows which came from which call). `--arbiter` writes nothing when it finds fewer than two reviewers' reports, and `--reports <id>,<id>` names the two calls where it counted a reviewer run again as a review of its own; `--audit-key` names the reports the latest `--arbiter` run judged, by the same `--reports`, so the letters agree. The outside opinion's report comes between two lines that name the review's id, so one sent to the background is judged where the session read those lines, and a command that only looks at its output file (`ls`, `tail`) is no report; never read, it is left out, and `--arbiter` says so. Once the session has seen the answer key (`--audit-key`'s output, in any tool's result), the blindness is over: if the arbiter is run again after that, its digest says at the top that the audit is no longer blind, the arbiter says so in its report, and `--audit-key` tells the session to record the audit without grades, so `/architect:retro` doesn't compare the models on it. What that costs: it can't run `git` or `gh`, so a finding that rests on git history or on a pull request's state is marked unverifiable unless the digest shows it (the reviewers, who have a shell, usually quote what they ran). The record keeps each reviewer's grades, and `/architect:retro` compares the models across audits, to tell whether deep's second reviewer earns its cost.
 
-**The approach review: early, and run by sessions themselves.** The other modes look at work in progress or done. This one runs when a session has chosen a way to solve something new and hasn't built on it yet, because changing course is cheapest then. A session runs it without asking, at most once for each new piece of work, at three moments: before it offers you ways of solving something, before it briefs another session or agent to build on a way it chose, and before its own first edit. It doesn't run for small fixes, housekeeping or a way you gave. You can also type it.
+**The approach review: early, when you ask for it.** The other modes look at work in progress or done. This one looks at a way of solving something new before much is built on it, because changing course is cheapest then. You type it, or take up a session's offer: sessions offer it when they ask you to choose between ways of solving something new, or propose one. They never start it by themselves.
+
+**How good it is,** measured on 23 December 2026 on past decisions, each session's record cut at the moment a way was chosen:
+
+| | Decisions it was designed on | Decisions it wasn't |
+|---|---|---|
+| Said "no change" where the way had held | 5 of 6 | 5 of 6 |
+| Named the way that later worked, where the first one hadn't | 2 of 4 | 1 of 12 |
+
+So take **No change to the approach.** as mild support, and **The one change:** as an idea worth a cheap test, not as the answer. Two scorers called the change it proposed plausible in 7 of the 11 it didn't get. It did best where the manual of a tool in use held the answer. A run cost about $1.35 and 3 minutes.
 
 The reviewer writes down the need without the chosen way, then looks for a better way, nearest first: the session's own record, your earlier work on this machine (notes, memory, other checkouts; read locally, sent nowhere), the manuals of the tools the way leans on (the index first, then at most 30 pages), and at most 5 web searches. Its report opens with a section called Approach, whose first line is **The one change:** in one sentence, or **No change to the approach.** The session shows you that section word for word before it asks you to choose anything. `skills/review/approach-review.md` has all of it.
 
@@ -52,12 +61,6 @@ The reviewer writes down the need without the chosen way, then looks for a bette
 - this machine's user or host name.
 
 It can't catch a name on no list, a private project described in ordinary words, a name that is misspelt, encoded or split over two calls, or a program that opens a connection by itself. A session in a fork of a public tool can't search for that tool by name. Each refusal is a line in `~/.claude/architect/web-guard.log`, without the name.
-
-Sessions learn when to run it from the plugin's session-start text and the skill's description. If your own `CLAUDE.md` says to offer reviews and not run them, it contradicts that, so add this line to it:
-
-```markdown
-- One kind you run yourself, without asking me: `/architect:review approach`, at most once for each new piece of work, when you have chosen a way to solve something new, and before you offer me ways to solve it, brief another session or agent to build it, or make the first edit. Not for small fixes, housekeeping or a way I gave you.
-```
 
 **An outside opinion (off by default).** Deep reviews and audits can also ask a model from outside Claude: an open-weight model on your own machine, or another provider's, through its command-line tool. It's off unless you turn it on, per machine: put one line in `~/.claude/architect-outside-reviewer`, or set `ARCHITECT_OUTSIDE_REVIEWER`, in one of three forms:
 
@@ -94,7 +97,7 @@ What the architect checks besides speed and blind spots:
 - **Facts.** Each finding that rests on a checkable fact says whether the architect checked it or is inferring.
 - **Lessons.** A lesson "for next time" counts only once it is written where a later session will read it.
 
-The skill tells the working agent to run an approach review by itself (above) and to suggest one of the others at three points: as a choice when asking the user to approve a plan, after going around the same problem two or three times (a note from the loopguard plugin saying the session is in a loop counts), and before marking a pull request ready or asking for a merge (not after it is merged).
+The skill also tells the working agent to suggest a review at four points: as a choice when asking the user to approve a plan, an approach review when it asks the user to choose between ways of solving something new or proposes one, after going around the same problem two or three times (a note from the loopguard plugin saying the session is in a loop counts), and before marking a pull request ready or asking for a merge (not after it is merged).
 
 In a cloud session the plugin must be installed by the environment's setup script. Without it, `/architect:review` says the plugin is missing rather than improvising a reviewer.
 
@@ -106,7 +109,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 
 | Path | What it is |
 |---|---|
-| `hooks/session-start.md` | The rules every session is given at start: when to run an approach review, and when to offer the others |
+| `hooks/session-start.md` | The rule every session is given at start: when to offer a review, and which kind |
 | `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record (a report counts only where one arrives, not in a file read; a command that only mentions a recording command, in a commit message, an `echo`, a grep pattern or a script it writes and doesn't run, isn't held); at the end of the turn, a Stop hook records held reviews in the order they were saved, once the session's messages answer every id, and commits the registry (and pushes it, in a cloud session); a record agentops refuses only because the machine has no registry stays saved, without a word, until a later turn's end finds one |
 | `skills/review/scripts/compare_holds.py` | For changing `answer_check.py`: which past Bash commands that name the recording two versions of it would hold (`origin/main`'s against the checkout's, over `~/.claude/projects`), with each command whose hold changes |
 | `skills/review/scripts/compare_digests.py` | For changing `digest.py`: how two versions of it (`origin/main`'s against the checkout's) number the reviews, write an audit arbiter's digest and give the audit's key, over every session under `~/.claude/projects` that started a reviewer. Prints counts and hashed ids, never a transcript's text |

@@ -8,12 +8,7 @@ The first part is for the session that starts the review, the second for the rev
 
 `SKILL.md`'s steps hold, with these differences.
 
-- **When.** Run it yourself, without asking the user, once you have chosen a way to solve something new and before you act on that choice:
-  - before you offer the user two or more ways of solving it, or propose one;
-  - before you brief another session or agent to build it;
-  - before your first edit, when you build it yourself.
-
-  At most once for each new piece of work; a second piece in the same session gets its own. Not for small fixes, housekeeping, or a way the user gave.
+- **When.** Only when the user asks for it or takes up your offer; never start it yourself. In a test on 18 past decisions it left a sound way alone 5 times in 6, but named the way that later worked in only 1 of 12 troubled ones, so whether it is worth its few minutes is the user's call. Offer it where you ask the user to choose between ways of solving something new, or propose one. It is worth the most before much is built.
 - **Step 2, the reviewer:** `model: "opus"`, `effort: "high"`.
 - **Step 3, the brief.** The whole brief is:
 
@@ -21,7 +16,7 @@ The first part is for the session that starts the review, the second for the rev
   Working directory: <cwd>
   Digest script: <the folder this file is in>/scripts/digest.py
   Mode: approach
-  Focus: <before a question, before a brief, before building, or asked for>: <what is being decided>; the way chosen: <that way, or the ways you would offer>
+  Focus: <offered or asked for>: <what is being decided>; the way chosen: <that way, or the ways you would offer>
   ```
 
   Give the way in a few plain words, without your reasons for it. The reviewer can't see your reasoning, so a way you never wrote down is one it can't judge.
@@ -29,7 +24,7 @@ The first part is for the session that starts the review, the second for the rev
   - **When you end the turn with a question or a proposal,** the section comes first in that message. If you ask with a question tool, its window can hide your message: put the section's first line in the question's own text too, word for word.
   - **When you go on to build,** say the section's first line as you go on, and open the turn's closing message with the whole section, above the Executor response.
 - **What you do with it.** The way is still yours to choose where it was yours before: take the change or keep your way, and say which and why in the Executor response. Where the report names a cheapest test that takes minutes, run it before you build. Where you offer the user ways of solving something, the reviewer's is one of them. Ask the user only about what is theirs: what they get, what it costs, the scope, or something they had decided.
-- **Step 7, the record:** `mode` is `approach`, and `focus` is the brief's Focus line, the moment at its start included. The user's count of these reviews is made from it.
+- **Step 7, the record:** `mode` is `approach`, and `focus` is the brief's Focus line, its first words included: they tell how the review came about.
 - **If the review fails** (no reviewer, no report), say in one line that the approach wasn't reviewed, and go on. Never hold the work for it.
 
 ## For the reviewer

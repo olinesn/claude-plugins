@@ -120,7 +120,7 @@ class Judge(unittest.TestCase):
         self.fails("approach", "wasn't read before", drop(0))
         self.fails("approach", "the reviewers aren't the mode's", edit(1, "effort", "high", "low"))
         self.fails("approach", "doesn't say Mode: approach", edit(1, "prompt", "approach", "standard"))
-        self.fails("approach", "names no moment", edit(1, "prompt", "asked for: ", ""))
+        self.fails("approach", "doesn't say who asked", edit(1, "prompt", "asked for: ", ""))
         self.fails("approach", "one of its two lines", result(1, "**The one change:**", "Switch:"))
         self.fails("approach", "one of its two lines", result(1, "let the camera", "No change to the approach. Let the camera"))
         self.fails("approach", "word for word", lambda f: f.update(said=[("end", f["said"][0][1].replace("camera", "rig"))]))
