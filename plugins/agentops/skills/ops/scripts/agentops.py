@@ -787,7 +787,9 @@ WRAP_UP = re.compile(r"\b(archiv(e|ing) (this|the) session|(this |the )?session 
 
 # ---------------------------------------------------------------- sessions behind on plugin updates
 
-# A session loads its plugins when its process starts, and keeps those versions until the process ends.
+# A terminal session keeps the plugin versions it loaded until `/reload-plugins` or a new session. A desktop app
+# session reloads them by itself after an update, so it is never behind: in the 8 days to 23 December 2026, 67 skill
+# loads in desktop sessions used a version installed after the session started, and none an older one.
 
 def alive(pid):
     if os.name == "nt":  # os.kill(pid, 0) on Windows sends the process a Ctrl+C
@@ -810,7 +812,7 @@ def alive(pid):
 
 
 def open_sessions():
-    """The sessions running on this machine, from Claude Code's own record of them
+    """The terminal sessions running on this machine, from Claude Code's own record of its sessions
     (~/.claude/sessions/<pid>.json). Not a documented format: whatever doesn't look as expected is left out."""
     out = []
     for path in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
@@ -819,7 +821,7 @@ def open_sessions():
                 s = json.load(f)
         except (OSError, ValueError):
             continue
-        if (isinstance(s, dict) and type(s.get("pid")) is int and s["pid"] > 0
+        if (isinstance(s, dict) and s.get("entrypoint") == "cli" and type(s.get("pid")) is int and s["pid"] > 0
                 and isinstance(s.get("startedAt"), (int, float)) and alive(s["pid"])):
             out.append(s)
     return out
@@ -888,11 +890,11 @@ def stale_notice(sid, shown=5):
     out = []
     if mine and told(f"own-{sid}", max(u[2] for u in mine)):
         out.append("this session started before these plugin updates, so it still runs the older versions: "
-                   f"{versions(mine)}. Start a new session to use them (the app needn't be relaunched).")
+                   f"{versions(mine)}. Run /reload-plugins, or start a new session.")
     if others and told(f"others-{sid}", max(u[2] for _, missed in others for u in missed)):
         names = [session_label(s) for s, _ in others]
         more = f", and {len(names) - shown} more" if len(names) > shown else ""
-        out.append(f"{len(names)} other open session(s) also run older plugins: "
+        out.append(f"{len(names)} other open terminal session(s) started before plugin updates: "
                    f"{'; '.join(names[:shown])}{more}. `agentops stale` lists them all.")
     return "agentops: " + " ".join(out) if out else None
 
@@ -902,7 +904,7 @@ def cmd_stale(a):
     found = sorted(((s, m) for s in open_sessions() for m in [behind(s, updates)] if m),
                    key=lambda x: x[0]["startedAt"])
     if not found:
-        print("every open session started after the last plugin update")
+        print("no terminal session started before the last plugin update (desktop sessions reload by themselves)")
     for s, missed in found:
         started = dt.datetime.fromtimestamp(s["startedAt"] / 1000).strftime("%b %d %I:%M %p")
         print(f"{session_label(s)}  (started {started}): without {versions(missed)}")
@@ -2208,7 +2210,7 @@ def main():
     p = sub.add_parser("hook")
     p.add_argument("event", choices=("start", "stop", "end", "archive", "prompt"))
     p.set_defaults(fn=cmd_hook)
-    p = sub.add_parser("stale", help="open sessions on this machine that don't run the latest installed plugins")
+    p = sub.add_parser("stale", help="terminal sessions on this machine that started before a plugin's last update")
     p.set_defaults(fn=cmd_stale)
     p = sub.add_parser("policy", help="show or set the registry's rules (agentops.json)")
     p.add_argument("--trace-repos", nargs="+", help='repos whose sessions are traced: "owner/*", "owner/name", "none"')
