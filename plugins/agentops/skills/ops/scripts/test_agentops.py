@@ -1482,7 +1482,7 @@ class StalePlugins(unittest.TestCase):
         with open(os.path.join(self.tmp, ".claude", "plugins", "installed_plugins.json"), "w") as f:
             json.dump({"version": 2, "plugins": d}, f)
 
-    def session(self, sid, minute, name=None, pid=None):
+    def session(self, sid, minute, name=None, pid=None, entrypoint="cli"):
         if pid is None:
             p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             self.live.append(p)
@@ -1490,7 +1490,8 @@ class StalePlugins(unittest.TestCase):
         started = dt.datetime(2026, 12, 23, 10, minute, tzinfo=dt.timezone.utc).timestamp()
         with open(os.path.join(self.sessions, f"{pid}.json"), "w") as f:
             json.dump({"pid": pid, "sessionId": sid, "startedAt": int(started * 1000), "name": name or sid,
-                       "kind": "interactive", "status": "idle"}, f)
+                       "kind": "interactive", "status": "idle",
+                       "entrypoint": entrypoint}, f)
 
     def prompt(self, sid):
         r = subprocess.run([sys.executable, TOOL, "hook", "prompt"], input=json.dumps({"session_id": sid}),
@@ -1524,15 +1525,25 @@ class StalePlugins(unittest.TestCase):
         gone.wait()
         self.session("closed", 10, name="closed one", pid=gone.pid)
         said = self.prompt("new")
-        self.assertIn("7 other open session(s)", said)
+        self.assertIn("7 other open terminal session(s)", said)
         self.assertIn("and 2 more", said)
         self.assertNotIn("this session", said)
         self.assertNotIn("closed one", said)
         self.assertIsNone(self.prompt("new"))  # already said in this session
-        self.assertIn("7 other open session(s)", self.prompt("newer"))  # one session's prompt doesn't use it up
+        self.assertIn("7 other open terminal session(s)", self.prompt("newer"))  # one session's prompt doesn't use it up
         r = subprocess.run([sys.executable, TOOL, "stale"], capture_output=True, text=True, encoding="utf-8",
                            env=self.env)
         self.assertEqual(r.stdout.count("without agentops 0.1.2"), 7, r.stdout + r.stderr)
+
+    def test_a_desktop_session_is_never_behind(self):
+        # the app reloads an open session's plugins after an update; only a terminal session keeps the old ones
+        self.installed(agentops=("0.1.2", 20))
+        self.session("app", 10, entrypoint="claude-desktop")
+        self.session("app2", 10, entrypoint="claude-desktop")
+        self.assertIsNone(self.prompt("app"))
+        r = subprocess.run([sys.executable, TOOL, "stale"], capture_output=True, text=True, encoding="utf-8",
+                           env=self.env)
+        self.assertIn("no terminal session", r.stdout, r.stderr)
 
     def test_nothing_to_say(self):
         self.assertIsNone(self.prompt("x"))  # no records at all
