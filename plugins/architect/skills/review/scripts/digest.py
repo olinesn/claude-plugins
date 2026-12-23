@@ -434,7 +434,7 @@ def is_update(block):
 
 # what every reviewer's report has: its Verdict, or in an approach review its Approach section, which opens with one of
 # two lines (approach-review.md). A session shows that section word for word, sometimes without its heading
-REPORT_MARK = re.compile(r"Verdict|^#+ Approach\b|\*\*The one change:|\*\*No change to the approach\.", re.M)
+REPORT_MARK = re.compile(r"Verdict|^[ \t]*#+ Approach\b|\*\*The one change:|\*\*No change to the approach\.", re.M)
 
 
 def is_report(text):

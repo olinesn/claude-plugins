@@ -72,6 +72,13 @@ class Judge(unittest.TestCase):
         for mode, f in self.good.items():
             self.assertEqual(live.problems(mode, f), [], mode)
 
+    def test_a_report_handed_back_with_every_line_indented_is_read(self):
+        # as Claude Code 2.1.357 gives an agent's report to the session; four right reviews failed this check on it
+        f = copy.deepcopy(self.good["approach"])
+        n, inp, out, reply = f["calls"][1]
+        f["calls"][1] = (n, inp, "[Subagent hand-back] The report follows:\n" + "\n".join("  " + x for x in out.split("\n")), reply)
+        self.assertEqual(live.problems("approach", f), [])
+
     def test_answers_given_before_a_stop_hook_asks_for_the_record_count(self):
         f = copy.deepcopy(self.good["quick"])
         f["calls"].append(bash('python3 "$ARCHITECT_AGENTOPS" event review.run', "ok", "m8"))
