@@ -1053,10 +1053,9 @@ class BlindDigest(unittest.TestCase):
                 self.assertIn("this review is number 2 in this session", out)
                 self.assertIn("OPUS REPORT", out)
 
-    def asked_again(self):
+    def asked_again(self, t="2026-01-01T01:30:00Z"):
         """The ways a new review is asked for: the person's command (its own message), or the session's own Skill
         call, and the text the app loads the skill with, the first time or again."""
-        t = "2026-01-01T01:30:00Z"
         return {"command": [entry("user", "<command-message>architect:review</command-message>\n<command-name>"
                                   "/architect:review</command-name>\n<command-args>audit</command-args>", t)],
                 "Skill call": [entry("assistant", [{"type": "tool_use", "id": "s1", "name": "Skill", "input": {
@@ -1089,6 +1088,57 @@ class BlindDigest(unittest.TestCase):
                 self.assertIn("this review is number 2 in this session", out)
                 self.assertIn("FIRST REVIEW REPORT", out)
                 self.assertNotIn("another reviewer's report in this same review", out)
+
+    def test_a_reviewer_run_again_after_the_review_was_asked_for_again_stays_in_its_audit(self):
+        # lifecycle-5: a session that asked for the review again (called the skill, or had it loaded again) after a
+        # reviewer failed, then ran only that reviewer again, had the rerun counted as a new review: its arbiter judged
+        # the rerun's report alone, with the other reviewer's report and both calls' models in its timeline. An audit
+        # starts its two reviewers in one reply, so a later reply that starts fewer is its rerun
+        failed = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                  reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                  finished("t1", "d1000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"),
+                  finished("t2", "d1000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True)]
+        rerun = [reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect")),
+                 finished("t4", "d1000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T01:40:00Z")]
+        # and a rerun that failed too, the skill asked for once more, and a third run
+        twice = [reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect")),
+                 finished("t4", "d1000000000000004", "API Error: 529 overloaded", "2026-01-01T01:31:00Z", err=True),
+                 *self.asked_again("2026-01-01T01:32:00Z")["skill loaded again"],
+                 reviewers("2026-01-01T01:32:10Z", "m5", ("t5", "opus", "architect")),
+                 finished("t5", "d1000000000000005", "## Verdict\nOPUS REPORT", "2026-01-01T01:40:00Z")]
+        # in the background, the reviewers end in task notifications (lifecycle-1)
+        background = self.background_audit("failed", "")[:6]
+        bg_rerun = [reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "fable", "architect")),
+                    launched("t4", "c1000000000000004", "2026-01-01T01:30:11Z"),
+                    notified("t4", "c1000000000000004", "completed", "## Verdict\nFABLE REPORT",
+                             "2026-01-01T01:40:00Z")]
+        for how, request in self.asked_again().items():
+            for name, entries, ids in (("rerun", failed + request + rerun, ("d1000000000000001", "d1000000000000002")),
+                                       ("run twice", failed + request + twice,
+                                        ("d1000000000000001", "d1000000000000002", "d1000000000000004")),
+                                       ("background", background + request + bg_rerun,
+                                        ("c1000000000000001", "c1000000000000002", "c1000000000000004"))):
+                with self.subTest(how=how, name=name):
+                    out = self.digest(entries)
+                    timeline, _, end = out.partition("# Reports to judge")
+                    self.assertIn("this review is number 1 in this session, an audit", out)
+                    self.assertEqual([end.count("FABLE REPORT"), end.count("OPUS REPORT")], [1, 1])
+                    for secret in ("FABLE REPORT", "OPUS REPORT", '"model"', *ids):
+                        self.assertNotIn(secret, timeline)
+        # the key, once the arbiter has reported, names the letters it read, and a later review counts the audit once
+        audit = failed + self.asked_again()["Skill call"] + rerun
+        end = self.digest(audit).partition("# Reports to judge")[2]
+        audit += [reviewers("2026-01-01T01:41:00Z", "m6", ("t6", "fable", "arbiter")),
+                  finished("t6", "d1000000000000006", "## Verdict\nARBITER", "2026-01-01T01:50:00Z")]
+        key = self.digest(audit, "--audit-key")
+        self.assertIn("review 1 is an audit", key)
+        a = "fable" if end.index("FABLE REPORT") < end.index("## Reviewer B") else "opus"
+        self.assertIn(f"Reviewer A: model {a}, effort high", key)
+        later = self.digest(audit + [entry("user", "/architect:review", "2026-01-01T02:00:00Z"),
+                                     reviewers("2026-01-01T02:00:10Z", "m7", ("t7", "opus", "architect"))],
+                            "--max-chars", "150000")
+        self.assertIn("this review is number 2 in this session", later)
+        self.assertIn("review 1 was an audit", later)
 
     def test_a_stopped_audit_leaves_the_work_before_the_next_one_to_its_arbiter(self):
         # lifecycle-2: the person stopped an audit while its reviewers ran and asked for it again after more work;

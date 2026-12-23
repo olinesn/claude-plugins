@@ -523,7 +523,7 @@ REVIEW_REQUEST = re.compile(r"CALL Skill: .*\barchitect:review\b|(?:USER[^:]*|EV
                             r"Base directory for this skill: [^\n]*[/\\]skills[/\\]review(?:\s|$))", re.S)
 
 
-def join_reruns(calls, reports, steps=()):
+def join_reruns(calls, reports, steps=(), audit=False):
     """A reviewer started again in a later reply (it failed, or reported it could not find the transcript, and
     SKILL.md step 3 says to run it again) belongs to the review it replaces, not a new one: otherwise an audit's
     arbiter judges only the rerun's report, and the other's call and report stay in its timeline. A reply's reviewer
@@ -532,7 +532,13 @@ def join_reruns(calls, reports, steps=()):
     included), the same kind and description, and no step between the two asked for a review (REVIEW_REQUEST): a
     rerun is part of the same run of the skill, and a new review after one whose reviewer failed or was stopped is a
     new request. Not any word from the person: what they send while the reviewers work, or "run it again" after a
-    failure, still leaves a rerun in its review."""
+    failure, still leaves a rerun in its review.
+    In an audit, not even a request: an audit starts its two reviewers in one reply (SKILL.md step 4), so a later
+    reply that starts fewer than the review's first reply did is its rerun, even after the session called the skill
+    again or had it loaded again, once the review is known to be an audit: an arbiter was started for it (in that
+    reply or a later one, before the next reply that starts as many reviewers), or the digest is the latest audit's
+    own (audit: its arbiter's, or its key). The digest the rerun reads while it works can't know that yet, and counts
+    it as a new review."""
     def key(c):
         return (c["kind"], str((c.get("input") or {}).get("description") or ""))
 
@@ -540,6 +546,12 @@ def join_reruns(calls, reports, steps=()):
         after = max((c["call_step"] for c in theirs if c["call_step"]), default=0)
         before = min((c["call_step"] for c in mine if c["call_step"]), default=after + 1)
         return any(REVIEW_REQUEST.match(s) for _, _, s in steps[after:before - 1])
+
+    def audited(i, prev):
+        rest = order[i:]
+        end = next((j for j, g in enumerate(rest) if started[g] >= started[prev]), len(rest))
+        return end > 0 and ((audit and end == len(rest)) or
+                            any(c["kind"] == "arbiter" and c["group"] in rest[:end] for c in calls.values()))
     started = Counter(c["group"] for c in calls.values() if c["kind"] == "architect")
     order = []
     for c in sorted((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
@@ -547,14 +559,15 @@ def join_reruns(calls, reports, steps=()):
         if c["group"] not in order:
             order.append(c["group"])
     moved, prev = {}, None
-    for g in order:
+    for i, g in enumerate(order):
         mine = [c for c in calls.values() if c["group"] == g and c["kind"] == "architect"]
         if prev is not None:
             theirs = [c for c in calls.values() if c["group"] == prev]
             missing = [c for c in theirs if c["kind"] == "architect" and (c.get("failed") or c.get("empty"))]
             done = sum(1 for c in theirs if c["kind"] == "architect" and not (c.get("failed") or c.get("empty")))
             if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= started[prev] - done
-                    and {key(c) for c in mine} <= {key(c) for c in missing} and not asked(theirs, mine)):
+                    and {key(c) for c in mine} <= {key(c) for c in missing}
+                    and (audited(i, prev) or not asked(theirs, mine))):
                 moved[g] = prev
                 for c in calls.values():
                     if c["group"] == g:
@@ -856,7 +869,7 @@ def main():
     main_usage = usage_summary(stats)
     # the main transcript's review calls and reports: a subagent transcript parsed below adds its own
     calls, reports = dict(stats["review_calls"]), list(stats["reports"])
-    join_reruns(calls, reports, steps)
+    join_reruns(calls, reports, steps, audit=a.arbiter or a.audit_key)
     order = list(dict.fromkeys(r["group"] for r in reports))  # the session's reviews, in the order they reported
     wall = (stats["last"] - stats["first"]).total_seconds() if stats["first"] else 0
     sub_files = subagent_files(path, earlier, stats.get("tool_ids", ()))
