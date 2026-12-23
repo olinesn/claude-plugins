@@ -18,6 +18,8 @@ Commands (`agentops <command> -h` for each):
   event      record an outcome
   sync       commit and push the registry repo
   metrics    report from traces, events and runs
+  cost       what sessions and agents cost at API list prices: over a period, or one session now
+  budget     a spending limit for one run in this session: past it, no new agent starts
   run        run a workflow from the registry
   policy     show or set which repos' sessions are traced (agentops.json, in the registry)
   prune      remove traces of sessions the policy no longer traces
@@ -27,6 +29,9 @@ Commands (`agentops <command> -h` for each):
 import argparse, concurrent.futures as cf, datetime as dt, glob, hashlib, json, os, re, shlex
 import shutil, statistics, subprocess, sys, time, uuid
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import costs  # noqa: E402  (beside this script)
 try:
     import fcntl  # macOS, Linux
 except ImportError:  # Windows
@@ -450,9 +455,11 @@ def read_events(path):
     with open(path, errors="replace") as f:
         for line in f:
             try:
-                out.append(json.loads(line))
+                e = json.loads(line)
             except json.JSONDecodeError:
-                pass
+                continue
+            if isinstance(e, dict):  # a damaged line can hold another shape
+                out.append(e)
     return out
 
 
@@ -461,7 +468,7 @@ def summarize(path, result_chars=400):
     ev = read_events(path)
     lines, tools, errors, models = [], Counter(), 0, Counter()
     tok = Counter()
-    skills, agents, names, stamps, turns = [], [], {}, [], 0
+    skills, agents, replies, stamps, turns = [], [], {}, [], 0
     for e in ev:
         if e.get("timestamp"):
             stamps.append(e["timestamp"])
@@ -482,14 +489,12 @@ def summarize(path, result_chars=400):
             if msg.get("model"):
                 models[msg["model"]] += 1
             u = msg.get("usage") or {}
-            # each streamed piece of one message repeats its usage: count a message id once
-            mid = msg.get("id") or e.get("uuid")
-            if mid not in names:
-                names[mid] = True
-                tok["input"] += u.get("input_tokens", 0)
-                tok["output"] += u.get("output_tokens", 0)
-                tok["cache_read"] += u.get("cache_read_input_tokens", 0)
-                tok["cache_write"] += u.get("cache_creation_input_tokens", 0)
+            # each streamed piece of one message repeats its usage, which can grow while it is written: count a
+            # message id once, at each count's largest
+            seen = replies.setdefault(msg.get("id") or e.get("uuid"), Counter())
+            for key, field in (("input", "input_tokens"), ("output", "output_tokens"),
+                               ("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
+                seen[key] = max(seen[key], costs.count(u.get(field)))
         content = msg.get("content")
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
         for b in blocks:
@@ -515,6 +520,10 @@ def summarize(path, result_chars=400):
                 c = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
                 errors += bool(b.get("is_error"))
                 lines.append(f"RESULT{'[ERROR]' if b.get('is_error') else ''}: {clip(c, result_chars)}")
+    for seen in replies.values():
+        for key, n in seen.items():
+            tok[key] += n
+    usd, unpriced = costs.cost_of(path)
     first, last = (min(stamps), max(stamps)) if stamps else (None, None)
     wall = None
     if first:
@@ -523,7 +532,9 @@ def summarize(path, result_chars=400):
         wall = round((l - f).total_seconds(), 1)
     nums = {"started": first, "ended": last, "wall_s": wall, "user_turns": turns, "models": dict(models),
             "tokens": dict(tok), "tools": dict(tools), "tool_errors": errors, "skills": skills,
-            "agents": agents, "steps": len(lines)}
+            "agents": agents, "steps": len(lines), "cost_usd": round(usd, 4)}
+    if unpriced:
+        nums["unpriced"] = sorted(unpriced)  # models with no price in costs.py: their part isn't in cost_usd
     return nums, "\n".join(f"[{i}] {s}" for i, s in enumerate(lines, 1)) + "\n"
 
 
@@ -623,7 +634,7 @@ def build_trace(reg, transcript, session_id=None, cwd=None):
         sn, _ = summarize(sf)
         subs.append({"agent_type": meta.get("agentType", "?"), "description": meta.get("description"),
                      "model": meta.get("model"), "effort": meta.get("effort"), "ran_on": ran_on(sf),
-                     "wall_s": sn["wall_s"], "tokens": sn["tokens"],
+                     "wall_s": sn["wall_s"], "tokens": sn["tokens"], "cost_usd": sn["cost_usd"],
                      "tool_calls": sum(sn["tools"].values()), "tool_errors": sn["tool_errors"]})
     trace = {"id": sid, "kind": "step" if os.environ.get("AGENTOPS_RUN_ID") else "session",
              "run": os.environ.get("AGENTOPS_RUN_ID"), "step": os.environ.get("AGENTOPS_STEP"),
@@ -981,6 +992,17 @@ def cmd_hook(a):
         data = {}
     if not isinstance(data, dict):
         data = {}
+    if a.event == "agent":  # needs no registry
+        try:
+            sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+            path = data.get("transcript_path") or (sid and find_transcript(sid))
+            answer = costs.gate(HOME, sid, path, os.path.abspath(__file__)) if sid and path else None
+            if answer:
+                print(json.dumps(answer))
+        except Exception as e:  # never stop an agent because the count broke
+            with open(log, "a") as f:
+                f.write(f"{iso()} agent budget error: {type(e).__name__}: {e}\n")
+        return
     if a.event == "prompt":  # needs no registry
         try:
             notice = stale_notice(data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
@@ -1429,6 +1451,7 @@ def metrics(reg, days=None):
     m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
                  "median_wall_s": med([r.get("wall_s") for r in runs])}
+    m["cost"] = costs.report(traces, events)
     m["reviews"] = review_summary(review_records(reg, days))
     m["loops"] = loop_summary(events)
     return m
@@ -1574,6 +1597,82 @@ def review_summary(records):
                              if f.get("verdict") == "adopt" and f.get("outcome") in NOT_FOLLOWED]}
 
 
+def cmd_cost(a):
+    """What sessions and agents cost: the registry's over a period, or one session's from its transcript."""
+    if a.session is None and not a.transcript:
+        reg = registry_path()
+        since = iso(now() - dt.timedelta(days=a.days))
+        r = costs.report(load_all(reg, "traces", since), load_all(reg, "events", since))
+        print(json.dumps(r, indent=2) if a.json else costs.report_text(r, a.days))
+        return
+    sid, path = session_transcript(a)
+    c = costs.session_cost(path)
+    if a.json:
+        print(json.dumps(c, indent=2))
+        return
+    print(f"session {sid}: ${c['total']:.2f} at API list prices (its own ${c['session']:.2f}, its agents ${c['agents']:.2f})")
+    print_agents(c)
+
+
+def print_agents(c):
+    for kind, description, usd in c["by_agent"]:
+        print(f"  ${usd:.2f}  {kind}: {description}")
+    if c["unpriced"]:
+        print(f"  not counted, no price here: {', '.join(c['unpriced'])}")
+
+
+def session_transcript(a):
+    sid = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    path = getattr(a, "transcript", None) or (sid and find_transcript(sid))
+    if not path or not os.path.exists(path):
+        sys.exit("no transcript: pass a session id, or run inside a session")
+    return sid or os.path.basename(path)[:-len(".jsonl")], path
+
+
+def cmd_budget(a):
+    """A spending limit for one run in this session: start, status (exit 3 past the limit), raise, stop."""
+    sid, path = session_transcript(a)
+    b = costs.read_budget(HOME, sid)
+    if a.action == "start":
+        if b:
+            sys.exit(f"a limit is already open: {costs.spent_text(b, costs.session_cost(path, b['started']))}. Stop it "
+                     "first (budget stop), or raise it (budget raise --limit)")
+        if not a.limit or a.limit <= 0:
+            sys.exit("budget start needs --limit <dollars>, the amount the user agreed to")
+        b = {"technique": a.technique, "limit_usd": a.limit, "started": time.time()}
+        costs.write_budget(HOME, sid, b)
+        print(f"limit set: ${a.limit:.2f} for this {a.technique} run, from now on, this session's own tokens included. "
+              "Past it, no new agent starts in this session until the limit is raised or stopped.")
+        return
+    if not b:
+        sys.exit("no spending limit is open in this session (budget start --limit <dollars> --for <technique>)")
+    c = costs.session_cost(path, b["started"])
+    said = costs.spent_text(b, c)
+    if a.action == "raise":
+        if not a.limit or a.limit <= b["limit_usd"]:
+            sys.exit(f"budget raise needs --limit above the present ${b['limit_usd']:.2f}")
+        b = dict(b, limit_usd=a.limit, raised=b.get("raised", 0) + 1)
+        costs.write_budget(HOME, sid, b)
+        print("limit raised: " + costs.spent_text(b, c))
+    elif a.action == "stop":
+        os.remove(costs.budget_path(HOME, sid))
+        reg = registry_path(required=False)
+        if reg and os.path.isdir(reg):
+            record_event(reg, "cost.run", {
+                "technique": b["technique"], "usd": round(c["total"], 2), "limit_usd": b["limit_usd"],
+                "session_usd": round(c["session"], 2), "agents_usd": round(c["agents"], 2),
+                "agents": len(c["by_agent"]), "raised": b.get("raised", 0),
+                "minutes": round((time.time() - b["started"]) / 60)})
+        print("limit closed: " + said)
+        print_agents(c)
+    else:
+        print(said)
+        print_agents(c)
+        if c["total"] >= b["limit_usd"]:
+            print("the limit is reached: ask the user whether to raise it or stop before spending more")
+            sys.exit(3)
+
+
 def cmd_reviews(a):
     """The architect's reviews: findings, the executor's verdicts, and what became of them (from later reviews)."""
     recs = review_records(registry_path(), a.days)
@@ -1631,6 +1730,11 @@ def cmd_metrics(a):
          "By project: " + ", ".join(f"{p} {n}" for p, n in m["by_project"]),
          "Models: " + ", ".join(f"{p} {n}" for p, n in m["models"]),
          "Tools: " + ", ".join(f"{p} {n}" for p, n in m["tools"]) + f" · error rate {m['tool_error_rate']:.1%}", ""]
+    c = m["cost"]
+    if c["total_usd"]:
+        L += [f"Cost at API list prices: ${c['total_usd']:,.0f} (the sessions themselves ${c['sessions_usd']:,.0f}; agents: "
+              + (", ".join(f"{k} ${v['usd']:,.0f}" for k, v in c["by_technique"].items()) or "none")
+              + "). `agentops cost` for the details.", ""]
     if m["agents"]:
         L += ["## Agents", "", "| agent | runs | median time | median output tokens | tool error rate |", "|---|---|---|---|---|"]
         for k, v in m["agents"].items():
@@ -2208,7 +2312,7 @@ def main():
     p.add_argument("--transcript", help="a transcript's path instead of a session id")
     p.set_defaults(fn=cmd_effort)
     p = sub.add_parser("hook")
-    p.add_argument("event", choices=("start", "stop", "end", "archive", "prompt"))
+    p.add_argument("event", choices=("start", "stop", "end", "archive", "prompt", "agent"))
     p.set_defaults(fn=cmd_hook)
     p = sub.add_parser("stale", help="terminal sessions on this machine that started before a plugin's last update")
     p.set_defaults(fn=cmd_stale)
@@ -2231,6 +2335,18 @@ def main():
     p.add_argument("--days", type=int)
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_reviews)
+    p = sub.add_parser("cost", help="what sessions and agents cost at API list prices")
+    p.add_argument("--days", type=int, default=7, help="the registry's sessions of the last N days (default 7)")
+    p.add_argument("--session", nargs="?", const="", help="one session instead, from its transcript (default: this one)")
+    p.add_argument("--transcript", help="a transcript's path instead of a session id")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_cost)
+    p = sub.add_parser("budget", help="a spending limit for a run in this session (a red-team attack, fuzzing…)")
+    p.add_argument("action", nargs="?", default="status", choices=("start", "status", "raise", "stop"))
+    p.add_argument("--limit", type=float, help="dollars at API list prices, as the user agreed")
+    p.add_argument("--for", dest="technique", default="run", help="what the run is: redteam, fuzz, mutation…")
+    p.add_argument("--session", help="another session's id (default: this one)")
+    p.set_defaults(fn=cmd_budget)
     p = sub.add_parser("sync")
     p.add_argument("-m", "--message")
     p.add_argument("--no-push", action="store_true")

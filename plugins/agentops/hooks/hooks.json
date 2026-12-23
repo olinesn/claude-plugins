@@ -1,5 +1,5 @@
 {
-  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open; tell the user when a terminal session started before a plugin's last update",
+  "description": "agentops: say at session start when nothing is traced, and give the in-lab rule; save a trace of each session (every turn), and push it when the session ends; remind a session that wraps up or archives itself without an `In the lab:` section, once each, to add it if a step is open; tell the user when a terminal session started before a plugin's last update; when a session has set a spending limit for a run (agentops budget), refuse to start another agent once the limit is spent",
   "hooks": {
     "Stop": [
       {
@@ -56,6 +56,17 @@
       }
     ],
     "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/skills/ops/scripts/agentops.py\" hook agent",
+            "timeout": 20,
+            "onFailure": "continue"
+          }
+        ]
+      },
       {
         "matcher": "mcp__.*__archive_session",
         "hooks": [
