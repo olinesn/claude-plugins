@@ -224,6 +224,10 @@ def command_problem(cmd, cwd="."):
             if prog == "rg" and any(a.startswith("--pre") for a in args):
                 return "rg --pre runs a command"
             continue
+        if prog == "date":  # the review's id is `date +%s`; anything but a format can set the clock
+            if all(a.startswith("+") for a in args):
+                continue
+            return "date may only print the time (date, date +FORMAT)"
         why = (git_problem(args) if prog == "git" else gh_problem(args) if prog == "gh" else
                python_problem(args, cwd, after_cd) if prog in ("python3", "python")
                else f"{prog} isn't a reading command")
@@ -246,7 +250,7 @@ def decide(call):
             return "deny", (f"{MARK}: this audit may only read, and this command can't run here: {why}. Use the "
                             "Read, Grep or Glob tools, or a plain reading command; write a temp file with Write. "
                             f"The reading commands it allows: {', '.join(sorted(READERS - {'cd', 'true', 'false', '['}))}; "
-                            f"git {', '.join(sorted(GIT_READ))}; gh "
+                            f"date +FORMAT; git {', '.join(sorted(GIT_READ))}; gh "
                             f"{', '.join(' '.join(c) for c in sorted(GH_READ))}, api (GET); python3 with the review's "
                             "scripts.")
         return "allow", f"{MARK}: a reading command"

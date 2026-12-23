@@ -39,10 +39,13 @@ READS = [
     'python3 "$ARCHITECT_AGENTOPS" event review.run --data-file /tmp/architect-review-1.json',
     'python3 "$ARCHITECT_AGENTOPS" reviews --days 1', f"python3 {AGENTOPS} event review.run --data-file /tmp/r.json",
     "find plugins -name '*.md' -newer README.md", "sort -u /tmp/x.txt", "echo done",
+    "date +%s", "cat ~/.claude/architect-header.txt 2>/dev/null; date +%s", f"python3 {DIGEST} --arbiter --review 1766500001",
+    f"python3 {DIGEST} --audit-key --review 1766500001",
     "grep -c fable /tmp/arbiter-digest-1.md; echo $?",
 ]
 # ways around a deny list of prefixes, and other writes
 WRITES = [
+    "date -s 2026-01-01", "date 010100002026", "date -f /tmp/x +%s",
     "git push", "git -C . push origin HEAD", "git -c core.pager=cat log", "git commit -am x",
     "git checkout main", "git switch -c x", "git reset --hard", "git stash", "git branch -D main", "git branch new",
     "git tag v1", "git config user.name x", "git remote add x y", "git log --output=/tmp/x",

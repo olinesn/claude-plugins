@@ -2298,6 +2298,206 @@ class BlindDigest(unittest.TestCase):
                             self.assertNotIn("FABLE REPORT BODY", timeline)
                             self.assertNotIn("while you were working", timeline)
 
+    # Review ids (23 December): SKILL.md step 2 gives a deep review or an audit an id, which every call of it carries
+
+    def with_id(self, rid, reply):
+        """A reply's calls (reviewers(), an arbiter's) with this review id in each brief."""
+        for b in reply["message"]["content"]:
+            b["input"]["prompt"] += f"\nReview id: {rid}\nFocus: general review"
+        return reply
+
+    def id_audit(self, rid="1766500001"):
+        first = self.first_audit()
+        return [first[0], self.with_id(rid, first[1]), *first[2:4]]
+
+    def later_deep_review(self, rid=None):
+        reply = reviewers("2026-01-01T02:01:00Z", "m8", ("t21", "fable", "architect"), ("t22", "opus", "architect"),
+                          description="Deep review")
+        return [entry("user", "/architect:review deep", "2026-01-01T02:00:00Z"),
+                self.with_id(rid, reply) if rid else reply,
+                finished("t21", "a8000000000000001", "## Verdict\nLATER DEEP ONE", "2026-01-01T02:05:00Z"),
+                finished("t22", "a8000000000000002", "## Verdict\nLATER DEEP TWO", "2026-01-01T02:05:01Z")]
+
+    def test_an_audit_is_found_by_its_id_after_a_later_review(self):
+        # a gap #89 left: the arbiter's digest and the key took a later, separate deep review for the audit, as on 1
+        # of the owner's 5 real audits
+        rid = "1766500001"
+        wrote = ran("t30", f"python3 digest.py --arbiter --review {rid}", "wrote /tmp/arbiter-digest-1.md (9 chars, 4 steps)",
+                    "2026-01-01T00:05:30Z", "m5")
+        entries = self.id_audit(rid) + wrote + self.later_deep_review("1766500002")
+        out = self.arbiter(entries, "--review", rid)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertIn("this review is number 1 in this session, an audit", out)
+        self.assertEqual([end.count("OLD REPORT"), out.count("LATER DEEP")], [2, 0])
+        self.assertIn("a later review's report (hidden", timeline)
+        a = "fable" if end.index("OLD REPORT ONE") < end.index("## Reviewer B") else "opus"
+        for args in (("--audit-key",), ("--audit-key", "--review", rid)):
+            with self.subTest(args):
+                key = self.digest(entries, *args)
+                self.assertIn("review 1 is an audit", key)
+                self.assertIn(f"Reviewer A: model {a}, effort high", key)
+        r = self.process(entries, "--arbiter", "--review", "1766509999")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("Ids found: 1766500001, 1766500002", r.stderr)
+
+    def test_an_older_audits_key_is_its_arbiters_after_a_later_review(self):
+        # without ids too, the key reads the audit whose arbiter's digest was written last
+        entries = self.first_audit()[:4] + ran(
+            "t30", "python3 digest.py --arbiter", "wrote /tmp/arbiter-digest-1.md (9 chars, 4 steps)",
+            "2026-01-01T00:05:30Z", "m5")
+        before = self.digest(entries, "--audit-key")
+        self.assertIn("review 1 is an audit", before)
+        self.assertEqual(self.digest(entries + self.later_deep_review(), "--audit-key"), before)
+
+    def test_calls_with_one_id_are_one_review_whatever_else_differs(self):
+        # another description, another request between, the first reviewer not marked failed: each needed a rule of
+        # its own in join_reruns()
+        rid = "1766500001"
+        start = self.id_audit(rid)
+        entries = [*start[:3], entry("user", "/architect:review quick", "2026-01-01T00:06:00Z"),
+                   self.with_id(rid, reviewers("2026-01-01T00:07:00Z", "m6", ("t9", "opus", "architect"),
+                                               description="Once more")),
+                   finished("t9", "a1000000000000009", "## Verdict\nRERUN REPORT", "2026-01-01T00:09:00Z")]
+        out = self.arbiter(entries, "--review", rid)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertEqual([end.count("OLD REPORT ONE"), end.count("RERUN REPORT"), end.count("## Reviewer ")], [1, 1, 2])
+        self.assertNotIn("REPORT ONE", timeline)
+        # the arbiter, and a reviewer whose brief left the id out, join the calls they came with
+        half = self.id_audit(rid)
+        content = half[1]["message"]["content"]
+        content[1]["input"]["prompt"] = "Mode: deep"
+        done = half + [arbiter_call("t3", "2026-01-01T00:06:00Z", "m2"),
+                       finished("t3", "a1000000000000003", "## Verdict\nARBITER", "2026-01-01T00:10:00Z")]
+        self.assertIn("this review is number 2 in this session", self.digest(done, "--max-chars", "150000"))
+        self.assertEqual(self.arbiter(half, "--review", rid).count("\n## Reviewer "), 2)
+
+    def test_two_reviews_are_two_whatever_they_share(self):
+        # the same description, no request between, a reviewer without a report: the ids alone tell them apart
+        first, second = self.id_audit("1766500001"), self.id_audit("1766500002")
+        second = [self.with_id("1766500002", reviewers("2026-01-01T03:01:00Z", "m9", ("t41", "fable", "architect"),
+                                                       ("t42", "opus", "architect"))),
+                  finished("t41", "a9000000000000001", "## Verdict\nSECOND ONE", "2026-01-01T03:05:00Z"),
+                  finished("t42", "a9000000000000002", "## Verdict\nSECOND TWO", "2026-01-01T03:05:01Z")]
+        out = self.arbiter(first[:3] + second, "--review", "1766500002")
+        end = out.partition("# Reports to judge")[2]
+        self.assertIn("this review is number 2 in this session, an audit", out)
+        self.assertEqual([end.count("SECOND "), end.count("OLD REPORT")], [2, 0])
+
+    def test_an_id_used_for_two_reviews_is_refused_until_the_reports_are_named(self):
+        rid = "1766500001"
+        entries = self.id_audit(rid) + self.later_deep_review(rid)
+        r = self.process(entries, "--arbiter", "--review", rid)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("4 reviewers' reports carry this audit's review id", r.stderr)
+        end = self.arbiter(entries, "--review", rid, "--reports", "t1,t2").partition("# Reports to judge")[2]
+        self.assertEqual([end.count("OLD REPORT"), end.count("LATER DEEP")], [2, 0])
+
+    def outside_output(self, report, rid):
+        """What outside_opinion.py --review really prints, with a stand-in for the outside reviewer."""
+        fake = os.path.join(self.home, "fake.py")
+        with open(fake, "w") as f:
+            f.write(f"import sys; sys.stdin.read(); print({report!r})")
+        self.process(self.first_audit()[:1])  # a transcript for its digest
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID="sid",
+                   ARCHITECT_OUTSIDE_REVIEWER=shlex.join([sys.executable, fake]))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--mode", "audit", "--review", rid],
+                           env=env, cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_an_outside_opinion_is_its_marked_report_and_nothing_else(self):
+        # gaps #89 left: an ls or wc on its background output was graded as its report, and a report that quotes
+        # <output> tags was cut to what they hold
+        rid, path = "1766500001", "/private/tmp/claude-501/-w/sid/tasks/bo1.output"
+        report = "## Verdict\nOUTSIDE START\nit quotes <output>\nONLY THIS\n</output> here\nOUTSIDE END"
+        printed = self.outside_output(report, rid)
+        audit = self.id_audit(rid)
+        audit[1]["message"]["content"].append({"type": "tool_use", "id": "t9", "name": "Bash", "input": {
+            "command": f"python3 /p/scripts/outside_opinion.py --mode audit --review {rid} --focus x"}})
+        front = audit + [entry("user", [{"type": "tool_result", "tool_use_id": "t9", "content": printed}],
+                               "2026-01-01T00:05:02Z")]
+        back = audit + [entry("user", [{"type": "tool_result", "tool_use_id": "t9", "content":
+                                        f"Command running in background with ID: bo1. Output is being written to: {path}."}],
+                              "2026-01-01T00:01:02Z", toolUseResult={"backgroundTaskId": "bo1"})]
+        looks = (ran("l1", f"ls -l {path}", f"-rw-r--r-- 1 me me 90 {path}", "2026-01-01T00:05:03Z", "l1") +
+                 ran("l2", f"tail -2 {path}", "\n".join(printed.splitlines()[-2:]), "2026-01-01T00:05:04Z", "l2"))
+        tool = [entry("assistant", [{"type": "tool_use", "id": "o1", "name": "TaskOutput", "input": {"task_id": "bo1"}}],
+                      "2026-01-01T00:05:06Z", "o1"),
+                entry("user", [{"type": "tool_result", "tool_use_id": "o1", "content":
+                                f"<status>completed</status>\n<output>\n{printed}</output>"}], "2026-01-01T00:05:07Z")]
+        numbered = "\n".join(f"{i:6}\t{line}" for i, line in enumerate(printed.splitlines(), 1))
+        read = [entry("assistant", [{"type": "tool_use", "id": "o2", "name": "Read", "input": {"file_path": path}}],
+                      "2026-01-01T00:05:06Z", "o2"),
+                entry("user", [{"type": "tool_result", "tool_use_id": "o2", "content": numbered}], "2026-01-01T00:05:07Z")]
+        cat = ran("o3", f"cat {path}", printed, "2026-01-01T00:05:06Z", "o3")
+        for how, entries in {"foreground": front, "TaskOutput": back + looks + tool, "Read": back + looks + read,
+                             "cat, then a look": back + cat + looks}.items():
+            with self.subTest(how):
+                timeline, _, end = self.arbiter(entries, "--review", rid).partition("# Reports to judge")
+                self.assertEqual(end.count("\n## Reviewer "), 3)
+                self.assertIn(f"\n{report}\n", end)
+                self.assertNotIn("outside opinion for review", end)
+                for shown in ("OUTSIDE END", "rw-r--r--"):
+                    self.assertNotIn(shown, timeline)
+        # only looked at: missing, not graded
+        end = self.arbiter(back + looks, "--review", rid).partition("# Reports to judge")[2]
+        self.assertEqual(end.count("\n## Reviewer "), 2)
+
+    def test_only_a_command_that_runs_the_outside_opinion_is_one(self):
+        # a gap #89 left: a command that only names it was hidden from the arbiter as a reviewer's call
+        run = "outside_opinion.py --mode audit"
+        for command, hidden in (
+                (f"cat > notes.md <<'EOF'\npython3 /p/{run}\nEOF", False), (f"grep -rn '{run}' .", False),
+                (f"echo 'then run python3 /p/{run}'", False), ("cat /p/outside_opinion.py; ls --mode audit", False),
+                (f"python3 /p/{run} --focus x", True), ("cd /p && timeout 580 python3 '/p x/scripts/outside_opinion.py' "
+                                                        "--focus \"a; b\" --mode=audit 2>&1 | tee o", True),
+                (f"bash -c 'python3 /p/{run}'", True), (f"python /p/{run} --focus \"it's\"", True),
+                (f"python3 /p/{run} --focus 'unclosed", True)):
+            with self.subTest(command):
+                out = self.digest(ran("t0", command, "COMMAND OUTPUT", "2025-12-31T23:59:00Z", "m0") + self.first_audit()[:4])
+                self.assertEqual("CALL Bash" not in out, hidden, out[:3000])
+
+    def test_a_bare_report_that_quotes_a_notification_is_judged_whole(self):
+        # a gap from before #89: a report in the reviewer's own result has no notification around it
+        quotes = "## Verdict\nBEFORE. The hook reads <task-notification> and <result>INSIDE</result>, then more.\nAFTER"
+        entries = self.id_audit()
+        entries[2] = finished("t1", "a1000000000000001", quotes, "2026-01-01T00:05:00Z")
+        self.assertIn(quotes, self.arbiter(entries).partition("# Reports to judge")[2])
+
+    def test_a_working_reviewer_is_not_shown_the_others_transcript(self):
+        # a gap from before #89: --include-subagents appended it
+        self.subagents(("t1", "claude-fable-5-2", "Audit reviewer"), ("t2", "claude-opus-5-6", "Audit reviewer"),
+                       ("t0", "claude-opus-5-6", "Earlier review"))
+        out = self.digest(self.id_audit()[:3], "--include-subagents")
+        self.assertEqual([out.count(f"SUBAGENT TRANSCRIPT agent-{t}") for t in ("t0", "t1", "t2")], [1, 0, 0])
+        out = self.digest(self.id_audit(), "--include-subagents")
+        self.assertEqual(out.count("SUBAGENT TRANSCRIPT"), 3)
+
+    def test_the_sessions_answer_to_a_handed_back_report_is_a_response(self):
+        # a gap from before #89, found by its paid audit: the skill says not to paste a report that came as a message,
+        # so the answers come alone, were cut short, and the next reviewer was told there were none
+        answer = "The report is in its card.\n\n**Executor response**\n- **R1.C1: adopt.** " + "x" * 3000 + " LAST WORD"
+        start = [entry("user", "/architect:review", "2026-01-01T00:00:00Z"),
+                 review_call("t1", "2026-01-01T00:01:00Z", "m1"),
+                 delivered("t1", "a1", "2026-01-01T00:05:00Z"),
+                 handed_back("a1", "## Verdict\nREPORT **R1.C1** x", "2026-01-01T00:05:01Z")]
+        out = self.digest(start + [entry("assistant", answer, "2026-01-01T00:06:00Z", "m2")], "--max-chars", "150000")
+        self.assertRegex(out, r"executor responses at step \d+")
+        self.assertIn("LAST WORD", out)
+        # words about a response, without an answer to a finding, are none
+        for words in ("Next comes the Executor response for R1.C1.", "**Executor response**\nNo findings to answer."):
+            out = self.digest(start + [entry("assistant", words, "2026-01-01T00:06:00Z", "m2")], "--max-chars", "150000")
+            self.assertIn("executor responses at none", out)
+
+    def test_the_skill_gives_every_call_of_a_review_its_id(self):
+        with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
+            skill = f.read()
+        self.assertEqual(skill.count("\n   Review id: <the review's id"), 2)  # the reviewers' brief and the arbiter's
+        for command in ("outside_opinion.py --mode <deep or audit> --review <id>", "digest.py --arbiter --review <id>",
+                        "digest.py --audit-key --review <id>"):
+            self.assertIn(command, skill)
+
 
 PLUGINS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
 LOOPS = os.path.join(PLUGINS, "architect", "skills", "retro", "scripts", "loops.py")

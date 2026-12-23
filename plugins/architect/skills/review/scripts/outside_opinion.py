@@ -20,9 +20,10 @@ whoever runs that model. Turn that on only on machines and for work where that i
 In an audit (--mode audit), the report is a third one for the arbiter, which judges and grades it blind with the
 two architects': the prompt asks for the architects' own finding ids and sections, and includes the model guide.
 
-Usage: outside_opinion.py [--mode deep|audit] [--focus TEXT] [--timeout SECONDS] [--name]
+Usage: outside_opinion.py [--mode deep|audit] [--review ID] [--focus TEXT] [--timeout SECONDS] [--name]
 Prints "off" when not turned on (exit 0); otherwise the outside reviewer's report (exit 0), or why it failed, as a
-line starting "outside opinion:" (exit 1). --name prints the reviewer's name (the model, or the command's name).
+line starting "outside opinion:" (exit 1). --review, the review's id, puts a line before and after the report, by
+which digest.py knows it wherever the session reads it. --name prints the reviewer's name (the model, or the command's name).
 The default time limit, 570 s, ends it before the Bash tool's own 10-minute limit.
 """
 import argparse, json, os, re, shlex, subprocess, sys, urllib.error, urllib.request
@@ -172,6 +173,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="deep", choices=("deep", "audit"))
     ap.add_argument("--focus", default="general review")
+    ap.add_argument("--review", help="the review's id, as the reviewers' briefs give it")
     ap.add_argument("--timeout", type=int, default=570)
     ap.add_argument("--name", action="store_true", help="print the outside reviewer's name, and stop")
     a = ap.parse_args()
@@ -196,6 +198,9 @@ def main():
     except RuntimeError as e:
         print(f"outside opinion: {e}")
         return 1
+    if a.review:
+        report = (f"[outside opinion for review {a.review}]\n{report}\n"
+                  f"[end of the outside opinion for review {a.review}]")
     print(report)
     return 0
 

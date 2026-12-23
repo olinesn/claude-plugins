@@ -19,7 +19,7 @@ SUBAGENTS_SHOWN = ("    if hidden is not None and is_hidden_reviewer(sf, hidden)
                    "    if False:\n        return")
 ONE_REPORT = ('        for r in judged:\n            out.append(f"\\n## Reviewer',
               '        for r in judged[1:]:\n            out.append(f"\\n## Reviewer')
-OTHER_REPORTS = ("{hide(clip(report_body(r['text']), REVIEW_CHARS), words)}", "{'some other review'}")
+OTHER_REPORTS = ("{hide(clip(report_body(r['text'], r['message']), REVIEW_CHARS), words)}", "{'some other review'}")
 LETTERS_TRADED = ("        for r in judged:\n            out.append(f\"\\n## Reviewer {r['label']}",
                   "        for r in judged:\n            out.append(f\"\\n## Reviewer {'BA'[ord(r['label']) - 65]}")
 NO_WARNING = ("    if keyed:\n        out.append(f\"WARNING", "    if False:\n        out.append(f\"WARNING")
@@ -204,7 +204,7 @@ class CompareDigests(unittest.TestCase):
                     b["content"][0]["text"] = b["content"][0]["text"].replace("ZEBRA TWO", "ZEBRA TWO" + quote)
         self.write("zebra-audit", entries)
         # a version that loses what a report says before the quote
-        out = self.compare("--new", self.changed(("def report_body(text):\n", "def report_body(text):\n    text = "
+        out = self.compare("--new", self.changed(("def report_body(text, message=True):\n", "def report_body(text, message=True):\n    text = "
                                                   "text.replace('## Verdict\\nZEBRA TWO', '')\n")))
         self.assertRegex(out, r"(?m)^  [0-9a-f]{12}: report text differs$")
 
