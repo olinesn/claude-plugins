@@ -431,15 +431,22 @@ def test_every_shape_that_runs_a_recording_holds_it(core):
 # fuzz-3: in a recording quoted two levels deep (`bash -c "bash -c \\"…\\""`), a --data-file isn't found, and
 # an inline record in double quotes inside double quotes isn't read.
 PINNED_RECORD = record_file(record_of(["R1.C1"], "quick", "a claim"), "")
+PINNED_SPACED = record_file(record_of(["R1.C1"], "quick", "a claim"), "day 1 (pilot)")
 PINNED = {
     "fuzz-2": [f'bash -c "python3 agentops.py event review.run --data-file {PINNED_RECORD}; echo ok"',
                f"ssh host 'cd /tmp; python3 agentops.py event review.run --data-file {PINNED_RECORD}; echo ok'"],
     "fuzz-4": [f'F={PINNED_RECORD}; python3 agentops.py event review.run --data-file "$F" 2>&1 | tail -2',
                f'S={PINNED_RECORD.rsplit("/", 1)[0]} && python3 agentops.py event review.run --data-file '
-               f'"$S/{PINNED_RECORD.rsplit("/", 1)[1]}"'],
+               f'"$S/{PINNED_RECORD.rsplit("/", 1)[1]}"',
+               # set inside backticks: found by exploring the first fix's branch
+               f'x=`S={PINNED_RECORD.rsplit("/", 1)[0]} && python3 agentops.py event review.run --data-file '
+               f'"$S/{PINNED_RECORD.rsplit("/", 1)[1]}"`'],
     "fuzz-3": [f'bash -c "bash -c \\"python3 agentops.py event review.run --data-file {PINNED_RECORD}\\""',
                "sh -c " + dq("sh -c " + dq("python3 agentops.py event review.run --data "
-                                           + q(json.dumps(record_of(["R1.C1"], "quick", "a claim")))))],
+                                           + q(json.dumps(record_of(["R1.C1"], "quick", "a claim"))))),
+               # a path with spaces in `eval "$(echo '…'; true)"`: found by exploring the first fix's branch
+               'eval "$(echo ' + q(f"python3 agentops.py event review.run --data-file {q(PINNED_SPACED)}")
+               + '; true)"'],
 }
 
 
