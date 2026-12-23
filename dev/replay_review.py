@@ -38,9 +38,9 @@ report, 1 when one didn't, 2 on a usage error.
 `Mode: approach` isn't in the reviewer's instructions yet: until it is, the reviewer treats it as standard, and it runs
 here on standard's model and effort.
 
-A standard run costs about $1 at list prices, more on a long record. Needs a signed-in `claude`, git and python3. This
-doesn't take the machine's test lock: run it under the lock. The cut files and each session's output stay in a folder
-under $TMPDIR, named at the end."""
+A standard run on a record of two steps cost $0.26 at list prices (23 December 2026); a long record costs more. Needs a
+signed-in `claude`, git and python3. This doesn't take the machine's test lock: run it under the lock. The cut files
+and each session's output stay in a folder under $TMPDIR, named at the end."""
 import argparse, csv, glob, json, os, re, shlex, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
