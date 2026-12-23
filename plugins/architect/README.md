@@ -95,7 +95,8 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |
 | `skills/retro/scripts/loops.py` | The retro's reader of loopguard's loop events in the registry |
-| `skills/review/SKILL.md` | The `/architect:review` command |
+| `skills/review/SKILL.md` | The `/architect:review` command: every step of a quick or standard review. It is loaded whole each time the skill is called, so what only deep reviews and audits need is in the next file |
+| `skills/review/deep-and-audit.md` | The steps deep reviews and audits add: the header, the review's id, the second and outside opinions, the arbiter, the answer key and the grades. Sessions read it in those two modes only |
 | `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
 | `skills/review/scripts/outside_opinion.py` | The opt-in outside opinion for deep reviews and audits: a local Ollama or OpenAI-compatible server, or a command; prints `off` unless this machine names one |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), counts an audit's reviewers and arbiter as one review, reports the model and effort of the session and each subagent, their tokens and list-price cost (a dated price table, `PRICES`) and prompt sizes, and caps the size. `--arbiter` writes the arbiter's blind view (`--reports` names the calls whose reports it judges); `--audit-key` says which model was Reviewer A and which B |
