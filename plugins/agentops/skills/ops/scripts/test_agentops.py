@@ -411,6 +411,15 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(out["summary"]["reviews"], 1)
         self.assertNotIn(test_id, [x["id"] for x in out["reviews"]])
 
+    def test_reviews_keep_a_follow_up_saved_before_the_review_it_answers(self):
+        # 22 December: review 1's record was held to the turn's end, so review 2's follow-up was saved first and
+        # `agentops reviews` showed R1.T1 as never looked at
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-held")
+        self.record_review(env, [], [("R1.T1", "still open")])
+        self.record_review(env, [self.finding("R1.T1", "adopt", "atomic replace drops hard links")])
+        out = json.loads(self.ops("reviews", "--json").stdout)["reviews"]
+        self.assertEqual([[x["outcome"] for x in r["findings"]] for r in out], [["still open"], []])
+
     def test_reviews_follow_up_only_earlier_reviews_of_a_known_session(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="rv-4")
         f = self.finding
@@ -697,6 +706,37 @@ class AgentOps(unittest.TestCase):
         r = self.ops("doctor", env=env, check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("NO  registry clone: none", r.stdout)
+
+    def sync_plugin(self, name, version, bucket="ebb491f4_3cb5be5a", listed=True, last_updated=1797987607791):
+        # as a cloud session had fuzz synced on 22 December 2026 (manifest.json's fields as read there, the ids
+        # replaced): the manifest's "version" is claude.ai's count, not the plugin's
+        d = os.path.join(self.home, ".claude", "plugins", "synced", bucket)
+        os.makedirs(os.path.join(d, name, ".claude-plugin"), exist_ok=True)
+        with open(os.path.join(d, name, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"$schema": "https://anthropic.com/claude-code/plugin.schema.json", "name": name,
+                       "version": version, "author": {"name": "x"}}, f)
+        entry = {"pluginId": "plugin_x", "name": name, "description": "d", "version": "0001",
+                 "updatedAt": "2026-12-23T00:56:44.619266Z", "marketplaceName": "claude-plugins",
+                 "installationPreference": "available", "marketplaceKind": "account_marketplace",
+                 "marketplaceId": "marketplace_x", "createdAt": "2026-12-23T00:56:44.619266Z"}
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"lastUpdated": last_updated, "plugins": [entry] if listed else [], "checkedIds": ["plugin_x"]}, f)
+
+    def test_a_synced_plugin_is_in_the_trace_and_doctors_list(self):
+        plugins = os.path.join(self.home, ".claude", "plugins")
+        os.makedirs(plugins, exist_ok=True)
+        with open(os.path.join(plugins, "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {"agentops@tools": [{"version": "9"}],
+                                                 "redteam@tools": [{"version": "0.1.10"}]}}, f)
+        self.sync_plugin("fuzz", "0.1.4")
+        self.sync_plugin("redteam", "0.1.9", bucket="b2")  # an installed copy takes its place
+        self.sync_plugin("mutation", "0.1.4", bucket="b3", listed=False)  # a folder no longer synced
+        self.sync_plugin("fuzz", "0.1.3", bucket="b4", last_updated=1)  # an older account's bucket
+        self.assertTrue(self.hook_end("s-1", self.repo_dir("me/tools")))
+        with open(os.path.join(self.reg, "traces", "2026", "11", "s-1.json")) as f:
+            self.assertEqual(json.load(f)["plugins"],
+                             {"agentops@tools": "9", "redteam@tools": "0.1.10", "fuzz@synced": "0.1.4"})
+        self.assertIn("fuzz@synced@0.1.4", self.ops("doctor").stdout)
 
     def repo_dir(self, name, url=None):
         # a working copy whose origin is github.com/<name>, or url (never fetched: only its URL is read)
@@ -1271,6 +1311,19 @@ class AgentOps(unittest.TestCase):
         self.assertIn("FAIL review 2 recorded as quick on opus at high effort; quick wants sonnet at medium", out)
         self.assertIn("FAIL architect 'Architect quick review' asked for opus at high, ran on claude-opus-5-5", out)
 
+    def test_fresh_check_counts_a_synced_plugin(self):
+        # 22 December: fuzz moved from the setup script to claude.ai's sync, and the check failed with "fuzz not
+        # installed" on a session that had it
+        reviews = [{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}]
+        code, out = self.fresh_session(reviews, plugins={"architect@mk": "0.2.0", "agentops@synced": "0.3.0"})
+        self.assertEqual(code, 0, out)
+
+    def test_fresh_check_fails_a_stale_synced_plugin(self):
+        code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}],
+                                       plugins={"architect@mk": "0.2.0", "agentops@synced": "0.2.9"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("agentops 0.2.9 (released 0.3.0)", out)
+
     def test_fresh_check_warns_when_a_review_is_recorded_before_it_is_answered(self):
         code, out = self.fresh_session([{"ids": ["R1.T1"]}, {"ids": ["R2.T1"]}], relay_first=False)
         self.assertEqual(code, 0, out)
@@ -1480,6 +1533,19 @@ class FreshCheckRules(unittest.TestCase):
         import loopguard
         for url in cases:
             self.assertEqual(loopguard.parse_repo(url), self.ops.parse_repo(url), url)
+
+    def test_reviews_are_ordered_by_their_numbers_not_by_when_they_were_saved(self):
+        # 22 December, session 71a4bdfc: review 1's record was held until the turn's end, so review 2's, with no
+        # finding to hold, was saved first, and the check failed both numberings
+        def record(eid, findings, followup):
+            return {"id": eid, "at": eid, "data": {"mode": "quick", "findings": findings, "followup": followup,
+                                                   "reviewer": {"model": "sonnet", "effort": "medium"}}}
+        second = record("20261223T014404819218-6d0abf3c", [], [{"finding": "R1.T1", "status": "still open"}])
+        first = record("20261223T014412284891-dbbaceb5", [{"id": "R1.T1"}], [])
+        lines = [f"{s} {t}" for s, t in self.ops.fresh_check({"id": "s"}, "", [second, first])]
+        self.assertIn("ok review 1 (20261223T014412284891-dbbaceb5) is numbered 1: findings R1.T1", lines)
+        self.assertIn("ok review 2 (20261223T014404819218-6d0abf3c) has no findings; its follow-ups on review 1 show "
+                      "it counted it; follows up R1.T1", lines)
 
     def test_digest_steps_keep_a_quoted_step_number_inside_its_step(self):
         steps = self.ops.digest_steps("[1] AGENT: see\n[3] quoted from the report\n[2] RESULT[ERROR]: no\n")

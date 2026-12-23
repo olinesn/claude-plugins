@@ -16,9 +16,10 @@ SCRIPTS = os.path.join(repo, "plugins", "architect", "skills", "review", "script
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 ID = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
 # API list prices per million tokens: input, output, cache read, cache write for 5 minutes, for 1 hour
-# (from the claude-api skill's model table, cached 3 November 2026; check the pricing page before relying on them)
+# (platform.claude.com/docs/en/about-claude/pricing, checked 23 December 2026; check it before relying on them)
 PRICES = {"claude-fable-5-2": (8, 40, 0.20, 10, 16), "claude-opus-5-5": (4, 20, 0.20, 5, 8),
-          "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4)}
+          "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4),
+          "claude-opus-5-6": (4, 20, 0.20, 5, 8), "claude-sonnet-5-6": (2, 10, 0.10, 2.5, 4)}
 
 
 def cost(model, tok):

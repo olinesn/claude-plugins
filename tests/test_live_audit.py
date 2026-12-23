@@ -121,5 +121,40 @@ class Guard(unittest.TestCase):
         self.assertEqual(run("not json"), "deny")  # what it can't read, it refuses
 
 
+class Report(unittest.TestCase):
+    """dev/live_audit_report.py, run on a made-up audit: each agent's cost comes from its model's price row."""
+
+    def test_each_current_model_gets_a_cost(self):
+        # a million tokens of each kind: input, output, cache read, 5-minute and 1-hour cache writes
+        usage = {"input_tokens": 10**6, "output_tokens": 10**6, "cache_read_input_tokens": 10**6,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 10**6, "ephemeral_1h_input_tokens": 10**6}}
+        costs = {"claude-opus-5-6": "$37.20", "claude-sonnet-5-6": "$18.60",
+                 "claude-opus-5-5": "$37.20", "claude-sonnet-5-5": "$18.60"}
+        with tempfile.TemporaryDirectory() as tmp:
+            run, project = os.path.join(tmp, "run"), os.path.join(tmp, "config", "projects", "p")
+            subagents = os.path.join(project, "sid", "subagents")
+            os.makedirs(run)
+            os.makedirs(subagents)
+
+            def write(path, *records):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("".join(json.dumps(r) + "\n" for r in records))
+            write(os.path.join(run, "events.jsonl"), {"type": "assistant", "uuid": "u1", "session_id": "sid"})
+            write(os.path.join(project, "sid.jsonl"), {"type": "assistant", "uuid": "u1", "message": {"content": [
+                {"type": "tool_use", "id": f"call-{m}", "name": "Agent",
+                 "input": {"subagent_type": "architect:architect", "description": m}} for m in costs]}})
+            for m in costs:
+                write(os.path.join(subagents, f"agent-{m}.jsonl"),
+                      {"type": "assistant", "message": {"id": "r1", "model": m, "usage": usage, "content": []}})
+                write(os.path.join(subagents, f"agent-{m}.meta.json"),
+                      {"toolUseId": f"call-{m}", "agentType": "architect:architect", "description": m})
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "dev", "live_audit_report.py"), run, ROOT],
+                               capture_output=True, text=True, encoding="utf-8",
+                               env=dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"),
+                                        PYTHONIOENCODING="utf-8"))
+        for model, dollars in costs.items():
+            self.assertIn(f"- architect:architect '{model}': {dollars}", r.stdout, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

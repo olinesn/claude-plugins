@@ -25,7 +25,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
 2. **Start the fresh session** with `create_session`:
    - `source_url`: `https://github.com/olinesn/agent-registry`. With the registry as its repository, the environment's setup script installs the newest plugins and runs `agentops init`, so the session records to the registry and pushes its trace at the end of each turn. No approval is needed.
-   - `model`: `claude-opus-5-5`, at `effort`: `high`. That is what the owner's app sessions run on, and the bugs this catches were behavioural.
+   - `model`: `claude-opus-5-6`, at `effort`: `high`. That is what the owner's app sessions run on, and the bugs this catches were behavioural.
    - `title`: `Fresh-session check (automated): two quick architect reviews`, `tags`: `["fresh-session-check"]`.
    - `prompt`: exactly this, with your marker:
 
@@ -85,12 +85,12 @@ On top of the checks below, an audit's record must be the arbiter's (Fable at xh
 | Check | What fails it | The bug it catches |
 |---|---|---|
 | Two `review.run` records for the session | Fewer or more | A review that wasn't recorded |
-| Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1 | The next review numbered 1 again |
+| Numbering | Review 2's finding ids are not `R2.…`, or it follows up a finding that isn't from review 1. Reviews are ordered by their numbers, not by when their records were saved | The next review numbered 1 again |
 | Reviewer settings | The record's mode, model or effort, or the architect subagent's (asked for and, from agentops 0.1.18, actually run), isn't the mode's (quick: Sonnet at medium) | A review on the wrong model or effort |
 | Audits only: grades and agents | The record has no grade for each reviewer setting, or an audit didn't start one reviewer on Fable at high, one on Opus at high and one arbiter on Fable at xhigh | An audit whose reviewer grades never reach the retro, or that ran on the wrong models |
 | Shown and answered | After the report arrived, neither the reply before the next review's start nor the turn's closing message points to the report card (or pastes the report) and answers each finding id | A report recorded without being shown; findings not answered by id |
 | Recorded after the relay | **warn**: recorded before the reply that answers it (the review skill says to record last) | The order the review skill asks for |
-| Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch | A cached container's stale plugins |
+| Plugins | Any installed version, or the architect version the reviews ran, differs from the marketplace on the plugins repo's default branch (a plugin synced from claude.ai counts, at the version of its synced copy) | A cached container's stale plugins |
 | Cloud | **warn**: the session wasn't a cloud session | The cloud checkout and setup script went untested |
 
 A review with no findings carries no number in its record, so with no findings at all the result is INCOMPLETE. Run it again: the task gives the reviews something to find.

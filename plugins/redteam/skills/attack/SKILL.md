@@ -100,6 +100,8 @@ Fixers open each PR as a **draft** and mark it ready for review only once the fi
 
 **Before you call any PR ready** (to the owner, in a check-in or in the final report), run `ready-check` on it and read all of its output: the file list, mergeability, every check run, and the description's first and last lines. A fixer marking its PR ready isn't enough. Tell the owner a PR is ready only when `ready-check` exits 0; otherwise give its flags. Look at the file list yourself as well: every file should belong to that fix. On luc3d a symlink reached the main branch through #558, in a PR that had been called ready.
 
+**The fix itself must also have been attacked once before then,** above all for whether somebody else can use up the legitimate user's allowance (a rate limit, a lockout, a quota, a connection cap). On crab-robot, a limit of one PIN guess a second per address let any website open on the owner's phone send guesses from that address and lock the phone out, and the red team missed it. The fixer does this in its step 7; if its PR description doesn't say what it tried, do it yourself.
+
 The project's CI runs the full suite on each PR; fixers run their own reproducer and the area's tests.
 
 **If the project's CI runs no tests** (only a build or a preview, say), nothing checks the PRs together. Once every fix PR is open, merge all their branches onto the base in a scratch worktree and run the full suite there. That combined run is the only test check, so run it again whenever a commit is added to any of the PRs afterwards, and whenever the base moves. A patch that still applies is not a test. Tell the owner what each combined run covered.

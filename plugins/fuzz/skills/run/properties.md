@@ -31,6 +31,12 @@ Skip code whose behavior depends on hardware, real time or another process. Thos
 
 Each property is a test function named after the rule: `test_frame_times_read_back_as_written`.
 
+**A property that checks for hangs** ("returns within 10 s") needs a time limit it can enforce, and Hypothesis's shrinking makes that hard. Run the code in a thread with `join(10)`, and a loop that never ends leaves the thread running: Python can't stop a thread. When Hypothesis then shrinks the input, it replays the failure many times. Each replay of an input that still hangs waits out the limit and leaves one more thread spinning. That goes on for up to Hypothesis's 5-minute shrinking cap on each failing test, which can use up much of a CI job's time limit. Do one of two things:
+- **Turn shrinking off on that test alone:** `@settings(phases=set(Phase) - {Phase.shrink})` above the `@given`. The failure it reports is the first one found, not the smallest: shorten it by hand before pinning it.
+- **Run the code in a subprocess** with `subprocess.run(..., timeout=10)`. A subprocess can be killed, so shrinking works, but each example pays for starting a process.
+
+In claude-plugins, answer_check's properties did the first (`NO_SHRINK` in `tests/test_answer_check_properties.py`), for the two tests that call the hook under a 10 s limit.
+
 ## Stateful tests: when a series of steps matters
 
 Some bugs only show after a series of calls, each of which is right on its own. A property of one input can't reach them: `load(save(x)) == x` holds, and still the second restore after a change brings the change back. For those, Hypothesis runs a **state machine**: a random series of steps against the real object, checked after every step against a **model**, a plain dict, list or number that does the same thing in an obviously right way. On a failure it shrinks the series to the shortest that still fails, and prints it as code.
@@ -131,6 +137,7 @@ Hypothesis's defaults find little in real code. Build inputs that look like the 
 - **Collections:** empty, one element, duplicates, unsorted, very long.
 - **Arrays:** zero rows, one row, NaN rows, the wrong dtype or shape where a caller could pass one.
 - **Files:** empty, truncated, written by another tool, with extra or missing columns, with a byte-order mark.
+- **Shell commands:** wrap the core in the shapes real commands take (`&&`, `;`, a pipe into `tail`, `sh -c "…"`, `$( )`, a here-document, a trailing `# comment`). **Whatever follows a here-document or a comment starts on a new line.** A here-document ends only at a line that holds nothing but its delimiter, and a comment runs to the end of its line. A shape that joins with `; ` or `&&`, or closes a `)` on the same line, puts the next piece inside the here-document or the comment, and the result is a command Bash can't even read. A property then fails on an input no one could run. Check whether the inner command ends in either, and join with a newline when it does. answer_check's properties hit this when `)` and `; fi` landed on a here-document's last line: the hook holds a command it can't read, on purpose, so the "never holds a mere mention" property failed on a wrong input.
 
 ### Every platform CI runs
 

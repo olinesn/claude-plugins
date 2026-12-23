@@ -573,12 +573,34 @@ def git_info(cwd):
             "branch": g("rev-parse", "--abbrev-ref", "HEAD"), "commit": g("rev-parse", "HEAD")}
 
 
+def synced_plugins():
+    """{name: version} of the plugins synced from the claude.ai account, which installed_plugins.json doesn't list.
+    Each bucket's manifest.json names what it syncs; its "version" is claude.ai's own count ("0001"), so the version
+    comes from the synced copy's plugin.json."""
+    out, stamp = {}, {}
+    for path in glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/manifest.json")):
+        m = read_json(path, {}) or {}
+        for p in m.get("plugins") or []:
+            name = p.get("name")
+            if not name:
+                continue
+            own = read_json(os.path.join(os.path.dirname(path), name, ".claude-plugin", "plugin.json"), {}) or {}
+            when = m.get("lastUpdated") or 0
+            if own.get("version") and when >= stamp.get(name, 0):
+                out[name], stamp[name] = own["version"], when
+    return out
+
+
 def installed_plugins():
+    """{"name@marketplace": version}; a synced plugin is "name@synced", unless an installed copy of that name takes
+    its place."""
     d = read_json(os.path.expanduser("~/.claude/plugins/installed_plugins.json"), {}) or {}
     out = {}
     for key, installs in (d.get("plugins") or {}).items():
         if installs:
             out[key] = installs[0].get("version")
+    installed = {k.partition("@")[0] for k in out}
+    out.update({f"{n}@synced": v for n, v in synced_plugins().items() if n not in installed})
     return out
 
 
@@ -1305,6 +1327,28 @@ def excluded_reviews(events):
     return {(e.get("data") or {}).get("review") for e in events if e.get("type") == "review.exclude"}
 
 
+def review_number(event):
+    """Which review a record is of, from the record itself: its findings' number, else one more than the latest
+    review it follows up; None when it says neither."""
+    d = event.get("data") or {}
+    for key, field, step in (("findings", "id", 0), ("followup", "finding", 1)):
+        nums = [int(m.group(1)) for m in (FINDING_ID.match(str(x.get(field, ""))) for x in d.get(key) or []) if m]
+        if nums:
+            return max(nums) + step
+    return None
+
+
+def in_review_order(events):
+    """One session's review.run events, first review first. Saved order isn't review order: a record the architect's
+    hook holds is written at the turn's end, after a later review's record that had no finding to hold."""
+    evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
+    # Only when the records say 1, 2, … once each: a repeated or missing number is what the fresh-check is there to catch
+    numbers = [review_number(e) for e in evs]
+    if None not in numbers and sorted(numbers) == list(range(1, len(evs) + 1)):
+        evs.sort(key=review_number)
+    return evs
+
+
 def review_records(reg, days=None):
     """The architect's reviews (review.run events), oldest first, each finding with the latest status a later review
     of the same session gave it (its "followup" list), or None when no later review looked. Finding ids carry the
@@ -1322,6 +1366,7 @@ def review_records(reg, days=None):
     traces = {t.get("id"): t for t in load_all(reg, "traces", None) if t.get("id") in by_session}
     out = []
     for sid, rs in by_session.items():
+        rs = in_review_order(rs)
         for i, r in enumerate(rs):
             d = r.get("data") or {}
             later = {}
@@ -1539,7 +1584,7 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     ok; FAIL; warn (a rule broken that the user doesn't see); ?? (no data where there should be: the result is
     incomplete); -- (no data, and none needed)."""
     out = []
-    evs = sorted(events, key=lambda e: (e.get("at", ""), e.get("id", "")))
+    evs = in_review_order(events)
     want = REVIEW_MODES.get(mode, set())
     # an audit's record is its arbiter's, and the two reviewers it judged run on the mode's other settings
     audit = mode == "audit"
@@ -1714,8 +1759,8 @@ def fresh_check(trace, text, events, reviews=2, mode="quick", released=None):
     if not versions:
         out.append(("??", "no marketplace to compare the session's plugins with (pass --plugins-repo)"))
     else:
-        stale = [f"{n} {have.get(f'{n}@{market}', 'not installed')} (released {v})"
-                 for n, v in sorted(versions.items()) if have.get(f"{n}@{market}") != v]
+        got = {n: have.get(f"{n}@{market}", have.get(f"{n}@synced")) for n in versions}
+        stale = [f"{n} {got[n] or 'not installed'} (released {v})" for n, v in sorted(versions.items()) if got[n] != v]
         ran = sorted({str((e.get("data") or {}).get("architect")) for e in evs} - {versions.get("architect")})
         if ran:
             stale.append(f"reviews ran architect {', '.join(ran)} (released {versions.get('architect')})")
