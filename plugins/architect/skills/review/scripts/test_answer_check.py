@@ -845,6 +845,33 @@ def notified(tid, aid, status, result, t):
                  "<usage><duration_ms>90000</duration_ms></usage>\n</task-notification>", t)
 
 
+def ran(tid, command, output, t, msg_id, err=False):
+    """A Bash call and its result."""
+    return [entry("assistant", [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": command}}], t,
+                  msg_id),
+            entry("user", [{"type": "tool_result", "tool_use_id": tid, "is_error": err, "content": output}], t)]
+
+
+def arbiter_call(tid, t, msg_id):
+    """The arbiter started as SKILL.md step 4b starts it: its brief names the digest, not the reviewers."""
+    return entry("assistant", [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+        "subagent_type": "architect:arbiter", "model": "fable", "effort": "xhigh", "description": "Audit arbiter",
+        "prompt": "Digest: /tmp/arbiter-digest-1.md\nMode: audit"}}], t, msg_id)
+
+
+RELOADED = ("(Re-invocation of /architect:review — the skill instructions were previously loaded; the arguments or "
+            "dynamic output below are new.)")
+
+
+def reinvoked(t, args=None, split=False):
+    """The app's message when the skill, already loaded, is called again (a meta user entry, three real sessions):
+    its marker, then the skill's text, with an ARGUMENTS line in the same block or the next one where it has one."""
+    skill = ("# Architect review\n\nThe aim is a review that is **not anchored on your own view**." +
+             (f"\n\nARGUMENTS: {args}" if args else ""))
+    blocks = [RELOADED, skill] if split else [f"{RELOADED}\n\n{skill}"]
+    return entry("user", [{"type": "text", "text": b} for b in blocks], t, isMeta=True)
+
+
 class BlindDigest(unittest.TestCase):
     """The red team's breaks of digest.py --arbiter (21 December). (Here because the review's digest tests are
     another session's to change today; CI runs this file.)"""
@@ -854,19 +881,30 @@ class BlindDigest(unittest.TestCase):
         self.path = os.path.join(self.home, ".claude", "projects", "-w", "sid.jsonl")
         os.makedirs(os.path.dirname(self.path))
 
-    def digest(self, entries, *args):
+    def process(self, entries, *args):
+        """digest.py on a transcript of these entries: the finished process."""
         with open(self.path, "w") as f:
             f.write("".join(json.dumps(e) + "\n" for e in entries))
-        out = os.path.join(self.home, "arbiter-digest-t.md")
         env = dict(os.environ, HOME=self.home)
         for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "ARCHITECT_OUTSIDE_REVIEWER"):
             env.pop(k, None)
-        r = subprocess.run([sys.executable, os.path.join(HERE, "digest.py"), self.path,
-                            *(args or ("--arbiter", "--out", out))], env=env, cwd=self.home, capture_output=True,
-                           text=True, timeout=60)
+        return subprocess.run([sys.executable, os.path.join(HERE, "digest.py"), self.path, *args], env=env,
+                              cwd=self.home, capture_output=True, text=True, timeout=60)
+
+    def digest(self, entries, *args):
+        """The arbiter's digest (with no args), or what digest.py printed with these args."""
+        out = os.path.join(self.home, "arbiter-digest-t.md")
+        r = self.process(entries, *(args or ("--arbiter", "--out", out)))
         self.assertEqual(r.returncode, 0, r.stderr)
         if args:
             return r.stdout
+        with open(out, encoding="utf-8") as f:
+            return f.read()
+
+    def arbiter(self, entries, *more):
+        """The arbiter's digest, written with more arguments (--reports)."""
+        out = os.path.join(self.home, "arbiter-digest-t.md")
+        self.digest(entries, "--arbiter", "--out", out, *more)
         with open(out, encoding="utf-8") as f:
             return f.read()
 
@@ -1289,6 +1327,270 @@ class BlindDigest(unittest.TestCase):
         for secret in ("fable reviewer", "opus reviewer"):
             self.assertNotIn(secret, out)
         self.assertIn("the summary is hidden", out)
+
+    def subagents(self, *calls_):
+        """Reviewers' subagent transcripts, (tool id, model, description) each, as the app writes them."""
+        sub = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(sub, exist_ok=True)
+        for tid, model, description in calls_:
+            with open(os.path.join(sub, f"agent-{tid}.meta.json"), "w") as f:
+                json.dump({"agentType": "architect:architect", "description": description, "toolUseId": tid}, f)
+            with open(os.path.join(sub, f"agent-{tid}.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:02:00Z", "isSidechain": True,
+                                    "effort": "high", "message": {"role": "assistant", "id": f"s-{tid}", "model": model,
+                                                                  "content": "Reading the digest.",
+                                                                  "usage": {"input_tokens": 1000,
+                                                                            "output_tokens": 100}}}) + "\n")
+
+    def test_no_reviewers_call_reaches_the_arbiter_whichever_review_it_is_in(self):
+        # the owner's decision a (23 December): the arbiter's digest hid only the calls it counted in the audit, so
+        # each grouping miss in join_reruns() showed a call's model beside a report. Every reviewer's call, agent id
+        # and subagent line is hidden now, in any review; earlier reviews' reports stay, unattributed, to follow up
+        earlier = [entry("user", "/architect:review deep", "2026-01-01T00:00:00Z"),
+                   reviewers("2026-01-01T00:00:10Z", "m0", ("t01", "fable", "architect"), ("t02", "opus", "architect"),
+                             description="Deep review of the retry plan"),
+                   finished("t01", "a0000000000000001", "## Verdict\nEARLIER FABLE REPORT", "2026-01-01T00:00:20Z"),
+                   finished("t02", "a0000000000000002", "## Verdict\nEARLIER OPUS REPORT", "2026-01-01T00:00:30Z"),
+                   entry("assistant", "Done with both: R1.C1 adopt.", "2026-01-01T00:00:40Z", "m00")]
+        self.subagents(("t01", "claude-fable-5-2", "Deep review of the retry plan"),
+                       ("t02", "claude-opus-5-5", "Deep review of the retry plan"),
+                       ("t1", "claude-fable-5-2", "Audit reviewer"), ("t2", "claude-opus-5-5", "Audit reviewer"))
+        out = self.digest(earlier + self.first_audit()[:4])
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertIn("this review is number 2 in this session, an audit", out)
+        self.assertEqual([end.count("OLD REPORT ONE"), end.count("OLD REPORT TWO")], [1, 1])
+        for report in ("EARLIER FABLE REPORT", "EARLIER OPUS REPORT"):
+            self.assertIn(report, timeline)
+        for secret in ('"model"', '"effort"', "Deep review of the retry plan", "Audit reviewer", "Mode: deep",
+                       "a0000000000000001", "a0000000000000002", "claude-fable-5-2", "claude-opus-5-5"):
+            self.assertNotIn(secret, out)
+        self.assertEqual(timeline.count("a reviewer in another review (its model, effort and brief are hidden"), 2)
+        self.assertEqual(out.count("architect:architect: a reviewer (hidden: the audit is blind)"), 4)
+
+    def test_the_arbiter_judges_two_reviewers_reports(self):
+        # the owner's decision b (23 December): one report has nothing to weigh it against, and where the digest
+        # counted a reviewer run again as a review of its own, the other's report sat in the arbiter's timeline.
+        # --arbiter now says so, and the session can name the two calls (--reports); --audit-key reads the same ones
+        out_file = os.path.join(self.home, "arbiter-digest-t.md")
+        one = self.first_audit()[:3]  # the opus reviewer still running
+        failed = one + [finished("t2", "a1000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z",
+                                 err=True)]
+        for name, entries in (("still running", one), ("failed", failed)):
+            with self.subTest(name):
+                r = self.process(entries, "--arbiter", "--out", out_file)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("note: digest.py --arbiter: the latest audit has 1 reviewer's report, and its arbiter "
+                              "judges two", r.stdout)
+                self.assertIn("a1000000000000001 (report at step 4)", r.stdout)
+                self.assertNotIn("fable", r.stdout)  # this lands in the session's record: no model in it
+        # the session started the arbiter with one report, stopped it, and ran the failed reviewer again: after an
+        # arbiter, join_reruns() takes no rerun, so the digest counted it as review 2, with one report
+        rerun = failed + [arbiter_call("t3", "2026-01-01T00:06:00Z", "m2"),
+                          finished("t3", "a1000000000000003", "[Request interrupted by user for tool use]",
+                                   "2026-01-01T00:06:30Z", err=True),
+                          reviewers("2026-01-01T00:07:00Z", "m3", ("t4", "opus", "architect")),
+                          finished("t4", "a1000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T00:12:00Z")]
+        r = self.process(rerun, "--arbiter", "--out", out_file)
+        self.assertIn("--reports <id>,<id>", r.stdout)
+        for aid in ("a1000000000000001", "a1000000000000004"):
+            self.assertIn(f"{aid} (report at step", r.stdout)
+        # named, the two reports are one audit, review 1, judged blind
+        out = self.arbiter(rerun, "--reports", "a1000000000000001,a1000000000000004")
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertIn("this review is number 1 in this session, an audit", out)
+        self.assertEqual([end.count("OLD REPORT ONE"), end.count("OPUS REPORT")], [1, 1])
+        for secret in ("OLD REPORT ONE", "OPUS REPORT", '"effort": "high"', "Audit reviewer", "a1000000000000001",
+                       "a1000000000000002", "a1000000000000004"):
+            self.assertNotIn(secret, timeline)
+        # the key, once that arbiter has reported, names the letters it read: by the ids the session gave the
+        # digest, or the same ids given again
+        a = "fable" if end.index("OLD REPORT ONE") < end.index("## Reviewer B") else "opus"
+        done = rerun + ran("t5", "python3 /x/scripts/digest.py --arbiter --reports a1000000000000001,a1000000000000004",
+                           "wrote /tmp/arbiter-digest-1.md (9000 chars, 14 steps)", "2026-01-01T00:13:00Z", "m4") + [
+            arbiter_call("t6", "2026-01-01T00:13:10Z", "m5"),
+            finished("t6", "a1000000000000006", "## Verdict\nARBITER", "2026-01-01T00:20:00Z")]
+        for args in ((), ("--reports", "a1000000000000001 a1000000000000004")):
+            with self.subTest(args=args):
+                key = self.digest(done, "--audit-key", *args)
+                self.assertIn("review 1 is an audit", key)
+                self.assertIn(f"Reviewer A: model {a}, effort high", key)
+                self.assertEqual(key.count("Reviewer "), 2)
+        # an id that names no report is refused
+        r = self.process(rerun, "--arbiter", "--out", out_file, "--reports", "a1000000000000001,a9")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no reviewer's report in this transcript has the id a9", r.stderr)
+
+    def test_an_arbiter_run_again_after_it_failed_reads_none_of_the_sessions_words_since(self):
+        # lifecycle-1 (round 3), the owner's decision c: an arbiter that failed or was stopped is started again, and
+        # step 4b writes its digest first. The session's words were hidden only up to the first arbiter's call, so
+        # what it wrote after (its own words, or a compaction's summary of them) reached the second arbiter, naming
+        # each model beside its verdict. They are hidden to the end of the record now
+        said = {"its own words": entry("assistant", "The fable reviewer's report was the stronger one; the opus "
+                                       "reviewer missed the retry bug. Starting the arbiter again.",
+                                       "2026-01-01T00:11:00Z", "m8"),
+                "a compaction": entry("user", "This session is being continued from a previous conversation that "
+                                      "ran out of context. Summary: the fable reviewer's verdict: OLD REPORT ONE. The "
+                                      "opus reviewer's verdict: OLD REPORT TWO. Next, start the arbiter again.",
+                                      "2026-01-01T00:12:00Z", isCompactSummary=True)}
+        for how, ended in (("API error", "API Error: 529 overloaded"),
+                           ("stopped", "[Request interrupted by user for tool use]")):
+            for what, words in said.items():
+                with self.subTest(how=how, what=what):
+                    out = self.digest(self.first_audit()[:4] + [
+                        arbiter_call("t3", "2026-01-01T00:06:00Z", "m2"),
+                        finished("t3", "a1000000000000003", ended, "2026-01-01T00:10:00Z", err=True), words])
+                    timeline, _, end = out.partition("# Reports to judge")
+                    self.assertEqual([end.count("OLD REPORT ONE"), end.count("OLD REPORT TWO")], [1, 1])
+                    for secret in ("fable reviewer", "opus reviewer"):
+                        self.assertNotIn(secret, out)
+                    self.assertIn("after this audit's reports came in", timeline)
+                    self.assertNotIn("no longer blind", out)  # no key was printed: the audit is still blind
+
+    def test_an_arbiter_run_again_after_it_reported_learns_nothing_of_who_wrote_which(self):
+        # the owner's decision c, for an arbiter that reported and is run again with no key printed: it reads the
+        # first arbiter's report, written blind, but nothing that ties a letter to a model. Not a reviewer call's
+        # model, effort, brief, description or agent id, not a reviewer's subagent line, and not the session's
+        # answers to the first arbiter's findings: the session knows which card came from which call
+        first = "## Verdict\nFIRST ARBITER: A:C1 upheld, B:C1 overturned.\n**R1.C1** [important · checked] retries"
+        audit = self.first_audit()[:4] + [
+            arbiter_call("t3", "2026-01-01T00:06:00Z", "m2"),
+            finished("t3", "a1000000000000003", first, "2026-01-01T00:10:00Z"),
+            entry("assistant", f"{first}\n**Executor response**\n- R1.C1 (A:C1, the fable reviewer's finding): adopt",
+                  "2026-01-01T00:11:00Z", "m3"),
+            entry("assistant", "Reviewer B was the opus one, going by its card.", "2026-01-01T00:12:00Z", "m4"),
+            entry("user", "Have the arbiter look again.", "2026-01-01T00:20:00Z")]
+        self.subagents(("t1", "claude-fable-5-2", "Audit reviewer"), ("t2", "claude-opus-5-5", "Audit reviewer"))
+        out = self.digest(audit)
+        timeline, _, end = out.partition("# Reports to judge")
+        self.assertEqual([end.count("OLD REPORT ONE"), end.count("OLD REPORT TWO")], [1, 1])
+        self.assertIn("REVIEW (arbiter's report): ## Verdict\nFIRST ARBITER", timeline)
+        for secret in ('"subagent_type": "architect:architect"', '"model": "opus"', '"effort": "high"',
+                       "Audit reviewer", "Mode: deep", "a1000000000000001", "a1000000000000002", "claude-fable-5-2",
+                       "claude-opus-5-5", "fable reviewer", "opus one"):
+            self.assertNotIn(secret, out)
+        self.assertNotIn("no longer blind", out)
+        # and the key, once the second arbiter has reported, says the audit was blind
+        key = self.digest(audit + [arbiter_call("t9", "2026-01-01T00:21:00Z", "m9"),
+                                   finished("t9", "a1000000000000009", "## Verdict\nSECOND", "2026-01-01T00:30:00Z")],
+                          "--audit-key")
+        self.assertIn("Reviewer A: model", key)
+        self.assertNotIn("not blind", key)
+
+    def test_the_answer_key_is_known_by_what_the_session_saw(self):
+        # the owner's decision e (23 December): a key print was any command that named digest.py and --audit-key,
+        # so a heredoc that edits digest.py set off "no longer blind", and a key the session saw another way didn't
+        audit = self.first_audit()[:-1]
+        for command in ("cat > /tmp/edit.py <<'EOF'\n# digest.py --audit-key prints the key\nEOF\npython3 /tmp/edit.py",
+                        "python3 /x/scripts/digest.py --audit-key > /tmp/key.txt"):  # written, not seen
+            with self.subTest(command=command[:30]):
+                out = self.digest(audit + ran("t8", command, "", "2026-01-01T00:11:00Z", "m5"))
+                self.assertNotIn("no longer blind", out)
+        key = ("review 1 is an audit; its arbiter calls the reviewers:\nReviewer A: model fable, effort high (report "
+               "at step 3)\nReviewer B: model opus, effort high (report at step 4)")
+        numbered = "\n".join(f"     {i}\t{line}" for i, line in enumerate(key.splitlines(), 1))
+        read = [entry("assistant", [{"type": "tool_use", "id": "t8", "name": "Read",
+                                     "input": {"file_path": "/tmp/key.txt"}}], "2026-01-01T00:11:00Z", "m5"),
+                entry("user", [{"type": "tool_result", "tool_use_id": "t8", "content": numbered}],
+                      "2026-01-01T00:11:01Z")]
+        for how, seen in (("a script's output", ran("t8", "bash /tmp/finish-audit.sh", key, "2026-01-01T00:11:00Z",
+                                                    "m5")), ("a file read back", read)):
+            with self.subTest(how):
+                head = self.digest(audit + seen).partition("\n[1]")[0]
+                self.assertIn("WARNING: this audit is no longer blind", head)
+                again = audit + seen + [arbiter_call("t10", "2026-01-01T00:20:00Z", "m7"),
+                                        finished("t10", "a1000000000000010", "## Verdict\nAGAIN", "2026-01-01T00:30:00Z")]
+                self.assertIn("so it was not blind: record the audit without grades", self.digest(again, "--audit-key"))
+
+    def test_the_apps_message_for_the_skill_run_again_is_a_request_for_a_review(self):
+        # the owner's decision e: the app's wording when the skill, already loaded, is called again (three real
+        # sessions), "(Re-invocation of /architect:review — …)", with no ARGUMENTS line in any of them. It was no
+        # request, so a new review after a deep review whose second opinion failed was taken for that one's rerun
+        half = [entry("user", "/architect:review deep", "2026-01-01T00:00:00Z"),
+                reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                finished("t2", "a9000000000000002", "API Error: 529 overloaded", "2026-01-01T00:02:00Z", err=True),
+                finished("t1", "a9000000000000001", "## Verdict\nFIRST REVIEW REPORT", "2026-01-01T00:08:00Z"),
+                entry("assistant", "The second opinion stopped on an API error. Executor response: R1.C1 adopt.",
+                      "2026-01-01T00:08:30Z", "m2")]
+        for split in (False, True):
+            with self.subTest(split=split):
+                out = self.digest(half + [reinvoked("2026-01-01T01:30:00Z", split=split),
+                                          reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect"))],
+                                  "--max-chars", "150000")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("FIRST REVIEW REPORT", out)
+        # after an audit's reviewer failed: with no arguments, or "audit", the reviewer run after it is the audit's
+        # rerun; with another mode's arguments, in the same block or the next, a review of its own
+        failed = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                  reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect"), ("t2", "opus", "architect")),
+                  finished("t1", "d3000000000000001", "## Verdict\nFABLE REPORT", "2026-01-01T00:05:00Z"),
+                  finished("t2", "d3000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z", err=True)]
+        for args, split, number in ((None, False, 1), ("audit", False, 1), ("audit", True, 1), ("quick", False, 2),
+                                    ("quick", True, 2)):
+            with self.subTest(args=args, split=split):
+                out = self.digest(failed + [reinvoked("2026-01-01T01:30:00Z", args, split),
+                                            reviewers("2026-01-01T01:30:10Z", "m4", ("t4", "opus", "architect"))],
+                                  "--max-chars", "150000")
+                self.assertIn(f"this review is number {number} in this session", out)
+                (self.assertIn if number == 2 else self.assertNotIn)("FABLE REPORT", out)
+
+    def test_an_outside_opinion_sent_to_the_background_is_judged_where_the_session_read_it(self):
+        # lifecycle-2 (round 3), the owner's decision f: sent to the background, the outside opinion's Bash result is
+        # only a launch notice, which was judged and graded as Reviewer C. Its report is judged where the session
+        # reads the task's output; never read, it is missing, and --arbiter says so
+        output = "/private/tmp/claude-501/-w/sid/tasks/bo1.output"
+        calls_ = [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+            "subagent_type": "architect:architect", "model": model, "effort": "high", "description": "Audit reviewer",
+            "prompt": "Mode: deep"}} for tid, model in (("t1", "fable"), ("t2", "opus"))]
+        calls_.append({"type": "tool_use", "id": "t9", "name": "Bash", "input": {
+            "command": 'python3 /p/skills/review/scripts/outside_opinion.py --mode audit --focus "general review"',
+            "description": "Ask the outside reviewer", "timeout": 600000, "run_in_background": True}})
+        start = [entry("user", "/architect:review audit", "2026-01-01T00:00:00Z"),
+                 entry("assistant", calls_, "2026-01-01T00:01:00Z", "m1"),
+                 entry("user", [{"type": "tool_result", "tool_use_id": "t9", "content":
+                                 f"Command running in background with ID: bo1. Output is being written to: {output}. "
+                                 "You will be notified when it completes."}], "2026-01-01T00:01:01Z",
+                       toolUseResult={"stdout": "", "stderr": "", "interrupted": False, "isImage": False,
+                                      "backgroundTaskId": "bo1"}),
+                 finished("t1", "f1000000000000001", "## Verdict\nFABLE REPORT BODY", "2026-01-01T00:06:00Z"),
+                 finished("t2", "f1000000000000002", "## Verdict\nOPUS REPORT BODY", "2026-01-01T00:06:01Z"),
+                 entry("user", f"<task-notification>\n<task-id>bo1</task-id>\n<output-file>{output}</output-file>\n"
+                       "<status>completed</status>\n<summary>Background command \"Ask the outside reviewer\" completed "
+                       "(exit code 0)</summary>\n</task-notification>", "2026-01-01T00:09:00Z")]
+
+        def read(tid, t):
+            return [entry("assistant", [{"type": "tool_use", "id": tid, "name": "Read", "input": {"file_path": output}}],
+                          t, f"m-{tid}"),
+                    entry("user", [{"type": "tool_result", "tool_use_id": tid, "content":
+                                    "     1\t## Verdict\n     2\tOUTSIDE REPORT BODY\n     3\t**R1.C1** [minor · inferred] x"}],
+                          t)]
+        reads = {"Read": read("t10", "2026-01-01T00:09:05Z"),
+                 "cat": ran("t10", f"cat {output}", "## Verdict\nOUTSIDE REPORT BODY", "2026-01-01T00:09:05Z", "m2"),
+                 "read twice": read("t10", "2026-01-01T00:09:05Z") + read("t11", "2026-01-01T00:09:30Z")}
+        for how, reading in reads.items():
+            with self.subTest(how):
+                out = self.digest(start + reading)
+                timeline, _, end = out.partition("# Reports to judge")
+                self.assertEqual(end.count("## Reviewer "), 3)
+                self.assertEqual(end.count("OUTSIDE REPORT BODY"), 1)
+                self.assertNotIn("Command running in background", end)
+                # shown again in the timeline, it would say which judged report is the outside opinion's
+                self.assertNotIn("OUTSIDE REPORT BODY", timeline)
+        # never read: not judged, and the session is told
+        out_file = os.path.join(self.home, "arbiter-digest-t.md")
+        r = self.process(start, "--arbiter", "--out", out_file)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("its output was never read", r.stdout)
+        with open(out_file, encoding="utf-8") as f:
+            text = f.read()
+        end = text.partition("# Reports to judge")[2]
+        self.assertEqual(end.count("## Reviewer "), 2)
+        self.assertNotIn("Command running in background", end)
+        self.assertIn("the session never read its output", text)
+        self.assertNotIn("outside opinion", self.digest(start, "--audit-key"))
+        # it comes with the reviewers the session names
+        end = self.arbiter(start + reads["Read"], "--reports", "f1000000000000001,f1000000000000002").partition(
+            "# Reports to judge")[2]
+        self.assertEqual([end.count("## Reviewer "), end.count("OUTSIDE REPORT BODY")], [3, 1])
 
 
 class CompareHolds(unittest.TestCase):
