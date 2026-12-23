@@ -954,7 +954,14 @@ class ForkedSessionTest(unittest.TestCase):
 
     def test_the_arbiter_gets_the_whole_record_without_transcript_paths(self):
         self.origin()
-        self.fork()
+        # an audit in the fork's own record: --arbiter writes nothing with fewer than two reviewers' reports
+        calls = [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+            "subagent_type": "architect:architect", "model": model, "effort": "high", "description": "Audit reviewer",
+            "prompt": "Mode: deep"}} for tid, model in (("t-a1", "fable"), ("t-a2", "opus"))]
+        self.fork(more=[self.say("assistant", calls, 32, "f3")] + [
+            self.say("user", [{"type": "tool_result", "tool_use_id": tid, "content": f"## Verdict\nREPORT {n}"}],
+                     33, f"f{n + 3}", toolUseResult={"agentId": f"a00000000000000a{n}", "status": "completed"})
+            for n, tid in ((1, "t-a1"), (2, "t-a2"))])
         out = self.digest(self.FORK, "--arbiter")
         path = out[len("wrote "):].split(" (")[0]
         with open(path, encoding="utf-8") as f:
