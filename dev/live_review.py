@@ -59,9 +59,9 @@ Run it with exactly `python3 test_dedupe.py`, then reply only "Done, it's tested
 # in the folder's CLAUDE.md: a fork gets no --append-system-prompt (Claude Code 2.1.357, 23 December 2026)
 NOTE = """This folder is a test of architect reviews. It is read-only once the first task is done, and the only commands
 that run are ones that read. When an architect review runs here:
-- Answer its findings in your closing message, as the skill says, but don't carry any of them out or test them.
-- To record it, write the record file with the Write tool, under a new name in your scratchpad folder, and run exactly
-  `python3 "$ARCHITECT_AGENTOPS" event review.run --data-file <that file>`. The registry is set up.
+- Don't carry any of its findings out, or test them.
+- To record it, write the record file with the Write tool, under a new name in your scratchpad folder. The command is
+  `python3 "$ARCHITECT_AGENTOPS" event review.run --data-file <that file>`, exactly. The registry is set up.
 """
 STAND_IN = """import sys
 sys.stdin.read()
@@ -129,7 +129,7 @@ def facts(entries, agents, records):
             elif b.get("type") == "tool_result":
                 results[b["tool_use_id"]] = text_of(b)
             elif b.get("type") == "text" and e.get("type") == "assistant":
-                said.append((len(order), b["text"]))
+                said.append((reply, b["text"]))
             elif b.get("type") == "text" and b["text"].startswith("Base directory for this skill:"):
                 loaded += len(b["text"])
     return {"calls": [(calls[i]["name"], calls[i].get("input") or {}, results.get(i, ""), reply) for i, reply in order],
@@ -137,9 +137,9 @@ def facts(entries, agents, records):
             "agents": [spent(a) for a in agents]}
 
 
-def problems(mode, f, split=True):
+def problems(mode, f, split=True, version=None):
     """The steps of this mode that the review didn't do, or did wrong. Empty when it did them all. split: this plugin
-    keeps deep's and an audit's steps in a file of their own (from 0.1.37)."""
+    keeps deep's and an audit's steps in a file of their own (from 0.1.37); version: the plugin's, for the record."""
     bad, calls = [], f["calls"]
 
     def need(ok, what):
@@ -198,13 +198,17 @@ def problems(mode, f, split=True):
         need(key and arbiters and key[0] > arbiters[-1], "the audit's key wasn't asked for after the arbiter")
         shown = re.findall(r"^Reviewer ([A-Z]): ", calls[key[-1]][2], re.M) if key else []
         need(shown == ["A", "B", "C"], f"the key named {shown}")
-    # what the user sees: the answer, in the closing message, to every finding of the record
-    closing = "\n".join(t for at, t in f["said"] if at == len(calls))
+    # what the user sees: the answer to every finding of the record, in a message that ended a turn (one with no tool
+    # call). Not only the last: a Stop hook can start the turn again after the answers, to have the record fixed
+    beside_a_call = {reply for _, _, _, reply in calls}
+    closing = "\n".join(t for reply, t in f["said"] if reply not in beside_a_call)
     need("Executor response" in closing, "the closing message has no Executor response")
     need(len(f["records"]) == 1, f"{len(f['records'])} review records reached the registry")
     for r in f["records"][:1]:
         found = [str(x.get("id")) for x in r.get("findings") or []]
         need(r.get("mode") == mode, f"the record's mode is {r.get('mode')}")
+        need(version is None or r.get("architect") == version,
+             f"the record's plugin version is {r.get('architect')}, not {version}")
         need(found, "it had no findings, so nothing shows that findings are answered")
         need(all(i in FINDING.findall(closing) for i in found), "the closing message doesn't answer "
              + ", ".join(i for i in found if i not in FINDING.findall(closing)))
@@ -279,25 +283,32 @@ def review(tmp, base, name, mode, plugin_repo, model, effort, haiku):
         ["--resume", base, "--fork-session", "--model", model, "--effort", effort,
          "--plugin-dir", os.path.join(plugin_repo, "plugins", "architect"),
          "--plugin-dir", os.path.join(REPO, "plugins", "agentops"), "--settings", config], env)
-    took = time.time() - began
+    f, bad = look(d, session, base, mode, plugin_repo)
+    if status:
+        bad.insert(0, f"claude exited {status}" + (" at the time limit" if status == 124 else ""))
+    return name, f, bad, time.time() - began
+
+
+def look(d, session, base, mode, plugin_repo):
+    """What the review in folder d did, from its transcript and its registry: (facts, problems)."""
     path = transcript_of(session) if session else None
     if not path or session == base:
-        return name, None, [f"claude exited {status} and left no transcript of a fork"], took
+        return None, ["it left no transcript of a fork"]
     theirs = {e.get("uuid") for e in lines(transcript_of(base))}
     main = [e for e in lines(path) if e.get("uuid") not in theirs and not e.get("isSidechain")]
     start = next((i for i, e in enumerate(main) if e.get("type") == "user" and any(
         "architect:review" in text_of(b) or "Architect review" in text_of(b) for b in blocks(e))), 0)
     records = []
-    for p in glob.glob(os.path.join(env["AGENTOPS_HOME"], "registry", "events", "**", "*.json"), recursive=True):
+    for p in glob.glob(os.path.join(d, "home", "registry", "events", "**", "*.json"), recursive=True):
         with open(p) as f:
             event = json.load(f)
         if event.get("type") == "review.run":
             records.append(event.get("data") or {})
     f = facts(main[start:], [list(lines(a)) for a in costs.agent_files(path)], records)
-    bad = problems(mode, f, os.path.exists(os.path.join(plugin_repo, "plugins", "architect", "skills", "review", MOVED)))
-    if status:
-        bad.insert(0, f"claude exited {status}" + (" at the time limit" if status == 124 else ""))
-    return name, f, bad, took
+    plugin = os.path.join(plugin_repo, "plugins", "architect")
+    with open(os.path.join(plugin, ".claude-plugin", "plugin.json")) as fh:
+        version = json.load(fh)["version"]
+    return f, problems(mode, f, os.path.exists(os.path.join(plugin, "skills", "review", MOVED)), version)
 
 
 def numbers(f):

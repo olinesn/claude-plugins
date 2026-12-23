@@ -1,8 +1,8 @@
 # Deep and audit reviews: the steps they add
 
-For `/architect:review deep` and `/architect:review audit` only. `SKILL.md`'s steps apply too; this file says what these two modes add to or change in steps 1, 3, 4, 5 and 7. If the conversation is compacted before the review is recorded, read this file again.
+For `/architect:review deep` and `/architect:review audit` only. `SKILL.md`'s steps apply too; this file says what these two modes add to or change in steps 1, 3, 4, 5 and 7. If the conversation is compacted before the review is recorded, print this file again by itself, without `date`, and keep the id already in the reviewers' briefs.
 
-`<skill>` below is the folder this file is in. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
+`<skill>` below is the folder this file is in; quote it in commands, since it can hold spaces. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 
 ## Step 1: the header and the review's id
 

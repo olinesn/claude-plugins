@@ -2523,6 +2523,18 @@ class BlindDigest(unittest.TestCase):
         # the one command that prints the header, the id and that file; its ${...} is filled in only in SKILL.md
         self.assertIn('date +%s; cat "${CLAUDE_SKILL_DIR}/deep-and-audit.md"', skill)
         self.assertNotIn("${", more)
+        # a compaction keeps the start of SKILL.md (5,000 tokens) and drops the printed file: SKILL.md says how to get
+        # it back without a second id
+        self.assertIn("If the conversation was compacted during a deep review or an audit, print that file again", skill)
+        self.assertIn("keep the id already in the reviewers' briefs", skill)
+
+    def test_the_skill_gives_the_plugins_version(self):
+        # the record needs it, and a folder synced from claude.ai or a checkout doesn't name it: sessions spent a call,
+        # re-reading the whole conversation, on plugin.json
+        skill, _ = self.skill_files()
+        with open(os.path.join(PLUGINS, "architect", ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            version = json.load(f)["version"]
+        self.assertIn(f"`architect` (this plugin's version: `{version}`)", skill)
 
     def test_a_quick_review_loads_nothing_only_deep_and_audit_need(self):
         # SKILL.md is loaded whole in every mode, each time the skill is called: 17,989 characters before the split

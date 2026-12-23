@@ -30,7 +30,7 @@ def bash(command, result="", reply="m1"):
 
 def facts(calls, record, said="**Executor response**\n- **R1.C1: adopt.**\n- R1.S1: decline, it runs once."):
     findings = [{"id": "R1.C1"}, {"id": "R1.S1"}]
-    return {"calls": calls, "said": [(len(calls), said)], "loaded": 1, "session": SPENT, "agents": [SPENT],
+    return {"calls": calls, "said": [("end", said)], "loaded": 1, "session": SPENT, "agents": [SPENT],
             "records": [dict({"findings": findings}, **record)]}
 
 
@@ -67,6 +67,12 @@ class Judge(unittest.TestCase):
         for mode, f in self.good.items():
             self.assertEqual(live.problems(mode, f), [], mode)
 
+    def test_answers_given_before_a_stop_hook_asks_for_the_record_count(self):
+        f = copy.deepcopy(self.good["quick"])
+        f["calls"].append(bash('python3 "$ARCHITECT_AGENTOPS" event review.run', "ok", "m8"))
+        f["said"] += [("m8", "Fixing the record."), ("last", "The review is recorded.")]
+        self.assertEqual(live.problems("quick", f), [])
+
     def fails(self, mode, words, change):
         f = copy.deepcopy(self.good[mode])
         change(f)
@@ -88,22 +94,25 @@ class Judge(unittest.TestCase):
             return change
 
         def silent(f):
-            f["said"] = [(0, f["said"][0][1])]  # said before the last call, not in the closing message
+            f["said"] = [(f["calls"][-1][3], f["said"][0][1])]  # said beside a call, not in a closing message
         for mode in self.good:
             self.fails(mode, "no Executor response", silent)
-            self.fails(mode, "doesn't answer R1.S1", lambda f: f.update(said=[(len(f["calls"]),
-                                                                               "Executor response R1.C1: adopt")]))
+            self.fails(mode, "doesn't answer R1.S1", lambda f: f.update(
+                said=[("end", "Executor response R1.C1: adopt")]))
             self.fails(mode, "0 review records", lambda f: f.update(records=[]))
             self.fails(mode, "had no findings", lambda f: f["records"][0].update(findings=[]))
         for mode in ("quick", "standard"):
             self.fails(mode, "never needs", lambda f: f["calls"].insert(0, bash("cat /p/deep-and-audit.md")))
             self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
                        else edit(0, "effort", "high", "low"))
+        f = copy.deepcopy(self.good["quick"])
+        f["records"][0]["architect"] = "0.1.1"
+        self.assertIn("plugin version is 0.1.1, not 0.1.2", "\n".join(live.problems("quick", f, version="0.1.2")))
         self.fails("quick", "lacks quick's limits", edit(0, "prompt", " (at most", " (up to"))
         self.fails("quick", "4 findings", lambda f: f["records"][0].update(
             findings=[{"id": f"R1.C{n}"} for n in range(4)]))
         self.fails("quick", "model advice", lambda f: f["records"][0].update(findings=[{"id": "R1.M1"}]))
-        self.fails("deep", "no Second opinion", lambda f: f.update(said=[(len(f["calls"]), "Executor response")]))
+        self.fails("deep", "no Second opinion", lambda f: f.update(said=[("end", "Executor response")]))
         for mode in ("deep", "audit"):
             self.fails(mode, "wasn't read before", drop(0))
             self.fails(mode, "the reviewers aren't the mode's", drop(1))
