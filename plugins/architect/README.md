@@ -49,7 +49,9 @@ The arbiter can only read, and only what keeps it blind: it has Read, Grep and G
 | Said "no change" where the way had held | 5 of 6 | 5 of 6 |
 | Named the way that later worked, where the first one hadn't | 2 of 4 | 1 of 12 |
 
-So take **No change to the approach.** as mild support, and **The one change:** as an idea worth a cheap test, not as the answer. Two scorers called the change it proposed plausible in 7 of the 11 it didn't get. It did best where the manual of a tool in use held the answer. A run cost about $1.35 and 3 minutes.
+None of those 12 was a case where the better way was already known elsewhere: in a manual, another project or a published method. Of the 4 it was designed on, 3 were, and it got 2 of them. So finding what others already know is what it may be good at, and that is not shown yet on new decisions.
+
+Take **No change to the approach.** as mild support, and **The one change:** as an idea worth a cheap test, not as the answer. Two scorers called the change it proposed plausible in 7 of the 11 it didn't get. A run cost about $1.35 and 3 minutes.
 
 The reviewer writes down the need without the chosen way, then looks for a better way, nearest first: the session's own record, your earlier work on this machine (notes, memory, other checkouts; read locally, sent nowhere), the manuals of the tools the way leans on (the index first, then at most 30 pages), and at most 5 web searches. Its report opens with a section called Approach, whose first line is **The one change:** in one sentence, or **No change to the approach.** The session shows you that section word for word before it asks you to choose anything. `skills/review/approach-review.md` has all of it.
 
