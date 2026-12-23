@@ -1099,16 +1099,34 @@ def signature(alarm):
 
 
 def agentops_script():
-    p = os.environ.get("LOOPGUARD_AGENTOPS")
-    if p:
+    """agentops.py, from the newest agentops plugin installed, or else the newest synced from the claude.ai account
+    (plugins/synced/<bucket>/agentops, or agentops~g<generation>); None when there is neither."""
+    if os.environ.get("LOOPGUARD_AGENTOPS"):
+        p = os.environ["LOOPGUARD_AGENTOPS"]
         return p if os.path.isfile(p) else None
-    found = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache", "*", "agentops", "*",
-                                   "skills", "ops", "scripts", "agentops.py"))
+    plugins = os.path.join(os.path.expanduser("~"), ".claude", "plugins")
+    tail = ("skills", "ops", "scripts", "agentops.py")
 
-    def version(p):
-        v = p.split(os.sep)[-5]
+    def number(v):
         return [int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v)]
-    return max(found, key=version) if found else None
+
+    found = glob.glob(os.path.join(plugins, "cache", "*", "agentops", "*", *tail))
+    if found:
+        return max(found, key=lambda p: number(p.split(os.sep)[-5]))
+
+    def synced_version(p):
+        try:
+            top = p
+            for _ in tail:
+                top = os.path.dirname(top)
+            with open(os.path.join(top, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                return number(str(json.load(f).get("version")))
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    found = [p for name in ("agentops", "agentops~g*")
+             for p in glob.glob(os.path.join(plugins, "synced", "*", name, *tail))]
+    return max(found, key=synced_version) if found else None
 
 
 def record(etype, data, session):

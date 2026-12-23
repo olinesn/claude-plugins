@@ -576,7 +576,8 @@ def git_info(cwd):
 def synced_plugins():
     """{name: version} of the plugins synced from the claude.ai account, which installed_plugins.json doesn't list.
     Each bucket's manifest.json names what it syncs; its "version" is claude.ai's own count ("0001"), so the version
-    comes from the synced copy's plugin.json."""
+    comes from the synced copy's plugin.json. That copy's folder is the plugin's name, or name~g<generation> once
+    claude.ai has synced it again (fuzz~g2, seen on 23 December 2026)."""
     out, stamp = {}, {}
     for path in glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/manifest.json")):
         m = read_json(path, {}) or {}
@@ -584,7 +585,10 @@ def synced_plugins():
             name = p.get("name")
             if not name:
                 continue
-            own = read_json(os.path.join(os.path.dirname(path), name, ".claude-plugin", "plugin.json"), {}) or {}
+            folder = os.path.join(os.path.dirname(path), f"{name}~g{p.get('generation')}")
+            if not os.path.isdir(folder):
+                folder = os.path.join(os.path.dirname(path), name)
+            own = read_json(os.path.join(folder, ".claude-plugin", "plugin.json"), {}) or {}
             when = m.get("lastUpdated") or 0
             if own.get("version") and when >= stamp.get(name, 0):
                 out[name], stamp[name] = own["version"], when

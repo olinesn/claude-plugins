@@ -80,6 +80,7 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
+   A=${A:-$(ls -dt ~/.claude/plugins/synced/*/agentops*/ 2>/dev/null | head -1)}   # synced from claude.ai
    python3 "${A}skills/ops/scripts/agentops.py" event review.run --data-file /tmp/architect-review-$$.json
    ```
 

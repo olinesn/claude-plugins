@@ -12,7 +12,7 @@
       "name": "architect",
       "source": "./plugins/architect",
       "description": "An outside reviewer for agent sessions: reads the session transcript cold and reports speed-ups, blind spots, and implicit tradeoffs.",
-      "version": "0.1.33"
+      "version": "0.1.34"
     },
     {
       "name": "mutation",
@@ -24,13 +24,13 @@
       "name": "redteam",
       "source": "./plugins/redteam",
       "description": "Adversarial stress testing: red-team agents try to break an area of the software and prove each break with a failing test; a verifier keeps only real ones; fixers open one PR per break.",
-      "version": "0.1.11"
+      "version": "0.1.12"
     },
     {
       "name": "agentops",
       "source": "./plugins/agentops",
       "description": "An agent registry, object store, session traces, metrics and a workflow runner, kept in a private git repo.",
-      "version": "0.1.28"
+      "version": "0.1.29"
     },
     {
       "name": "fuzz",
@@ -48,7 +48,7 @@
       "name": "loopguard",
       "source": "./plugins/loopguard",
       "description": "Notices when a session goes around in circles (the same check failing again and again, the same error after several fixes, an undone edit made again), tells it to change approach, then to stop and tell the user, and records each loop in the agent registry. Never blocks anything.",
-      "version": "0.2.1"
+      "version": "0.2.2"
     }
   ]
 }

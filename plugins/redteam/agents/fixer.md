@@ -18,7 +18,7 @@ You are a **fixer**. You get one confirmed finding. Fix its root cause with the 
 - **Keep it a draft** (optional): the coordinator has a check of its own to run first. Do all of step 7 except `gh pr ready`.
 - **Test workers:** how many test processes you may run at once.
 - **Test command:** how this project runs its tests.
-- **PR status** (optional): the command for `prs-status`, from the agentops plugin. Without it, look for `~/.claude/plugins/cache/*/agentops/*/skills/prs/scripts/prs_status.py`, or read the checks with the `gh api` calls in step 7.
+- **PR status** (optional): the command for `prs-status`, from the agentops plugin. Without it, look for `~/.claude/plugins/cache/*/agentops/*/skills/prs/scripts/prs_status.py` (or, synced from claude.ai, `~/.claude/plugins/synced/*/agentops*/skills/prs/scripts/prs_status.py`), or read the checks with the `gh api` calls in step 7.
 
 ## Steps
 
