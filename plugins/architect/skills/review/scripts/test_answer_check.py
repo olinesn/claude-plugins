@@ -321,7 +321,9 @@ class AnswerCheck(unittest.TestCase):
                         f"bash -c \"bash -c \\\"{rec} --data-file {self.file}\\\"\"",
                         f"F={self.file}; {rec} --data-file \"$F\" 2>&1 | tail -2",
                         f"S={folder} && {rec} --data-file \"${{S}}/{name}\"",
-                        f"export F=\"{self.file}\"; {rec} --data-file=$F"):
+                        f"export F=\"{self.file}\"; {rec} --data-file=$F",
+                        # set inside backticks (the fuzz session's explore of the first fix)
+                        f"x=`S={folder} && {rec} --data-file \"$S/{name}\"`"):
             with self.subTest(command[:50]):
                 self.assertIn("R1.C1, R1.S1, R1.T1", self.hook(unanswered, command=command) or "")
         # an inline record in double quotes inside double quotes: three backslashes before each of its quotes

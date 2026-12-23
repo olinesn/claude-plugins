@@ -122,7 +122,9 @@ def shell_words(text):
         return text.split()
 
 
-SET = re.compile(r"^([A-Za-z_]\w*)=([^$`\0]*)$")
+# NAME=value, also as the first command in backticks (`x=\`S=/tmp && … "$S/r.json"\``), where the backtick sticks
+# to the word; in `$( )` the `(` is a word of its own
+SET = re.compile(r"^(?:[A-Za-z_]\w*=)?`?([A-Za-z_]\w*)=([^$`\0]*)$")
 
 
 def data_files(command, cwd):
