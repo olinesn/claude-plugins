@@ -229,11 +229,25 @@ if arbiter_call:
             if tag in c and "Verdict" in c:
                 report = c
                 break
+        # or as a message from the agent the call's result names
+        sender = re.search(r'delivered to you as a message from "([^"]+)"', report)
+        for e in main[start:] if sender and "Verdict" not in report else []:
+            c = (e.get("message") or {}).get("content") or (e.get("attachment") or {}).get("prompt") or ""
+            c = c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if isinstance(b, dict))
+            if f'<agent-message from="{sender.group(1)}"' in c and "Verdict" in c:
+                report = c
+                break
 ids = list(dict.fromkeys(ID.findall(report)))
 cites = sorted(set(re.findall(r"\b([A-C]):([A-Z]+\d+)\b", report)))
 print(f"\nthe arbiter's findings: {len(ids)}: {', '.join(ids)}")
 print(f"- reviewer findings it cites: {len(cites)} ({', '.join(a + ':' + b for a, b in cites[:12])}"
       + (", ..." if len(cites) > 12 else "") + ")")
+
+if "Verdict" in report:
+    path = os.path.join(run, "arbiter-report.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(report + "\n")
+    print(f"- its whole report: {path} (the audited session hasn't seen it: read it there, and answer each finding)")
 
 print("\nthe answer check and the turn end:")
 for e in events:
