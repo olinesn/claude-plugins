@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(ROOT, "dev"))
 import live_review as live  # noqa: E402
 
 QUICK = "Mode: quick (at most three findings; none about model or effort unless critical)"
+APPROACH = "**The one change:** let the camera write the file.\n- **The need:** x\n- **Why:** y"
 SPENT = {"write": 0.0, "read": 0.0, "output": 0.0, "calls": 1, "first": 1, "total": 0.0}
 
 
@@ -53,6 +54,10 @@ class Judge(unittest.TestCase):
         self.good = {
             "quick": facts([agent("architect", "sonnet", "medium", QUICK)], {"mode": "quick"}),
             "standard": facts([agent("architect", "opus", "high", "Mode: standard\nFocus: x")], {"mode": "standard"}),
+            "approach": facts([bash('cat "/p/approach-review.md"'), agent(
+                "architect", "opus", "high", "Mode: approach\nFocus: asked for: x; the way chosen: y")[:2] + (
+                f"Digest: d\n\n## Approach\n{APPROACH}\n\n## Course corrections\n- **R1.C1** x", "m2")],
+                {"mode": "approach"}, f"## Approach\n{APPROACH}\n\n**Executor response**\nR1.C1: adopt. R1.S1: adopt."),
             "deep": facts([read, *pair(), outside("deep")], {"mode": "deep", "second_opinion": {"model": "opus"}},
                           "**Second opinion**\n**Outside opinion**\n**Executor response**\nR1.C1: adopt. R1.S1: adopt."),
             "audit": facts([
@@ -100,9 +105,18 @@ class Judge(unittest.TestCase):
             self.fails(mode, "doesn't answer R1.S1", lambda f: f.update(
                 said=[("end", "Executor response R1.C1: adopt")]))
             self.fails(mode, "0 review records", lambda f: f.update(records=[]))
-            self.fails(mode, "had no findings", lambda f: f["records"][0].update(findings=[]))
-        for mode in ("quick", "standard"):
+            if mode != "approach":  # "No change to the approach." with no findings is a full answer
+                self.fails(mode, "had no findings", lambda f: f["records"][0].update(findings=[]))
+                self.fails(mode, "it read approach-review.md", lambda f: f["calls"].insert(0, bash("cat /p/approach-review.md")))
+        for mode in ("quick", "standard", "approach"):
             self.fails(mode, "never needs", lambda f: f["calls"].insert(0, bash("cat /p/deep-and-audit.md")))
+        self.fails("approach", "wasn't read before", drop(0))
+        self.fails("approach", "the reviewers aren't the mode's", edit(1, "effort", "high", "low"))
+        self.fails("approach", "doesn't say Mode: approach", edit(1, "prompt", "approach", "standard"))
+        self.fails("approach", "names no moment", edit(1, "prompt", "asked for: ", ""))
+        self.fails("approach", "one of its two lines", result(1, "**The one change:**", "Switch:"))
+        self.fails("approach", "word for word", lambda f: f.update(said=[("end", f["said"][0][1].replace("camera", "rig"))]))
+        for mode in ("quick", "standard"):
             self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
                        else edit(0, "effort", "high", "low"))
         f = copy.deepcopy(self.good["quick"])

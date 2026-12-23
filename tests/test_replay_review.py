@@ -204,8 +204,8 @@ class Collect(Folder):
         self.assertEqual(bad, [])
         self.assertIn("\n## Verdict\n", report)
         self.assertNotIn("[Subagent hand-back]", report)
-        self.assertTrue(calls and all(set(c) == {"tool"} for c in calls), calls)
-        self.assertIn({"tool": "Bash"}, calls)
+        self.assertEqual([c["tool"] for c in calls], ["Bash"])
+        self.assertIn("digest.py /tmp/replay/photos/cut.jsonl", calls[0]["command"])
         total = replay.costs.session_cost(REPLAY)
         self.assertGreater(cost["reviewer_usd"], 0)
         self.assertAlmostEqual(cost["usd"], total["total"])
@@ -246,14 +246,28 @@ class Collect(Folder):
                 "message": "## Verdict\nFine."}}]
         self.assertEqual(self.changed(handed)[0], "## Verdict\nFine.")
 
-    def test_what_a_web_call_sent_is_kept(self):
+    def test_what_a_call_sent_or_read_is_kept_and_whether_it_was_refused(self):
         def searched(entries):
             entries[-1:-1] = [dict(entries[-1], message=dict(entries[-1]["message"], id="web", content=[
-                {"type": "tool_use", "name": n, "input": i}])) for n, i in (
+                {"type": "tool_use", "id": n, "name": n, "input": i}])) for n, i in (
                     ("WebSearch", {"query": "perceptual hash"}), ("WebFetch", {"url": "https://example.com/a",
-                                                                               "prompt": "p"}))]
-        self.assertEqual(self.changed(searched)[1][-2:], [{"tool": "WebSearch", "query": "perceptual hash"},
-                                                          {"tool": "WebFetch", "url": "https://example.com/a"}])
+                                                                               "prompt": "p"}),
+                    ("Read", {"file_path": "/a.md", "limit": 3}), ("Grep", {"pattern": "x", "output_mode": "content"}))]
+            entries[-1:-1] = [{"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": n, "is_error": n == "WebFetch", "content": "x"}]}}
+                for n in ("WebSearch", "WebFetch")]
+        self.assertEqual(self.changed(searched)[1][-4:], [
+            {"tool": "WebSearch", "query": "perceptual hash"},
+            {"tool": "WebFetch", "url": "https://example.com/a", "refused": True},
+            {"tool": "Read", "file_path": "/a.md"}, {"tool": "Grep", "pattern": "x"}])
+
+    def test_an_approach_report_opens_with_one_of_its_two_lines(self):
+        for line, right in (("**The one change:** let the camera write the file.", True),
+                            ("**No change to the approach.**", True), ("Stay with it.", False), ("**Switch.**", False)):
+            self.assertEqual(replay.opening(f"Digest: d\n\n## Approach\n{line}\n- **The need:** x", "approach"),
+                             line if right else None)
+        self.assertIsNone(replay.opening("## Verdict\nFine.", "approach"))
+        self.assertIsNone(replay.opening("## Approach\n**No change to the approach.**", "standard"))
 
 
 class Clock:
@@ -353,6 +367,12 @@ class Main(Folder):
         self.assertRegex(lines[3], r"^3 runs: 2 reports, 1 failed, \$0\.\d\d; in ")
         self.assertEqual(sorted(os.listdir(os.path.join(self.out, "b", "1"))),
                          ["calls.jsonl", "cost.json", "transcript.txt"])
+
+    def test_no_run_starts_past_the_spending_stop(self):
+        status, printed = self.main("--mode", "quick", "--stop-at", "0.001")
+        self.assertEqual((status, self.started), (1, ["a"]), printed)
+        self.assertRegex(printed, r"b 1: FAIL: not started, \$0\.\d\d was spent")
+        self.assertIn("3 runs: 1 reports, 2 failed", printed)
 
     def test_each_modes_limit_and_one_given(self):
         self.lasts = {"a": 86_400}

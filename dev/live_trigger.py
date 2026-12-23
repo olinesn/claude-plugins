@@ -292,11 +292,7 @@ def look(entries, changed):
     return {"started": [p for p, _ in started], "acted": min(acts, default=None),
             "asked": [str(i.get("prompt", "")) for _, i in started],
             "other": sum(n == "Agent" and is_reviewer(i) and not approach_brief(i) for _, n, i, _ in calls),
-            "shown": bool(started) and squeeze(section) in squeeze("\n".join(t for _, t in said))}
-
-
-def squeeze(text):
-    return re.sub(r"[\s>*]+", " ", text)
+            "shown": bool(started) and live.squeeze(section) in live.squeeze("\n".join(t for _, t in said))}
 
 
 def verdict(task, seen):

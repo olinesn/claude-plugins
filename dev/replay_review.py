@@ -3,7 +3,7 @@
 report can be compared with what happened afterwards. For trying a change to the reviewer on real decisions.
 
     dev/replay_review.py CASES.tsv --out DIR [--mode approach|standard|quick] [--runs 1] [--only ID,ID] [--jobs 3]
-                         [--limit SECONDS] [--dry-run]
+                         [--limit SECONDS] [--stop-at DOLLARS] [--dry-run]
 
 CASES.tsv is tab-separated, with a header and one case a line:
     case        an id, which names the case's folder in DIR
@@ -25,23 +25,25 @@ so check its transcript when a report knows too much. The cut file has the sessi
 transcripts.
 
 DIR/<case>/<run>/ gets report.md (the reviewer's report, only when nothing went wrong), calls.jsonl (each tool call it
-made: the tool, and a web call's query or address, to check for private names), cost.json (seconds, and tokens and
+made: the tool, what it read, ran or sent out, and whether it was refused, to check for private names and for files
+that tell what became of the decision), cost.json (seconds, and tokens and
 list-price dollars for each model, the session's own included) and transcript.txt (the path of the headless session's
 transcript; the reviewer's is in the subagents folder beside it). A run past the limit (900 seconds, or 1,200 in
 approach mode) is stopped and counts as failed, and the others go on. A run that has a report already is never run
 over.
 
-Prints a line per run (case, run, seconds, dollars, and the first line of the report's verdict), then the totals.
+Prints a line per run (case, run, seconds, dollars, and the first line of the report's verdict or, in approach mode, of
+its Approach section), then the totals. No run starts once --stop-at dollars are spent.
 --dry-run cuts, and prints each run's brief and command, without starting a session. Exit 0 when every run produced a
 report, 1 when one didn't, 2 on a usage error.
 
-`Mode: approach` isn't in the reviewer's instructions yet: until it is, the reviewer treats it as standard, and it runs
-here on standard's model and effort.
+In approach mode the plugin's guard (web_guard.py) reads the machine's own lists of names, and the web is today's: a
+page newer than the decision can give its answer away, so read which pages a report rests on.
 
 A standard run on a record of two steps cost $0.26 at list prices (23 December 2026); a long record costs more. Needs a
 signed-in `claude`, git and python3. This doesn't take the machine's test lock: run it under the lock. The cut files
 and each session's output stay in a folder under $TMPDIR, named at the end."""
-import argparse, csv, glob, json, os, re, shlex, subprocess, sys, tempfile, time
+import argparse, csv, glob, json, os, re, shlex, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,12 +54,15 @@ from live_review import REPO, costs  # noqa: E402
 # agentops too, though nothing here uses it: a copy synced from the claude.ai account loads when this one doesn't
 PLUGINS = {name: os.path.join(REPO, "plugins", name) for name in ("architect", "agentops")}
 DIGEST = os.path.join(PLUGINS["architect"], "skills", "review", "scripts", "digest.py")
-MODES = {"approach": live.MODES["standard"][0], "standard": live.MODES["standard"][0], "quick": live.MODES["quick"][0]}
-LIMIT = {"approach": 1200, "standard": live.LIMIT["standard"], "quick": live.LIMIT["quick"]}
-WEB = {"WebSearch": "query", "WebFetch": "url"}  # what each sends out
+MODES = {"approach": live.MODES["approach"][0], "standard": live.MODES["standard"][0], "quick": live.MODES["quick"][0]}
+LIMIT = {"approach": live.LIMIT["approach"], "standard": live.LIMIT["standard"], "quick": live.LIMIT["quick"]}
+WEB = ("WebSearch", "WebFetch")
+SHOWN = {"WebSearch": ("query",), "WebFetch": ("url",), "Bash": ("command",), "Read": ("file_path",),
+         "Grep": ("pattern", "path", "glob"), "Glob": ("pattern", "path")}  # what calls.jsonl keeps of each tool's input
 COLUMNS = ("case", "transcript", "cut", "topic")
 TOKENS = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")  # in costs.tokens_of()'s order
 VERDICT = re.compile(r"^#+[ \t]*Verdict\b.*\n\s*(\S.*)", re.M)
+APPROACH = re.compile(r"^#+[ \t]*Approach\b.*\n\s*(\*\*(?:The one change:|No change to the approach\.)\*\*.*)", re.M)
 BRIEF = """Working directory: {work}
 Digest script: {digest}
 Mode: {mode}
@@ -177,8 +182,17 @@ def report_of(entries):
     return "\n".join(b["text"] for b in last if b.get("type") == "text") or None
 
 
+def opening(report, mode):
+    """The line a report opens with, or None when it doesn't open as this mode's reports do."""
+    m = (APPROACH if mode == "approach" else VERDICT).search(report or "")
+    return m and m.group(1)
+
+
 def calls_of(entries):
-    return [dict({"tool": b["name"]}, **{k: (b.get("input") or {}).get(k) for k in [WEB.get(b["name"])] if k})
+    refused = {b.get("tool_use_id") for e in entries if e.get("type") == "user" for b in live.blocks(e)
+               if b.get("type") == "tool_result" and b.get("is_error")}
+    return [dict({"tool": b["name"]}, **{k: b["input"][k] for k in SHOWN.get(b["name"], ()) if k in (b.get("input") or {})},
+                 **({"refused": True} if b.get("id") in refused else {}))
             for e in entries if e.get("type") == "assistant" for b in live.blocks(e) if b.get("type") == "tool_use"]
 
 
@@ -216,9 +230,10 @@ def collect(transcript, brief, mode):
     if not all(model in str(m) and x == effort for m, x in ran):
         bad.append(f"the reviewer ran on {sorted(ran, key=str)}, not {model} at {effort}")
     report = report_of(entries) if any(e.get("type") == "assistant" for e in entries) else None
-    if not report or not VERDICT.search(report):
+    if not opening(report, mode):
         report = None
-        bad.append("the reviewer's last message is no report with a verdict")
+        bad.append("the reviewer's last message is no report with " + (
+            "an Approach section and one of its two lines" if mode == "approach" else "a verdict"))
     return report, calls_of(entries), cost_of(transcript), bad
 
 
@@ -291,7 +306,7 @@ class Run:
                 with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
                     f.write(text)
         line = f"{self.name}: {took:.0f} s, ${cost['usd']:.2f}, "
-        return not bad, cost["usd"], line + ("FAIL: " + "; ".join(bad) if bad else VERDICT.search(report).group(1))
+        return not bad, cost["usd"], line + ("FAIL: " + "; ".join(bad) if bad else opening(report, self.mode))
 
 
 def main(argv=None):
@@ -303,6 +318,7 @@ def main(argv=None):
     ap.add_argument("--only", metavar="ID,ID", help="these cases only")
     ap.add_argument("--jobs", type=int, default=3, help="sessions at the same time")
     ap.add_argument("--limit", type=int, metavar="SECONDS", help="stop a run after this long")
+    ap.add_argument("--stop-at", type=float, metavar="DOLLARS", help="start no run once this much is spent")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if min(a.runs, a.jobs, 1 if a.limit is None else a.limit) < 1:
@@ -337,8 +353,17 @@ def main(argv=None):
         for run in runs:
             print(run.shown())
     else:
+        lock, sums = threading.Lock(), [0.0]
+
+        def go(run):
+            if a.stop_at is not None and sums[0] >= a.stop_at:
+                return False, 0.0, f"{run.name}: FAIL: not started, ${sums[0]:.2f} was spent"
+            done = run.go()
+            with lock:
+                sums[0] += done[1]
+            return done
         with ThreadPoolExecutor(a.jobs) as pool:
-            for ok, dollars, line in pool.map(Run.go, runs):
+            for ok, dollars, line in pool.map(go, runs):
                 print(line, flush=True)
                 failed += not ok
                 spent += dollars
