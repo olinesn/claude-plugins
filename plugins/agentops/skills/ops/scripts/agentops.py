@@ -673,8 +673,8 @@ def cmd_trace(a):
 # ---------------------------------------------------------------- sync
 
 class Lock:
-    def __init__(self, reg):
-        self.path = os.path.join(HOME, "lock")
+    def __init__(self, reg, name="lock"):
+        self.path = os.path.join(HOME, name)
         os.makedirs(HOME, exist_ok=True)
 
     def __enter__(self):
@@ -999,7 +999,8 @@ def cmd_hook(a):
             sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
             path = data.get("transcript_path") or (sid and find_transcript(sid))
             answer = costs.gate(HOME, sid, path, os.path.abspath(__file__), data.get("tool_name") or "Agent",
-                                data.get("tool_input")) if sid and path else None
+                                data.get("tool_input"), data.get("tool_use_id"), data.get("agent_id"),
+                                Lock(None, "budget-lock")) if sid and path else None
             if answer:
                 print(json.dumps(answer))
         except Exception as e:  # never stop an agent because the count broke
@@ -1645,7 +1646,8 @@ def cmd_budget(a):
         b = {"technique": a.technique, "limit_usd": a.limit, "started": time.time()}
         costs.write_budget(HOME, sid, b)
         print(f"limit set: ${a.limit:.2f} for this {a.technique} run, from now on, this session's own tokens included. "
-              "Past it, no new agent starts in this session until the limit is raised or stopped.")
+              "Past it, no new agent starts in this session until the limit is raised or stopped. Agents at work count "
+              "for what they are expected to cost: start one or two of a new kind first, and the rest once those finish.")
         return
     if not b:
         sys.exit("no spending limit is open in this session (budget start --limit <dollars> --for <technique>)")
@@ -1654,11 +1656,13 @@ def cmd_budget(a):
     if a.action == "raise":
         if not a.limit or a.limit <= b["limit_usd"]:
             sys.exit(f"budget raise needs --limit above the present ${b['limit_usd']:.2f}")
-        b = dict(b, limit_usd=a.limit, raised=b.get("raised", 0) + 1)
-        costs.write_budget(HOME, sid, b)
+        with Lock(None, "budget-lock"):  # a start noted since the read above stays
+            b = dict(costs.read_budget(HOME, sid) or b, limit_usd=a.limit, raised=b.get("raised", 0) + 1)
+            costs.write_budget(HOME, sid, b)
         print("limit raised: " + costs.spent_text(b, c))
     elif a.action == "stop":
-        os.remove(costs.budget_path(HOME, sid))
+        with Lock(None, "budget-lock"):
+            os.remove(costs.budget_path(HOME, sid))
         reg = registry_path(required=False)
         if reg and os.path.isdir(reg):
             record_event(reg, "cost.run", {
@@ -1670,6 +1674,9 @@ def cmd_budget(a):
         print_agents(c)
     else:
         print(said)
+        at_work = costs.outlook(path, b.get("starts") or [], time.time())[0]
+        if at_work:
+            print(costs.at_work_text(at_work))
         print_agents(c)
         if c["total"] >= b["limit_usd"]:
             print("the limit is reached: ask the user whether to raise it or stop before spending more")

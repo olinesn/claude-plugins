@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for agentops.py, in a throwaway HOME with a local bare repo as the remote. Run: python3 test_agentops.py"""
-import ast, datetime as dt, glob, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
+import ast, concurrent.futures as cf, datetime as dt, glob, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "agentops.py")
@@ -1049,6 +1049,127 @@ class AgentOps(unittest.TestCase):
         self.assertEqual([(x["technique"], x["usd"], x["limit_usd"], x["raised"], x["agents"]) for x in run],
                          [("redteam", 3.0, 10.0, 1, 1)])
         self.assertIn("| redteam |", self.ops("cost").stdout)
+
+    def agent_at_work(self, name, usd, at, description="", model="opus", agent="general-purpose", call=None, done=False):
+        """An agent of session s-cost that has cost `usd` so far; done: its last reply calls no tool."""
+        path = os.path.join(self.home, ".claude", "projects", "-w", "s-cost", "subagents", f"agent-{name}.jsonl")
+        reply = self.reply(name, "claude-opus-5-6", at.strftime("%Y-%m-%dT%H:%M:%SZ"), {"output_tokens": int(usd * 50_000)})
+        reply["message"]["content"] = [] if done else [{"type": "tool_use", "name": "Bash"}]
+        with open(path, "w") as f:
+            f.write(json.dumps(reply) + "\n")
+        with open(path[:-len(".jsonl")] + ".meta.json", "w") as f:
+            json.dump({"agentType": agent, "description": description, "model": model, "toolUseId": call}, f)
+        os.utime(path, (at.timestamp(),) * 2)
+        return path
+
+    def limited(self, limit):
+        """(s-cost's transcript, a call of gate() at so many seconds from now) with a limit just opened."""
+        path = self.priced_session(usd=0, now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        home = os.path.join(self.home, ".agentops")
+        at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        costs.write_budget(home, "s-cost", {"technique": "trial", "limit_usd": limit, "started": at.timestamp() - 1})
+
+        def start(call, after=0, tool="Agent", **inp):
+            got = costs.gate(home, "s-cost", path, "T", tool, dict({"model": "opus"}, **inp), call,
+                             now=at.timestamp() + after)
+            return (got or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+        return path, at, start
+
+    def test_agents_started_at_once_are_counted_before_they_cost_anything(self):
+        # on 23 December 20 agents were started in one message under a $25 limit, when $0 was spent: all 20 were let
+        # through, and the run came to $34.93
+        path, at, start = self.limited(25)
+        held = [start(f"c{n}", 2 * n, description=f"Reviewer rubric, P{n:02}") for n in range(20)]
+        self.assertEqual([bool(h) for h in held], [False] * 6 + [True] * 14)  # six at $4 each, the price of an unknown kind
+        self.assertIn("Not yet: this trial run has spent $0.00 of its $25.00 limit", held[-1])
+        self.assertIn("6 agents at work, expected to cost about $24.00 more, and this one about $4.00", held[-1])
+        self.assertIn("wait until some finish", held[-1])
+        self.assertNotIn("Spending limit reached", held[-1])
+        # as they finish, what they cost replaces the estimate: $9.60 spent, and nine more fit at $1.60
+        for n in range(6):
+            self.agent_at_work(f"r{n}", 1.6, at, f"Reviewer rubric, P{n:02}", call=f"c{n}", done=True)
+        held = [start(f"d{n}", 60 + n, description=f"Reviewer rubric, K{n:02}") for n in range(12)]
+        self.assertEqual([bool(h) for h in held], [False] * 9 + [True] * 3)
+        # another task's agents are priced on their own
+        self.assertIn("this one about $4.00", start("e", 80, description="Reviewer rubric with web, P01"))
+
+    def test_what_an_agent_at_work_has_cost_is_not_counted_twice(self):
+        path, at, start = self.limited(10)
+        self.agent_at_work("w", 3, at, "Full check, P01")  # $3 spent, $1 to come: another $4 fits
+        self.assertEqual(start("a", description="Full check, P02"), "")
+        no = start("b", 1, description="Full check, P03")
+        self.assertIn("2 agents at work, expected to cost about $5.00 more", no)
+        # a start that never became an agent (refused elsewhere) is dropped after five minutes
+        self.assertEqual(start("b", 1 + costs.STARTING_S, description="Full check, P03"), "")
+
+    def test_an_agent_stopped_or_long_quiet_is_not_at_work(self):
+        path, at, start = self.limited(5)
+        now = at.timestamp()
+        p = self.agent_at_work("w", 1, at, "Full check, P01")
+        self.assertTrue(costs.running(p, now))
+        self.assertIn("Not yet", start("a", description="Full check, P02"))
+        self.assertFalse(costs.running(p, now + costs.QUIET_S + 1))
+        meta = p[:-len(".jsonl")] + ".meta.json"
+        with open(meta, "w") as f:
+            json.dump({"agentType": "general-purpose", "finished": True}, f)
+        self.assertFalse(costs.running(p, now))
+        self.assertEqual(start("a", description="Full check, P02"), "")
+        os.utime(p, (now + 9,) * 2)  # told to go on since: at work again
+        os.utime(meta, (now,) * 2)
+        self.assertTrue(costs.running(p, now + 9))
+
+    def test_a_finished_agent_started_again_counts_what_it_will_cost_anew(self):
+        path, at, start = self.limited(10)
+        p = self.agent_at_work("w", 3, at, "Write it", done=True)
+        self.assertEqual(start("m", 1, tool="SendMessage", to="w"), "")
+        # $3 spent, $3 to come from it, though it hasn't replied yet; one more of its kind at $3 fits, two don't
+        self.assertEqual(start("a", 2, description="Write it"), "")
+        self.assertIn("2 agents at work, expected to cost about $6.00 more", start("b", 3, description="Write it"))
+        later = at + dt.timedelta(seconds=10)
+        self.agent_at_work("w", 5, later, "Write it", call="w0")  # $2 of the second round's $3 spent
+        self.assertIn("has spent $5.00", start("b", 11, description="Write it"))
+        self.assertIn("expected to cost about $4.00 more", start("b", 11, description="Write it"))
+        self.assertTrue(os.path.exists(p))
+
+    def test_with_none_at_work_one_agent_always_may_start(self):
+        # or a limit below the estimate would never let a run begin
+        path, at, start = self.limited(1)
+        self.assertEqual(start("a", description="Try it"), "")
+        self.assertIn("Not yet", start("b", 1, description="Try it"))
+        # an agent that starts its own is no reason to hold them: it can't wait for itself
+        path, at, start = self.limited(1)
+        self.agent_at_work("w", 0.5, at, "Lead")
+        got = costs.gate(os.path.join(self.home, ".agentops"), "s-cost", path, "T", "Agent", {}, "c", caller="w",
+                         now=at.timestamp())
+        self.assertIsNone(got)
+
+    def test_what_an_agent_is_expected_to_cost(self):
+        kinds = [costs.kind_of({"subagent_type": "general-purpose", "model": "opus", "description": d})
+                 for d in ("Full check, case P01", "Full check, case K04", "Full check 7", "Heavy check: judge, P01")]
+        self.assertEqual(kinds, [("general-purpose", "opus", "full check")] * 3 + [("general-purpose", "opus", "heavy check: judge")])
+        self.assertEqual(costs.kind_of({"agentType": "redteam:red-team", "description": "Attack: inputs"}),
+                         costs.kind_of({"subagent_type": "redteam:red-team", "description": "Attack: lifecycle"}))
+        done = {kinds[0]: [float(n) for n in range(1, 21)]}
+        self.assertEqual(costs.expected(kinds[0], done), 19)
+        self.assertEqual([costs.expected(("x", m, ""), {}) for m in ("fable", "claude-opus-5-6", "sonnet", "haiku", "")],
+                         [6, 4, 1, 0.1, 4])
+
+    def test_starts_judged_at_the_same_moment_count_each_other(self):
+        # the app can run the hooks of one message's calls side by side
+        self.priced_session(usd=0, now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.ops("budget", "start", "--limit", "10", "--session", "s-cost")
+        path = os.path.join(self.home, ".claude", "projects", "-w", "s-cost.jsonl")
+
+        def one(n):
+            return self.ops("hook", "agent", stdin=json.dumps({
+                "session_id": "s-cost", "tool_name": "Agent", "tool_use_id": f"c{n}", "transcript_path": path,
+                "tool_input": {"model": "opus", "description": "Same"}})).stdout
+        with cf.ThreadPoolExecutor(6) as pool:
+            out = list(pool.map(one, range(6)))
+        self.assertEqual(sum("Not yet" in o for o in out), 4)
+        self.assertIn("2 agents at work, expected to cost about $8.00 more", self.ops("budget", "--session", "s-cost").stdout)
+        self.ops("budget", "raise", "--limit", "13", "--session", "s-cost")  # keeps count of those at work
+        self.assertEqual([bool(one(n)) for n in (7, 8)], [False, True])
 
     def test_budget_refuses_what_makes_no_sense(self):
         self.priced_session()
