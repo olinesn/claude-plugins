@@ -2,8 +2,8 @@
 
 A subscription pays in usage limits, not dollars: list prices are the common measure across models. agentops.py keeps
 each session's and agent's cost in its trace, `agentops cost` reports them, and `agentops budget` holds a run (a red-team
-attack, fuzzing, mutation testing) to a limit: its PreToolUse hook on Agent refuses to start another agent once the
-session has spent the limit since the run began."""
+attack, fuzzing, mutation testing) to a limit: its PreToolUse hook on Agent and SendMessage refuses to start another
+agent, or a finished one again, once the session has spent the limit since the run began."""
 import datetime as dt
 import glob
 import json
@@ -61,7 +61,13 @@ def seconds(stamp):
 
 
 def cost_of(path, since=None):
-    """(dollars, {models with no price}) for one transcript, or for its replies from `since` (epoch seconds) on.
+    """(dollars, {models with no price}) for one transcript, or for its replies from `since` (epoch seconds) on."""
+    days, unpriced = cost_days(path, since)
+    return sum(days.values()), unpriced
+
+
+def cost_days(path, since=None):
+    """({UTC day: dollars}, {models with no price}), as cost_of(): a session can run for days, and a report covers some.
     Every line of a reply repeats its usage, which can grow while the reply is written: each count's largest is it."""
     replies = {}
     try:
@@ -78,18 +84,19 @@ def cost_of(path, since=None):
                     continue
                 if since is not None and (seconds(e.get("timestamp")) or 0) < since:
                     continue
-                seen = replies.setdefault(str(m.get("id") or e.get("uuid")), [m.get("model"), [0] * 5])
+                seen = replies.setdefault(str(m.get("id") or e.get("uuid")),
+                                          [m.get("model"), [0] * 5, str(e.get("timestamp") or "")[:10]])
                 seen[1] = [max(a, b) for a, b in zip(seen[1], tokens_of(m["usage"]))]
     except OSError:
         pass
-    total, unpriced = 0.0, set()
-    for model, tokens in replies.values():
+    days, unpriced = {}, set()
+    for model, tokens, day in replies.values():
         d = dollars(model, tokens)
         if d is not None:
-            total += d
+            days[day] = days.get(day, 0.0) + d
         elif model != NO_COST and any(tokens):
             unpriced.add(str(model))
-    return total, unpriced
+    return days, unpriced
 
 
 def agent_files(transcript, since=None):
@@ -143,16 +150,20 @@ def estimate(tokens, models, hour):
     return sum(n / replies * sum(a * b for a, b in zip(t, rows(m)[-1][1])) for m, n in priced.items()) / 1e6
 
 
-def trace_costs(trace):
-    """(the session's own dollars, [(agent type, dollars)], whether any is an estimate) for a trace; None for what
-    has no price."""
+def in_period(days, since):
+    return sum(d for day, d in days.items() if not since or day >= since[:10])
+
+
+def trace_costs(trace, since=None):
+    """(the session's own dollars, [(agent type, dollars)], whether any is an estimate) for a trace, from the day of
+    `since` (an ISO time) on where it keeps its cost by day; None for what has no price."""
     old = False
-    own = trace.get("cost_usd")
+    own = in_period(trace["cost_days"], since) if isinstance(trace.get("cost_days"), dict) else None
     if own is None:
         own, old = estimate(trace.get("tokens") or {}, trace.get("models") or {}, True), True
     agents = []
     for s in trace.get("subagents") or []:
-        d = s.get("cost_usd")
+        d = in_period(s["cost_days"], since) if isinstance(s.get("cost_days"), dict) else None
         if d is None:
             ran = {}
             for m, _, n in s.get("ran_on") or []:
@@ -169,12 +180,19 @@ def technique(agent_type):
     return TECHNIQUES.get(str(agent_type).split(":")[0], "other agents")
 
 
-def report(traces, events):
-    """What the period cost: in all, the sessions' own part, agents by technique, projects, the dearest sessions, and
-    the runs `agentops budget` measured."""
-    own_total, by_tech, by_project, sessions, estimated, unpriced = 0.0, {}, {}, [], 0, 0
+def report(traces, events, since=None):
+    """What was spent since the day of `since` (an ISO time; None: ever): in all, the sessions' own part, agents by
+    technique, projects, the dearest sessions, and the runs `agentops budget` measured. A trace saved before agentops
+    0.1.31 has no cost by day: one that started in the period is estimated whole, and an older one still active in it
+    is only counted as left out."""
+    own_total, by_tech, by_project, sessions, estimated, unpriced, left_out = 0.0, {}, {}, [], 0, 0, 0
     for t in traces:
-        own, agents, old = trace_costs(t)
+        if since and str(t.get("updated") or t.get("ended") or t.get("started") or "") < since:
+            continue
+        if since and not isinstance(t.get("cost_days"), dict) and str(t.get("started") or "") < since:
+            left_out += 1
+            continue
+        own, agents, old = trace_costs(t, since)
         estimated += old
         unpriced += (own is None and bool(t.get("models"))) + sum(d is None for _, d in agents)
         own = own or 0
@@ -193,20 +211,24 @@ def report(traces, events):
     agents_total = sum(sum(v) for v in by_tech.values())
     return {"total_usd": round(own_total + agents_total, 2), "sessions_usd": round(own_total, 2),
             "agents_usd": round(agents_total, 2), "by_technique": table(by_tech), "by_project": table(by_project),
-            "dearest": sorted(sessions, key=lambda s: -s["usd"])[:8], "traces": len(traces), "estimated": estimated,
-            "unpriced": unpriced, "runs": [dict(e.get("data") or {}, at=e.get("at")) for e in events
-                                           if e.get("type") == "cost.run"]}
+            "dearest": sorted(sessions, key=lambda s: -s["usd"])[:8], "since": since and since[:10],
+            "traces": len(sessions), "estimated": estimated, "left_out": left_out, "unpriced": unpriced,
+            "runs": [dict(e.get("data") or {}, at=e.get("at")) for e in events
+                     if e.get("type") == "cost.run" and str(e.get("at") or "") >= (since or "")]}
 
 
-def report_text(r, days=None):
+def report_text(r):
     share = r["sessions_usd"] / r["total_usd"] if r["total_usd"] else 0
-    out = ["# What it cost" + (f" (sessions started in the last {days} days, each in full)" if days else ""), "",
+    out = ["# What it cost" + (f" since {r['since']} (days in UTC)" if r["since"] else ""), "",
            f"**${r['total_usd']:,.0f} at API list prices** (checked {PRICES_CHECKED}; a subscription pays in usage limits "
            f"instead): the sessions themselves ${r['sessions_usd']:,.0f} ({share:.0%}), the agents they started "
            f"${r['agents_usd']:,.0f}.", ""]
     if r["estimated"]:
-        out += [f"{r['estimated']} of {r['traces']} sessions were saved before agentops kept costs, so theirs are "
-                "estimates from their token counts, and run low.", ""]
+        out += [f"{r['estimated']} of {r['traces']} sessions were traced before agentops kept costs, so theirs are "
+                "estimates from their token counts, each in full.", ""]
+    if r["left_out"]:
+        out += [f"**Not counted: {r['left_out']} older sessions** that were active in this period but traced before "
+                "agentops kept costs by day. The real total is higher.", ""]
     if r["unpriced"]:
         out += [f"{r['unpriced']} sessions or agents ran on a model with no price here and count as $0.", ""]
 
@@ -258,23 +280,64 @@ def write_budget(home, sid, budget):
     os.replace(path + ".new", path)
 
 
+def finished(path):
+    """Whether an agent's transcript ends as one that is done: its last reply calls no tool, or only hands its report
+    back. A message then starts it again; to one still working, a message is only read."""
+    last = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"assistant"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("type") == "assistant":
+                    last = e
+    except OSError:
+        return False
+    content = ((last or {}).get("message") or {}).get("content")
+    calls = [b.get("name") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] \
+        if isinstance(content, list) else []
+    return last is not None and all(name == "SubagentHandback" for name in calls)
+
+
+def starts_an_agent(transcript, tool_name, tool_input):
+    """Whether a call starts an agent: Agent, or a SendMessage to one of this session's agents that has finished. A
+    message to another session, or to an agent still working (to stop it, say), doesn't."""
+    if tool_name != "SendMessage":
+        return True
+    to = str((tool_input or {}).get("to") or "").split(" [")[0].strip()
+    for p in agent_files(transcript) if to else []:
+        if to in (os.path.basename(p)[len("agent-"):-len(".jsonl")], agent_meta(p).get("name")):
+            return finished(p)
+    return False
+
+
 def spent_text(budget, cost):
     return (f"this {budget.get('technique', 'run')} run has spent ${cost['total']:.2f} of its ${budget['limit_usd']:.2f} "
             f"limit at API list prices (the session ${cost['session']:.2f}, its agents ${cost['agents']:.2f})")
 
 
-def gate(home, sid, transcript, tool):
-    """The PreToolUse answer when a session with an open limit starts an agent: refuse past the limit, tell it from
-    WARN_AT on, else None."""
+def opened(budget):
+    return dt.datetime.fromtimestamp(budget["started"]).strftime("%d %B at %I:%M %p").replace(" 0", " ").lstrip("0")
+
+
+def gate(home, sid, transcript, tool, tool_name="Agent", tool_input=None):
+    """The PreToolUse answer when a session with an open limit starts an agent, or a finished one again:
+    refuse past the limit, tell it from WARN_AT on, else None."""
     budget = read_budget(home, sid)
-    if budget is None:
+    if budget is None or not starts_an_agent(transcript, tool_name, tool_input):
         return None
     cost = session_cost(transcript, budget["started"])
     said = spent_text(budget, cost)
     if cost["total"] >= budget["limit_usd"]:
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason":
-            f"Spending limit reached: {said}. No new agent starts until the user decides; agents already running go on. "
+            f"Spending limit reached: {said}, opened {opened(budget)}. If that run is already finished, close it with "
+            f"`python3 {tool} budget stop` and go on. Otherwise no agent starts, and no finished one starts again, until "
+            "the user decides; agents already running go on. "
             "Tell the user what the run has found so far, what is left and about what it would cost, and ask whether to "
             f"raise the limit or stop. Only on their word: `python3 {tool} budget raise --limit <dollars>`, or "
             f"`python3 {tool} budget stop`."}}

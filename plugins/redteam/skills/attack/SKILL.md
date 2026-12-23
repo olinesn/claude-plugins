@@ -26,7 +26,7 @@ Read the target code, its docstrings, the repo's docs and its `CLAUDE.md`. Write
 
 Show the user the promises. They are what the red team will try to break.
 
-**Agree a spending limit, in the same message.** Give an estimate and ask for a limit, in dollars at API list prices (a subscription pays in usage limits instead). From past runs: an attacker about $2 (at most $4), the verifier about $1.50, a fixer about $4 (at most $11), and your own session on top. So a first round is about $15, each confirmed break about $5 more to fix, and the same again when the fix is attacked. Suggest $40 when you have nothing better to go by. If nobody is there to answer, use $40 and say so. Then, when `agentops` is installed, set it:
+**Agree a spending limit, in the same message.** Give an estimate and ask for a limit, in dollars at API list prices (a subscription pays in usage limits instead). From past runs: an attacker about $2 (at most $4), the verifier about $1.50, a fixer about $4 (at most $11), and your own session on top. So a first round is about $15, each confirmed break about $5 more to fix, and the same again when the fix is attacked. Suggest $40, as a checkpoint: two past runs that went on to fixes and new attacks came to $51 and $108, about $37 of each in the session itself, so tell the user to expect the question. If nobody is there to answer, use $40 and say so. Then, when `agentops` is installed, set it:
 
 ```bash
 A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
@@ -34,7 +34,7 @@ A=${A:-$(ls -dt ~/.claude/plugins/synced/*/agentops*/ 2>/dev/null | head -1)}   
 python3 "${A}skills/ops/scripts/agentops.py" budget start --limit <dollars> --for redteam
 ```
 
-From then on every start of an agent is checked: past the limit, the hook refuses new ones, and from 80% on it tells you. **When it refuses, stop and ask the user**: what was found so far, what is left, and about what that would cost. Only on their word run the same script with `budget raise --limit <dollars>`; never raise it yourself, or do the agents' work in your own session to get around it. Agents already running finish, so before you start several at once, check that what is left covers them all (`budget` alone prints what is spent, by agent). At the end, `budget stop` closes it and records what the run cost. Without agentops, say that nothing enforces the limit, and keep to it yourself.
+From then on every start of an agent is checked, and every message that would start a finished one again: past the limit, the hook refuses them, and from 80% on it tells you. A session you start with `start_session` isn't counted, so don't move the run's work to one. **When it refuses, stop and ask the user**: what was found so far, what is left, and about what that would cost. Only on their word run the same script with `budget raise --limit <dollars>`; never raise it yourself, or do the agents' work in your own session to get around it. Agents already running finish, so before you start several at once, check that what is left covers them all (`budget` alone prints what is spent, by agent). At the end, `budget stop` closes it and records what the run cost. Without agentops, say that nothing enforces the limit, and keep to it yourself.
 
 ## 2. Attack (in parallel)
 

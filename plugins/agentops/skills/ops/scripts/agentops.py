@@ -523,7 +523,7 @@ def summarize(path, result_chars=400):
     for seen in replies.values():
         for key, n in seen.items():
             tok[key] += n
-    usd, unpriced = costs.cost_of(path)
+    days, unpriced = costs.cost_days(path)
     first, last = (min(stamps), max(stamps)) if stamps else (None, None)
     wall = None
     if first:
@@ -532,7 +532,8 @@ def summarize(path, result_chars=400):
         wall = round((l - f).total_seconds(), 1)
     nums = {"started": first, "ended": last, "wall_s": wall, "user_turns": turns, "models": dict(models),
             "tokens": dict(tok), "tools": dict(tools), "tool_errors": errors, "skills": skills,
-            "agents": agents, "steps": len(lines), "cost_usd": round(usd, 4)}
+            "agents": agents, "steps": len(lines), "cost_usd": round(sum(days.values()), 4),
+            "cost_days": {day: round(d, 4) for day, d in days.items()}}
     if unpriced:
         nums["unpriced"] = sorted(unpriced)  # models with no price in costs.py: their part isn't in cost_usd
     return nums, "\n".join(f"[{i}] {s}" for i, s in enumerate(lines, 1)) + "\n"
@@ -635,6 +636,7 @@ def build_trace(reg, transcript, session_id=None, cwd=None):
         subs.append({"agent_type": meta.get("agentType", "?"), "description": meta.get("description"),
                      "model": meta.get("model"), "effort": meta.get("effort"), "ran_on": ran_on(sf),
                      "wall_s": sn["wall_s"], "tokens": sn["tokens"], "cost_usd": sn["cost_usd"],
+                     "cost_days": sn["cost_days"],
                      "tool_calls": sum(sn["tools"].values()), "tool_errors": sn["tool_errors"]})
     trace = {"id": sid, "kind": "step" if os.environ.get("AGENTOPS_RUN_ID") else "session",
              "run": os.environ.get("AGENTOPS_RUN_ID"), "step": os.environ.get("AGENTOPS_STEP"),
@@ -996,7 +998,8 @@ def cmd_hook(a):
         try:
             sid = data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID")
             path = data.get("transcript_path") or (sid and find_transcript(sid))
-            answer = costs.gate(HOME, sid, path, os.path.abspath(__file__)) if sid and path else None
+            answer = costs.gate(HOME, sid, path, os.path.abspath(__file__), data.get("tool_name") or "Agent",
+                                data.get("tool_input")) if sid and path else None
             if answer:
                 print(json.dumps(answer))
         except Exception as e:  # never stop an agent because the count broke
@@ -1451,7 +1454,7 @@ def metrics(reg, days=None):
     m["prs"] = {"opened": len(prs), "by_source": Counter(p.get("source", "?") for p in prs).most_common()}
     m["runs"] = {"count": len(runs), "status": Counter(r.get("status") for r in runs).most_common(),
                  "median_wall_s": med([r.get("wall_s") for r in runs])}
-    m["cost"] = costs.report(traces, events)
+    m["cost"] = costs.report(load_all(reg, "traces", None), events, since)
     m["reviews"] = review_summary(review_records(reg, days))
     m["loops"] = loop_summary(events)
     return m
@@ -1602,8 +1605,8 @@ def cmd_cost(a):
     if a.session is None and not a.transcript:
         reg = registry_path()
         since = iso(now() - dt.timedelta(days=a.days))
-        r = costs.report(load_all(reg, "traces", since), load_all(reg, "events", since))
-        print(json.dumps(r, indent=2) if a.json else costs.report_text(r, a.days))
+        r = costs.report(load_all(reg, "traces", None), load_all(reg, "events", since), since)
+        print(json.dumps(r, indent=2) if a.json else costs.report_text(r))
         return
     sid, path = session_transcript(a)
     c = costs.session_cost(path)
@@ -1734,6 +1737,7 @@ def cmd_metrics(a):
     if c["total_usd"]:
         L += [f"Cost at API list prices: ${c['total_usd']:,.0f} (the sessions themselves ${c['sessions_usd']:,.0f}; agents: "
               + (", ".join(f"{k} ${v['usd']:,.0f}" for k, v in c["by_technique"].items()) or "none")
+              + (f"; {c['left_out']} older sessions not counted" if c["left_out"] else "")
               + "). `agentops cost` for the details.", ""]
     if m["agents"]:
         L += ["## Agents", "", "| agent | runs | median time | median output tokens | tool error rate |", "|---|---|---|---|---|"]
@@ -2336,7 +2340,7 @@ def main():
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_reviews)
     p = sub.add_parser("cost", help="what sessions and agents cost at API list prices")
-    p.add_argument("--days", type=int, default=7, help="the registry's sessions of the last N days (default 7)")
+    p.add_argument("--days", type=int, default=7, help="what the registry's sessions spent in the last N days (default 7)")
     p.add_argument("--session", nargs="?", const="", help="one session instead, from its transcript (default: this one)")
     p.add_argument("--transcript", help="a transcript's path instead of a session id")
     p.add_argument("--json", action="store_true")
