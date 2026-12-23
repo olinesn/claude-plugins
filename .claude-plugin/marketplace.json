@@ -18,7 +18,7 @@
       "name": "mutation",
       "source": "./plugins/mutation",
       "description": "Targeted mutation testing: plant realistic bugs in one file, run its tests against each, and report which bugs the tests miss.",
-      "version": "0.1.4"
+      "version": "0.1.5"
     },
     {
       "name": "redteam",
