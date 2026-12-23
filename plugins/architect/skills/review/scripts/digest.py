@@ -432,9 +432,18 @@ def is_update(block):
     return b"narration" in head
 
 
+# what every reviewer's report has: its Verdict, or in an approach review its Approach section, which opens with one of
+# two lines (approach-review.md). A session shows that section word for word, sometimes without its heading
+REPORT_MARK = re.compile(r"Verdict|^#+ Approach\b|\*\*The one change:|\*\*No change to the approach\.", re.M)
+
+
+def is_report(text):
+    return REPORT_MARK.search(text) is not None
+
+
 def is_review_relay(text):
-    # the relay carries the report in full ("## Verdict" first) and ends with the executor's answers
-    return "Verdict" in text and "Executor response" in text
+    # the relay carries the report in full (an approach review's: its first section) and ends with the executor's answers
+    return is_report(text) and "Executor response" in text
 
 
 def is_review_response(text):
@@ -517,7 +526,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
         aid = m.group(1) or m.group(2).strip()
         if aid in reported or early.get(aid, (None, None))[1] == text:
             return True
-        if aid in waiting and "Verdict" in text:
+        if aid in waiting and is_report(text):
             add_report(dt, text, waiting.pop(aid), message=True)
             return True
         if aid in waiting and text.startswith("<task-notification>") and "<status>" in text:
@@ -525,7 +534,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
             # failed, was stopped, or could not find the transcript), it may be started again, as a foreground call
             # that ended so may. A message that only quotes its task id ends nothing
             waiting[aid]["empty"] = True
-        if m.group(1) and "Verdict" in text and aid not in ended and aid not in early:
+        if m.group(1) and is_report(text) and aid not in ended and aid not in early:
             # an agent's report handed back before its call's result: the step it now takes (an event, showing its
             # first lines) becomes the report's step if that result is a reviewer's
             early[aid] = (len(steps), text)
@@ -720,16 +729,16 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                             # the report itself from the result where it has one (in its text, or on its
                             # handbackReport), as when no hand-back came first: the message has lost what the report
                             # quotes between <system-reminder> tags
-                            whole = text if "Verdict" in text else hb if hb and "Verdict" in hb else None
+                            whole = text if is_report(text) else hb if hb and is_report(hb) else None
                             add_report(steps[placed][0], whole or report, call, placed, message=whole is None)
-                        elif "Verdict" not in text:
-                            by_message = not (hb and "Verdict" in hb) and aid in handbacks
-                            text = hb if hb and "Verdict" in hb else handbacks.pop(aid, text)
+                        elif not is_report(text):
+                            by_message = not (hb and is_report(hb)) and aid in handbacks
+                            text = hb if hb and is_report(hb) else handbacks.pop(aid, text)
                     else:
                         early.pop(agent, None)  # another agent's hand-back stays an event
-                    if outside or (review and placed is None and "Verdict" in text):
+                    if outside or (review and placed is None and is_report(text)):
                         add_report(dt, text, call, message=by_message)
-                    elif placed is None or "Verdict" not in text:
+                    elif placed is None or not is_report(text):
                         # a reviewer whose report is already a step stays reported: its result line written again
                         # (the app can write one twice) doesn't make it one that ended without a report, which the
                         # next review with its description would be taken to rerun
@@ -1480,7 +1489,7 @@ def main():
     relays = [i for i, (_, k, s) in enumerate(steps, 1) if s.startswith("REVIEW (executor's")]
     # count reports, one per reply that started the architect (a deep review's two reports are one review, and an
     # audit's arbiter joins its reviewers'). Only where no report was found (an older background run) fall back to
-    # the relays: a later message can quote both "Verdict" and "Executor response" without being a relay, so they
+    # the relays: a later message can quote both a report's mark and "Executor response" without being a relay, so they
     # over-count
     current = group if a.arbiter else newest if pending else None
     number = order.index(current) + 1 if current in order else len(order or relays) + 1

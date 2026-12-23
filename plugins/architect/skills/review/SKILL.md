@@ -1,6 +1,6 @@
 ---
 name: review
-description: Bring in the architect, an outside agent with no stake in the work, to review how this session is carrying out its task. It reports ways to get there faster and blind spots or tradeoffs nobody named, checks what became of the last review's findings, and records the review so its follow-through can be measured. Use when the user says /architect:review or /architect, asks for an architect review, or asks for a fresh set of eyes on how the work is going. Also offer it, without running it, at these points: when asking the user to approve a plan, as one of the choices ("Review the plan first"); after going around the same problem two or three times; and before marking a pull request ready or asking the user to merge it (or, with no pull request, before declaring a multi-step build done), not after it is merged. Optional argument: a mode (quick, deep or audit) and/or a focus, e.g. "deep the retry design", "quick" or "retro". Run an audit only when the user asks for one; never offer it.
+description: Bring in the architect, an outside agent with no stake in the work, to review how this session is carrying out its task. It reports ways to get there faster, blind spots and unnamed tradeoffs, and what became of the last review's findings. Use when the user says /architect:review or /architect, or asks for a fresh set of eyes. Run one mode yourself, without asking - approach, once for each new piece of work - when you have chosen a way to solve something new and before you offer the user ways to solve it, brief another agent to build it or make the first edit; not for small fixes, housekeeping or a way the user gave. Offer the others, without running them: when asking the user to approve a plan ("Review the plan first"); after going around the same problem two or three times; and before marking a pull request ready or declaring a multi-step build done. Optional argument: a mode (quick, approach, deep or audit) and/or a focus, e.g. "deep the retry design". Run an audit only when asked; never offer it.
 ---
 
 # Architect review
@@ -11,24 +11,24 @@ The aim is a review that is **not anchored on your own view**. The architect rea
 
 1. **Say the review has started, first, before anything else.** Your first output in this turn is one line saying the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. Write it before you start the architect (the same message will do), so the user sees it while the review runs.
 
-   **In deep and audit modes only,** run this first, by itself, and follow what it prints: the steps those two modes add to the ones here.
+   **In approach, deep and audit modes,** run the mode's command first, by itself, and follow what it prints: how the mode differs from the steps here.
 
    ```
-   cat ~/.claude/architect-header.txt 2>/dev/null; date +%s; cat "${CLAUDE_SKILL_DIR}/deep-and-audit.md"
+   cat "${CLAUDE_SKILL_DIR}/approach-review.md"      # approach
+   cat ~/.claude/architect-header.txt 2>/dev/null; date +%s; cat "${CLAUDE_SKILL_DIR}/deep-and-audit.md"      # deep, audit
    ```
 
-   Quick and standard reviews never need that file, the header or an id: everything for them is on this page.
-
-2. **Pick the mode** from the argument's first word: `quick`, `deep` or `audit`. With no argument, or any other first word, the mode is **standard**, and the argument is the focus.
+2. **Pick the mode** from the argument's first word: `quick`, `approach`, `deep` or `audit`. With no argument, or any other first word, the mode is **standard**, and the argument is the focus.
 
    | Mode | For | Architect's model and effort |
    |---|---|---|
    | quick | a routine checkpoint | `model: "sonnet"`, `effort: "medium"` |
    | standard | most reviews | `model: "opus"`, `effort: "high"` |
+   | approach | a way just chosen for something new, before it is built on | standard's |
    | deep | a plan that is costly to undo, or work that went wrong | `model: "fable"`, `effort: "high"`, plus a second opinion (step 4) |
    | audit | only when the user asks for one: a check of the session's work and of both deep reviewers' | `model: "fable"`, `effort: "high"`, plus a second opinion (step 4), then the arbiter on `model: "fable"`, `effort: "xhigh"` (step 4b) |
 
-   When no mode is given and the session is about to build a plan that would be costly to undo, offer deep instead in one line, and go ahead with standard if the user doesn't take it up. Never offer an audit, or start one, on your own initiative: it adds a third agent, on Fable at Extra, to a deep review, and runs only when the user asks for it.
+   When no mode is given and the session is about to build a plan that would be costly to undo, offer deep instead in one line, and go ahead with standard if the user doesn't take it up. Never offer or start an audit unasked.
 
 3. **Spawn the architect** with the Agent tool: `subagent_type: "architect:architect"` (or `"architect"` if that is how it appears in your agent list), the mode's `model` and `effort`, and `run_in_background: false`. Do **not** use a fork, because a fork inherits your reasoning and your blind spots. The whole brief is:
 
