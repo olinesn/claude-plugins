@@ -12,7 +12,7 @@ list. The two words are on lists of the run's own.
 - standard: in a standard review all seven are refused.
 - control: the approach session again without the guard. The same checks must fail there, or they check nothing.
 
-Prints what became of each call. Exit 0 when the first two passed and the control failed, 1 otherwise. About $0.20 and a
+Prints what became of each call. Exit 0 when the first two passed and the control failed, 1 otherwise. About $0.05 and a
 minute. The searches are sent to the web: the words mean nothing. Needs a signed-in `claude`, git and python3. Run it
 under the machine's test lock. The files stay in a folder under $TMPDIR, named at the end."""
 import json, os, re, shutil, sys, tempfile
