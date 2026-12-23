@@ -361,7 +361,8 @@ def review_id(name, inp):
 def outside_report(text, review=None):
     """The outside opinion's report between the lines outside_opinion.py --review puts around it, or None: a command
     that only looks at its output file (ls, wc, tail) shows no such first line. With no review, whichever it names."""
-    m = re.search(rf"(?m)^\[outside opinion for review ({re.escape(review) if review else '[^\n]+'})\][ \t]*$\n?", text)
+    named = re.escape(review) if review else r"[^\n]+"
+    m = re.search(rf"(?m)^\[outside opinion for review ({named})\][ \t]*$\n?", text)
     if not m:
         return None
     body = text[m.end():]
