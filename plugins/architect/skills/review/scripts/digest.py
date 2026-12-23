@@ -27,8 +27,8 @@ arbiter reads, to a temp file named arbiter-digest-*.md unless --out names one (
 session writes it and gives the arbiter its path): the reports move to the end as Reviewer A, B (and C), in an order
 fixed by a hash (random, but the same on every run), with who wrote which hidden: every reviewer's call and subagent
 line, in any review, and what the session wrote from the audit's first reviewer call to the end of the record. It
-says so when it finds fewer than two reviewers' reports; --reports ID,ID names the calls whose reports to judge, where
-it counted a reviewer run again as a review of its own. --audit-key prints which was which, for the session to
+writes nothing when it finds fewer than two reviewers' reports; --reports ID,ID names the calls whose reports to judge,
+where it counted a reviewer run again as a review of its own. --audit-key prints which was which, for the session to
 record once the arbiter has reported: for the reports the latest --arbiter run judged, by the same --reports. If the
 session saw the key (in a tool's output) after the audit's reviewers started (an arbiter run again after it, say), the
 arbiter's digest warns at the top that the audit is no longer blind.
@@ -964,12 +964,11 @@ def found_reports(reports):
 
 
 def too_few(judged, reports):
-    """What --arbiter says when it finds fewer than two reviewers' reports to judge, and what to do."""
+    """Why --arbiter writes nothing: fewer than two reviewers' reports to judge, and what to do."""
     n = sum(r["kind"] == "architect" for r in judged)
     return (f"digest.py --arbiter: the latest audit has {n} reviewer's report{'' if n == 1 else 's'}, and its arbiter "
-            "judges two (the outside opinion's comes on top, where it ran): don't start it on this digest. If a "
-            "reviewer failed or was stopped, run it again (SKILL.md step 3), and write this digest again once its "
-            "report is back. If both "
+            "judges two (the outside opinion's comes on top, where it ran); nothing was written. If a reviewer failed "
+            "or was stopped, run it again (SKILL.md step 3), and write this digest once its report is back. If both "
             "reported and this digest counted one as a review of its own (a reviewer run again, say), name the calls "
             "whose reports the arbiter judges: --reports <id>,<id>, and give --audit-key the same. " +
             found_reports(reports))
@@ -1061,7 +1060,7 @@ def main():
                      help="print which model was Reviewer A and which B in the latest audit, and stop")
     ap.add_argument("--reports", metavar="ID,ID",
                     help="with --arbiter: the calls whose reports the arbiter judges, by agent id (or tool-use id; "
-                         "the outside opinion's comes with them), when --arbiter says it found fewer than two because it counted a "
+                         "the outside opinion's comes with them), when --arbiter refuses because it counted a "
                          "reviewer run again as a review of its own. With --audit-key: the same ids (by default, "
                          "those the latest --arbiter run named)")
     a = ap.parse_args()
@@ -1109,12 +1108,13 @@ def main():
             if r["group"] == newest:
                 steps[r["step"] - 1] = (steps[r["step"] - 1][0], "REVIEW", "REVIEW: another reviewer's report in "
                                         "this same review (hidden: the reviewers of one review work on their own)")
-    keyed, unread, few = [], [], ""
+    keyed, unread = [], []
     if a.arbiter:
         group, judged = latest_audit(calls, reports)
-        # one report has nothing to be weighed against; and where the digest counted a reviewer run again as a
-        # review of its own, the other's report sits in the timeline
-        few = too_few(judged, reports) if sum(r["kind"] == "architect" for r in judged) < 2 else ""
+        if sum(r["kind"] == "architect" for r in judged) < 2:
+            # one report has nothing to be weighed against; and where the digest counted a reviewer run again as a
+            # review of its own, the other's report would sit in the timeline
+            sys.exit(too_few(judged, reports))
         # the audit is blind: every reviewer's call (whose input names the model), whichever review the digest
         # counts it in, so a call it put in another review can't name a judged report's model; their agent ids
         # (which tie a call to its report); and the judged reports' places in the timeline (the skill starts the two
@@ -1296,8 +1296,6 @@ def main():
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
         print(f"wrote {a.out} ({len(text)} chars, {len(steps)} steps)")
-        if few:
-            print(f"note: {few}")
         for c in unread:
             print(f"note: the outside opinion ran in the background (task {c['background']}) and its output was never "
                   "read, so its report is not in the transcript, and the arbiter judges the reviewers' reports "

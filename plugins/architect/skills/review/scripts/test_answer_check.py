@@ -1367,10 +1367,10 @@ class BlindDigest(unittest.TestCase):
         self.assertEqual(timeline.count("a reviewer in another review (its model, effort and brief are hidden"), 2)
         self.assertEqual(out.count("architect:architect: a reviewer (hidden: the audit is blind)"), 4)
 
-    def test_the_arbiter_judges_two_reviewers_reports(self):
+    def test_the_arbiter_judges_two_reviewers_reports_or_writes_nothing(self):
         # the owner's decision b (23 December): one report has nothing to weigh it against, and where the digest
         # counted a reviewer run again as a review of its own, the other's report sat in the arbiter's timeline.
-        # --arbiter now says so, and the session can name the two calls (--reports); --audit-key reads the same ones
+        # --arbiter now refuses, and the session can name the two calls (--reports); --audit-key reads the same ones
         out_file = os.path.join(self.home, "arbiter-digest-t.md")
         one = self.first_audit()[:3]  # the opus reviewer still running
         failed = one + [finished("t2", "a1000000000000002", "API Error: 529 overloaded", "2026-01-01T00:05:01Z",
@@ -1378,11 +1378,11 @@ class BlindDigest(unittest.TestCase):
         for name, entries in (("still running", one), ("failed", failed)):
             with self.subTest(name):
                 r = self.process(entries, "--arbiter", "--out", out_file)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertIn("note: digest.py --arbiter: the latest audit has 1 reviewer's report, and its arbiter "
-                              "judges two", r.stdout)
-                self.assertIn("a1000000000000001 (report at step 4)", r.stdout)
-                self.assertNotIn("fable", r.stdout)  # this lands in the session's record: no model in it
+                self.assertNotEqual(r.returncode, 0, "the arbiter's digest was written with one report")
+                self.assertIn("the latest audit has 1 reviewer's report, and its arbiter judges two", r.stderr)
+                self.assertIn("a1000000000000001 (report at step 4)", r.stderr)
+                self.assertNotIn("fable", r.stderr)  # this lands in the session's record: no model in it
+                self.assertFalse(os.path.exists(out_file))
         # the session started the arbiter with one report, stopped it, and ran the failed reviewer again: after an
         # arbiter, join_reruns() takes no rerun, so the digest counted it as review 2, with one report
         rerun = failed + [arbiter_call("t3", "2026-01-01T00:06:00Z", "m2"),
@@ -1391,9 +1391,10 @@ class BlindDigest(unittest.TestCase):
                           reviewers("2026-01-01T00:07:00Z", "m3", ("t4", "opus", "architect")),
                           finished("t4", "a1000000000000004", "## Verdict\nOPUS REPORT", "2026-01-01T00:12:00Z")]
         r = self.process(rerun, "--arbiter", "--out", out_file)
-        self.assertIn("--reports <id>,<id>", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--reports <id>,<id>", r.stderr)
         for aid in ("a1000000000000001", "a1000000000000004"):
-            self.assertIn(f"{aid} (report at step", r.stdout)
+            self.assertIn(f"{aid} (report at step", r.stderr)
         # named, the two reports are one audit, review 1, judged blind
         out = self.arbiter(rerun, "--reports", "a1000000000000001,a1000000000000004")
         timeline, _, end = out.partition("# Reports to judge")
