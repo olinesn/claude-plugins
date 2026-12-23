@@ -886,6 +886,17 @@ class BlindDigest(unittest.TestCase):
             finished("t5", "a2000000000000005", "## Verdict\nNEW REPORT FIVE", "2026-01-01T01:08:00Z"),
             finished("t6", "a2000000000000006", "## Verdict\nNEW REPORT SIX", "2026-01-01T01:08:01Z")])
         self.assertIn("this review is number 2", out)
+        # nor does a review after a failed call that was run again: the rerun took the failed call's place (the
+        # digest's property tests found this on the first version of the fix)
+        out = self.digest([
+            reviewers("2026-01-01T00:01:00Z", "m1", ("t1", "fable", "architect")),
+            finished("t1", "a6000000000000001", "API Error: 529 overloaded", "2026-01-01T00:02:00Z", err=True),
+            reviewers("2026-01-01T00:03:00Z", "m2", ("t2", "fable", "architect")),
+            finished("t2", "a6000000000000002", "## Verdict\nFIRST REVIEW", "2026-01-01T00:08:00Z"),
+            reviewers("2026-01-01T01:00:00Z", "m3", ("t3", "fable", "architect")),
+            finished("t3", "a6000000000000003", "## Verdict\nSECOND REVIEW", "2026-01-01T01:08:00Z")], "--max-chars",
+            "150000")
+        self.assertIn("earlier architect reviews in this session: 2 ", out)
 
     def test_a_report_that_quotes_its_footers_tags_reaches_the_arbiter_whole(self):
         # inputs-3, contract-5: a review of hook or digest work quotes `<usage>` or `</result>`, and the report was

@@ -514,9 +514,11 @@ def join_reruns(calls, reports):
     SKILL.md step 3 says to run it again) belongs to the review it replaces, not a new one: otherwise an audit's
     arbiter judges only the rerun's report, and the other's call and report stay in its timeline. A reply's reviewer
     calls join the review before them when that review has no arbiter, as many calls that ended without a report as
-    the reply starts, and one with the same kind and description."""
+    the reply starts are still missing from it (its first reply's calls, less those that reported, a rerun's
+    included), and the same kind and description."""
     def key(c):
         return (c["kind"], str((c.get("input") or {}).get("description") or ""))
+    started = Counter(c["group"] for c in calls.values() if c["kind"] == "architect")
     order = []
     for c in sorted((c for c in calls.values() if c["kind"] == "architect" and c["call_step"]),
                     key=lambda c: c["call_step"]):
@@ -528,7 +530,8 @@ def join_reruns(calls, reports):
         if prev is not None:
             theirs = [c for c in calls.values() if c["group"] == prev]
             missing = [c for c in theirs if c["kind"] == "architect" and (c.get("failed") or c.get("empty"))]
-            if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= len(missing)
+            done = sum(1 for c in theirs if c["kind"] == "architect" and not (c.get("failed") or c.get("empty")))
+            if (missing and not any(c["kind"] == "arbiter" for c in theirs) and len(mine) <= started[prev] - done
                     and {key(c) for c in mine} <= {key(c) for c in missing}):
                 moved[g] = prev
                 for c in calls.values():
