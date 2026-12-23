@@ -45,10 +45,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Source: https://platform.claude.com/docs/en/about-claude/pricing (US-only inference, batch and fast mode left out).
 # Haiku 5.5 is priced by prompt length: a call whose prompt (input, cache writes and cache reads together) is over
 # 100,000 tokens pays its second row for the whole call. Update the date when you check the page again.
-PRICES_CHECKED = "19 December 2026"
+PRICES_CHECKED = "23 December 2026"
 PRICES = {
     "claude-fable-5-2": [(None, (8, 10, 16, 0.20, 40))],
+    "claude-opus-5-6": [(None, (4, 5, 8, 0.20, 20))],
     "claude-opus-5-5": [(None, (4, 5, 8, 0.20, 20))],
+    "claude-sonnet-5-6": [(None, (2, 2.5, 4, 0.10, 10))],
     "claude-sonnet-5-5": [(None, (2, 2.5, 4, 0.10, 10))],
     "claude-haiku-5-5": [(100_000, (0.10, 0.125, 0.20, 0.01, 0.50)), (None, (0.50, 0.625, 1, 0.05, 2.50))],
 }

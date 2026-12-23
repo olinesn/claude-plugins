@@ -160,7 +160,7 @@ class DigestTest(unittest.TestCase):
         out = self.run_digest().stdout
         cost = [line for line in out.splitlines() if line.startswith("tokens and cost (main session")]
         self.assertTrue(cost, out[:2000])
-        self.assertIn("checked 19 December 2026", cost[0])
+        self.assertIn("checked 23 December 2026", cost[0])
         self.assertIn("claude-opus-5-5 at high: 2 calls; input 102, cache write 21.0k (1-hour 20.0k), "
                       "cache read 150k, output 3.0k tokens; $0.26", cost[0])
         self.assertIn("claude-haiku-5-5 at high: 1 calls; input 0, cache write 0 (1-hour 0), cache read 150k, "
@@ -185,6 +185,28 @@ class DigestTest(unittest.TestCase):
         os.utime(proj, (time.time() + 7, time.time() + 7))
         self.assertIn("2 calls ran in fast mode or US-only inference, which cost more: priced here at standard "
                       "rates, so the cost is a lower bound", self.run_digest().stdout)
+
+    def test_a_session_on_opus_or_sonnet_5_6_gets_a_cost(self):
+        # 23 December: the 5.6 models had no price rows, so a session on them showed "no list price for this model"
+        proj = os.path.join(self.home, ".claude", "projects", "-b", f"{SID}.jsonl")
+        usage = {"input_tokens": 10000, "cache_creation_input_tokens": 30000, "cache_read_input_tokens": 1000000,
+                 "output_tokens": 10000,
+                 "cache_creation": {"ephemeral_1h_input_tokens": 10000, "ephemeral_5m_input_tokens": 20000}}
+        lines = open(proj).read().splitlines() + [
+            json.dumps({"type": "assistant", "timestamp": f"2026-01-01T00:5{i}:00Z", "effort": "high",
+                        "message": {"id": f"m{i}", "role": "assistant", "model": model, "content": "r",
+                                    "usage": usage}})
+            for i, model in enumerate(["claude-opus-5-6", "claude-sonnet-5-6"])]
+        open(proj, "w").write("\n".join(lines) + "\n")
+        os.utime(proj, (time.time() + 5, time.time() + 5))
+        out = self.run_digest().stdout
+        cost = [line for line in out.splitlines() if line.startswith("tokens and cost (main session")]
+        self.assertTrue(cost, out[:2000])
+        tokens = "input 10.0k, cache write 30.0k (1-hour 10.0k), cache read 1.00M, output 10.0k tokens"
+        # Opus: 10k at $4, 20k at $5, 10k at $8, 1M at $0.20, 10k at $20; Sonnet: at $2, $2.50, $4, $0.10, $10
+        self.assertIn(f"claude-opus-5-6 at high: 1 calls; {tokens}; $0.62", cost[0])
+        self.assertIn(f"claude-sonnet-5-6 at high: 1 calls; {tokens}; $0.31", cost[0])
+        self.assertIn("total $0.93", cost[0])
 
     def test_earlier_reviews_kept_whole_and_listed(self):
         # The next review checks what became of each finding, so the architect's report and the executor's
