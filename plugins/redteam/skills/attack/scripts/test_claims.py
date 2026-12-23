@@ -28,8 +28,9 @@ class Claims(unittest.TestCase):
         code, out = self.claim("contract", "code/crab/server.py:video", "a viewer that takes nothing holds the write")
         self.assertEqual(code, 3)
         self.assertIn("- lifecycle-c1 [being proved] code/crab/server.py:video: write() has no time limit", out)
-        code, out = self.claim("environment", "code/crab/server.py:video", "add_viewer() blocks the event loop", "--new",
-                               "it blocks before the first write")
+        self.assertIn("--not lifecycle-c1 --new", out)
+        code, out = self.claim("environment", "code/crab/server.py:video", "add_viewer() blocks the event loop", "--not",
+                               "lifecycle-c1", "--new", "it blocks before the first write")
         self.assertEqual((code, out), (0, "claimed: environment-c1\n"))
         self.run_it("proven", "lifecycle-c1", "--finding", "lifecycle-2")
         code, out = self.claim("inputs", "code/crab/server.py:video", "slow reader")
@@ -39,6 +40,20 @@ class Claims(unittest.TestCase):
         # an attacker's own claim counts too: two ways to trigger one mistake are one finding
         self.assertEqual(self.claim("lifecycle", "code/crab/server.py:video", "the write again")[0], 3)
         self.assertEqual(self.claim("inputs", "code/crab/server.py:login", "catches too little")[0], 0)
+
+    def test_a_claim_made_since_the_attacker_looked_is_shown_first(self):
+        # in the trial of 23 December two attackers proved one cause: the second had called it new against an older claim,
+        # without seeing the first's
+        self.claim("inputs", "store.py:save", "saved_at is overwritten")
+        self.assertEqual(self.claim("contract", "store.py:save", "int keys come back as text")[0], 3)
+        self.claim("inputs", "store.py:save", "JSON changes int keys", "--not", "inputs-c1", "--new", "not saved_at")
+        mine = ("contract", "store.py:save", "int keys come back as text", "--new", "not saved_at", "--not")
+        code, out = self.claim(*mine, "inputs-c1")
+        self.assertEqual(code, 3)
+        self.assertIn("- inputs-c2 [being proved] store.py:save: JSON changes int keys", out)
+        self.assertNotIn("- inputs-c1", out)
+        self.assertEqual(self.claim(*mine, "inputs-c1, inputs-c2")[0], 0)
+        self.assertEqual(self.claim("contract", "store.py:save", "x", "--new", "names none")[0], 3)
 
     def test_what_held_up_is_shown_and_stands_in_nobodys_way(self):
         self.claim("inputs", "a.py:f", "NaN gets through")
@@ -95,7 +110,7 @@ class Claims(unittest.TestCase):
             skill = f.read()
         self.assertIn("\nClaims: python3 ${CLAUDE_SKILL_DIR}/scripts/claims.py <out>/claims\n", skill)
         for command in ("claim --lens <your lens> --at <file>:<function> --cause", "proven <claim> --finding",
-                        "drop <claim> --why", "--new"):
+                        "drop <claim> --why", "--not <the ids it prints> --new"):
             self.assertIn(command, agent)
 
 

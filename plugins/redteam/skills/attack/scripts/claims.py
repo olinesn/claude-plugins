@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The red team's shared list of breaks being proved, so two attackers don't prove the same one.
 
-    claims.py <folder> claim --lens inputs --at src/server.py:video --cause "write() has no time limit" [--new WHY]
+    claims.py <folder> claim --lens inputs --at src/server.py:video --cause "write() has no time limit"
+                       [--not lifecycle-c1,contract-c2 --new WHY]
     claims.py <folder> proven <claim> --finding inputs-1
     claims.py <folder> drop <claim> --why "held up: the write is cancelled after 5 s"
     claims.py <folder> list [--at src/server.py]
@@ -9,7 +10,8 @@
 An attacker claims an idea before it writes the reproducer. `claim` answers:
   exit 0  it's yours: prints the claim's id, and what was already tried there and held up
   exit 3  somebody has a claim at that place, open or proven: prints them. The same cause: leave it and go on to your
-          next idea. Another one: claim it again with --new and what makes it different
+          next idea. Another one: claim it again with --not, the ids of all of them, and --new, what makes it different.
+          A claim made there since you looked isn't among those ids, so it is shown to you before yours counts
 --at is the file and the function (or class, or setting) where the cause is, as in the code; a file alone stands for all
 of it. The folder is shared by every attacker of one round; a lock in it keeps two claims made at once apart.
 
@@ -94,7 +96,8 @@ def main():
     p.add_argument("--lens", required=True)
     p.add_argument("--at", required=True)
     p.add_argument("--cause", required=True)
-    p.add_argument("--new", help="why this isn't one of the claims already there")
+    p.add_argument("--not", dest="known", default="", help="the claims there that this isn't, by id, with commas")
+    p.add_argument("--new", help="what makes it different from them")
     p = sub.add_parser("proven")
     p.add_argument("id")
     p.add_argument("--finding", required=True)
@@ -114,10 +117,12 @@ def main():
         if a.cmd == "claim":
             there = [c for c in claims if same_place(a.at, c["at"])]
             taken = [c for c in there if c["state"] != "dropped"]
-            if taken and not a.new:
-                print("already claimed there:\n" + "\n".join(map(line, taken)))
+            seen = {i.strip() for i in a.known.split(",")}
+            unseen = [c for c in taken if c["id"] not in seen]
+            if unseen or (taken and not a.new):
+                print("already claimed there:\n" + "\n".join(map(line, unseen or taken)))
                 print("The same cause: leave it, and go on to your next idea. Another cause: claim it again with "
-                      "--new \"what makes it different\".")
+                      f"--not {','.join(c['id'] for c in taken)} --new \"what makes it different\".")
                 return 3
             c = {"id": f"{a.lens}-c{1 + sum(x['lens'] == a.lens for x in claims)}", "lens": a.lens, "at": a.at,
                  "cause": a.cause, "state": "open"}
