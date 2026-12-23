@@ -3,11 +3,14 @@
 A subscription pays in usage limits, not dollars: list prices are the common measure across models. agentops.py keeps
 each session's and agent's cost in its trace, `agentops cost` reports them, and `agentops budget` holds a run (a red-team
 attack, fuzzing, mutation testing) to a limit: its PreToolUse hook on Agent and SendMessage refuses to start another
-agent, or a finished one again, once the session has spent the limit since the run began."""
+agent, or a finished one again, once the session has spent the limit since the run began, or while what its running
+agents are still expected to cost could take it past."""
+import contextlib
 import datetime as dt
 import glob
 import json
 import os
+import time
 
 # API list prices, dollars per million tokens: input, cache write (5-minute), cache write (1-hour), cache read, output.
 # Source: https://platform.claude.com/docs/en/about-claude/pricing (US-only inference, batch and fast mode left out).
@@ -255,6 +258,14 @@ def report_text(r):
 # ---------------------------------------------------------------- a run's spending limit
 
 WARN_AT = 0.8  # of the limit: the session is told, and tells the user
+# What an agent of a kind that hasn't finished in this session yet is expected to cost, by its model: about what nine in
+# ten cost or less, in 1,100 agents on one Mac up to 23 December 2026. Too high only makes a run start fewer at once.
+EXPECT = {"fable": 6.0, "opus": 4.0, "sonnet": 1.0, "haiku": 0.1}
+EXPECT_OTHER = 4.0  # no model named: it runs on its own setting or the session's
+BUILT_IN = ("general-purpose", "claude", "fork", "?")  # agents for any task: what one costs depends on its task
+STARTING_S = 300  # a start let through counts this long without a transcript, which can take 40 s to appear; after it,
+#                   the call was refused elsewhere
+QUIET_S = 900  # an agent that wrote nothing for this long was stopped or lost: a command of its own ends in 10 minutes
 
 
 def budget_path(home, sid):
@@ -280,9 +291,8 @@ def write_budget(home, sid, budget):
     os.replace(path + ".new", path)
 
 
-def finished(path):
-    """Whether an agent's transcript ends as one that is done: its last reply calls no tool, or only hands its report
-    back. A message then starts it again; to one still working, a message is only read."""
+def last_reply(path):
+    """An agent's last assistant entry, or None."""
     last = None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -296,23 +306,98 @@ def finished(path):
                 if isinstance(e, dict) and e.get("type") == "assistant":
                     last = e
     except OSError:
-        return False
-    content = ((last or {}).get("message") or {}).get("content")
+        pass
+    return last
+
+
+def finished(path):
+    """Whether an agent's transcript ends as one that is done: its last reply calls no tool, or only hands its report
+    back. A message then starts it again; to one still working, a message is only read. A reply's text is written before
+    its tool calls, as a line of its own: only why the reply stopped tells that line from an agent's last."""
+    message = (last_reply(path) or {}).get("message") or {}
+    content = message.get("content")
     calls = [b.get("name") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] \
         if isinstance(content, list) else []
-    return last is not None and all(name == "SubagentHandback" for name in calls)
+    return all(name == "SubagentHandback" for name in calls) if calls else message.get("stop_reason") not in (None, "", "tool_use")
 
 
-def starts_an_agent(transcript, tool_name, tool_input):
-    """Whether a call starts an agent: Agent, or a SendMessage to one of this session's agents that has finished. A
-    message to another session, or to an agent still working (to stop it, say), doesn't."""
-    if tool_name != "SendMessage":
-        return True
-    to = str((tool_input or {}).get("to") or "").split(" [")[0].strip()
+def running(path, now):
+    """Whether an agent is still working: not done, not stopped (its meta file then says finished), not long quiet."""
+    try:
+        wrote = os.path.getmtime(path)
+        if now - wrote > QUIET_S:
+            return False
+        if agent_meta(path).get("finished") is True and os.path.getmtime(path[:-len(".jsonl")] + ".meta.json") >= wrote:
+            return False
+    except OSError:
+        return False
+    return not finished(path)
+
+
+def kind_of(what):
+    """What makes two agents alike in cost: their type and model; and, for the built-in agents that take any task, the
+    description up to its first comma, without numbers ("Full check, case P01" and "Full check, case K04" are one kind).
+    what: an Agent call's input, or an agent's meta file."""
+    agent = str(what.get("agentType") or what.get("subagent_type") or "general-purpose")
+    task = " ".join(w for w in str(what.get("description") or "").split(",")[0].lower().split()
+                    if not any(c.isdigit() for c in w)) if agent in BUILT_IN else ""
+    return agent, str(what.get("model") or ""), task
+
+
+def expected(kind, done):
+    """What one more agent of this kind is expected to cost: what nine in ten of those that finished in this session
+    cost or less; for a kind with none, EXPECT. done: {kind: [dollars]}."""
+    known = sorted(done.get(kind) or [])
+    if known:
+        return known[min(len(known) - 1, int(0.9 * len(known)))]
+    return next((usd for name, usd in EXPECT.items() if name in kind[1]), EXPECT_OTHER)
+
+
+def woken(transcript, tool_name, tool_input):
+    """The transcript of the finished agent that a SendMessage starts again, else None: a message to another session,
+    or to an agent still working (to stop it, say), starts none."""
+    to = str((tool_input or {}).get("to") or "").split(" [")[0].strip() if tool_name == "SendMessage" else ""
     for p in agent_files(transcript) if to else []:
         if to in (os.path.basename(p)[len("agent-"):-len(".jsonl")], agent_meta(p).get("name")):
-            return finished(p)
-    return False
+            return p if finished(p) else None
+    return None
+
+
+def waiting_on(transcript, caller):
+    """The files of the agent making a call and of those that started it: none can finish before the call does."""
+    kin = []
+    while caller and f"agent-{caller}.jsonl" not in kin:
+        kin.append(f"agent-{caller}.jsonl")
+        caller = next((agent_meta(p).get("parentAgentId") for p in agent_files(transcript) if p.endswith(os.sep + kin[-1])), None)
+    return kin
+
+
+def outlook(transcript, starts, now):
+    """What this session's agents at work are still expected to cost: ([(name, dollars)], {kind: [dollars of each that
+    finished]}, the starts still worth keeping). starts: what the gate let through, each {"at", "id": the call's id,
+    "kind"}, or for a finished agent started again {"at", "agent": its file, "base": its cost till then}. An agent is
+    counted from the moment it is let through: its transcript can take most of a minute to appear."""
+    done, at_work, waiting, seen, keep = {}, [], [], set(), []
+    again = {s["agent"]: s for s in starts if s.get("agent")}
+    for p in agent_files(transcript):
+        meta, name, usd = agent_meta(p), os.path.basename(p), cost_of(p)[0]
+        kind, start = kind_of(meta), again.get(name)
+        seen.add(meta.get("toolUseId"))
+        busy = running(p, now)
+        if start and not busy and now - start["at"] < STARTING_S:  # told to go on, and no reply since
+            busy = (seconds((last_reply(p) or {}).get("timestamp")) or 0) < start["at"]
+        if busy:
+            at_work.append((name, kind, usd - (start["base"] if start else 0)))
+            if start:  # what it cost till then is what its kind costs
+                keep.append(start)
+                done.setdefault(kind, []).append(start["base"])
+        elif usd:
+            done.setdefault(kind, []).append(usd)
+    for s in starts:
+        if not s.get("agent") and s.get("id") not in seen and now - s["at"] < STARTING_S:
+            waiting.append(("", tuple(s["kind"]), 0))
+            keep.append(s)
+    return [(name, max(0.0, expected(kind, done) - so_far)) for name, kind, so_far in at_work + waiting], done, keep
 
 
 def spent_text(budget, cost):
@@ -324,24 +409,54 @@ def opened(budget):
     return dt.datetime.fromtimestamp(budget["started"]).strftime("%d %B at %I:%M %p").replace(" 0", " ").lstrip("0")
 
 
-def gate(home, sid, transcript, tool, tool_name="Agent", tool_input=None):
-    """The PreToolUse answer when a session with an open limit starts an agent, or a finished one again:
-    refuse past the limit, tell it from WARN_AT on, else None."""
-    budget = read_budget(home, sid)
-    if budget is None or not starts_an_agent(transcript, tool_name, tool_input):
+def gate(home, sid, transcript, tool, tool_name="Agent", tool_input=None, call_id=None, caller=None, lock=None, now=None):
+    """The PreToolUse answer when a session with an open limit starts an agent, or a finished one again: refuse past the
+    limit, and while the agents at work could take it past; tell it from WARN_AT on, else None.
+    call_id: this call's id; caller: the agent making it, if one is; lock: held while a start is judged and noted, so
+    that of several started at once each counts those before it."""
+    again = woken(transcript, tool_name, tool_input)
+    if read_budget(home, sid) is None or (tool_name == "SendMessage" and again is None):
         return None
-    cost = session_cost(transcript, budget["started"])
-    said = spent_text(budget, cost)
-    if cost["total"] >= budget["limit_usd"]:
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason":
-            f"Spending limit reached: {said}, opened {opened(budget)}. If that run is already finished, close it with "
-            f"`python3 {tool} budget stop` and go on. Otherwise no agent starts, and no finished one starts again, until "
-            "the user decides; agents already running go on. "
-            "Tell the user what the run has found so far, what is left and about what it would cost, and ask whether to "
-            f"raise the limit or stop. Only on their word: `python3 {tool} budget raise --limit <dollars>`, or "
-            f"`python3 {tool} budget stop`."}}
-    if cost["total"] >= WARN_AT * budget["limit_usd"]:
+    with lock or contextlib.nullcontext():
+        budget = read_budget(home, sid)
+        if budget is None:
+            return None
+        now = time.time() if now is None else now
+        cost = session_cost(transcript, budget["started"])
+        said, limit = spent_text(budget, cost), budget["limit_usd"]
+        if cost["total"] >= limit:
+            return deny(
+                f"Spending limit reached: {said}, opened {opened(budget)}. If that run is already finished, close it with "
+                f"`python3 {tool} budget stop` and go on. Otherwise no agent starts, and no finished one starts again, until "
+                "the user decides; agents already running go on. "
+                "Tell the user what the run has found so far, what is left and about what it would cost, and ask whether to "
+                f"raise the limit or stop. Only on their word: `python3 {tool} budget raise --limit <dollars>`, or "
+                f"`python3 {tool} budget stop`.")
+        at_work, done, keep = outlook(transcript, budget.get("starts") or [], now)
+        kind = kind_of(agent_meta(again) if again else tool_input or {})
+        one, rest = expected(kind, done), sum(usd for _, usd in at_work)
+        kin = waiting_on(transcript, caller)
+        # with none at work that it could wait for, one always may start
+        if any(name not in kin for name, _ in at_work) and cost["total"] + rest + one > limit:
+            return deny(
+                f"Not yet: {said}. {at_work_text(at_work)}, and this "
+                f"one about ${one:.2f}, which could pass the limit. The user needn't decide anything now: wait until some "
+                "finish, then start this one again. What they really cost then replaces the estimate, so more may fit. "
+                f"`python3 {tool} budget` shows where it stands. Don't raise the limit without the user's word.")
+        start = {"at": now, "agent": os.path.basename(again), "base": cost_of(again)[0]} if again else \
+            {"at": now, "id": call_id, "kind": kind}
+        write_budget(home, sid, dict(budget, starts=keep + [start]))
+    if cost["total"] >= WARN_AT * limit:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext":
                                        f"agentops: {said}. Tell the user in one line; no new agent starts past the limit."}}
     return None
+
+
+def at_work_text(at_work):
+    n = len(at_work)
+    return f"{n} agent{'' if n == 1 else 's'} at work, expected to cost about ${sum(usd for _, usd in at_work):.2f} more"
+
+
+def deny(why):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": why}}
