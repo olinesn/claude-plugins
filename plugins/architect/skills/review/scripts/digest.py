@@ -26,7 +26,8 @@ then an arbiter that judges their reports. All are one review, with one number. 
 arbiter reads, to a temp file named arbiter-digest-*.md unless --out names one (the arbiter has no shell, so the
 session writes it and gives the arbiter its path): the reports move to the end as Reviewer A, B (and C), in an order
 fixed by a hash (random, but the same on every run), with who wrote which hidden. --audit-key prints which was which,
-for the session to record once the arbiter has reported.
+for the session to record once the arbiter has reported. If the key was printed after the audit's reviewers started
+(an arbiter run again after it, say), the arbiter's digest warns at the top that the audit is no longer blind.
 """
 import base64, binascii, hashlib, json, os, re, sys, glob, argparse, tempfile
 from collections import Counter
@@ -722,6 +723,10 @@ def subagent_line(sf, hidden=()):
             f"{model_summary(st)}{spent}")
 
 
+# a command that prints an audit's answer key: digest.py run with --audit-key
+AUDIT_KEY = re.compile(r"^CALL Bash: .*digest\.py\b.*--audit-key\b", re.S)
+
+
 def latest_audit(calls, reports):
     """The latest audit: (its review group, the reviewers' reports it judges, each with a label: A, B…). It is the
     review of the latest reviewer call: the session writes the arbiter's digest before it starts the arbiter (step
@@ -833,6 +838,7 @@ def main():
             if r["group"] == newest:
                 steps[r["step"] - 1] = (steps[r["step"] - 1][0], "REVIEW", "REVIEW: another reviewer's report in "
                                         "this same review (hidden: the reviewers of one review work on their own)")
+    keyed = []
     if a.arbiter:
         group, judged = latest_audit(calls, reports)
         # the audit is blind: the reviewers' calls (whose input names the model), their agent ids (which tie a
@@ -854,6 +860,12 @@ def main():
         starts = [c["call_step"] for c in hidden.values() if c["call_step"]]
         ends = [c["call_step"] for c in calls.values()
                 if c["group"] == group and c["kind"] == "arbiter" and c["call_step"]]
+        # the answer key printed after this audit's reviewers started (to record an earlier arbiter's run, or too
+        # soon): the session knows which model wrote which report, and what it wrote since can say so. The arbiter
+        # is told the audit is no longer blind, rather than refused: a second look stays possible
+        if starts:
+            keyed = [i + 1 for i in range(min(starts), len(steps))
+                     if steps[i][1] == "CALL" and AUDIT_KEY.search(steps[i][2])]
         if starts:
             last = max(ends) if ends else len(steps) + 1
             for i in range(min(starts), last - 1):
@@ -886,6 +898,11 @@ def main():
     raw = "" if a.arbiter else "; the raw transcript has them in full"
     out = [f"# Session digest\n{source}steps: {len(steps)}  wall time: {wall/60:.1f} min  "
            f"tool calls: {sum(tools.values())}  errors: {stats['errors']}"]
+    if keyed:
+        out.append(f"WARNING: this audit is no longer blind. The session printed its answer key (which model wrote "
+                   f"which report) at step {', step '.join(map(str, keyed))}, after this audit's reviewers started, so "
+                   "the steps since then can name the models. Say so at the top of your report, and judge the "
+                   "reports on what they say, not on who wrote them")
     out.append("tool counts: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
     out.append("model and effort (main session): " + main_models)
     own, fork = stats.get("own_step"), stats.get("fork_step")

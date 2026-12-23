@@ -876,6 +876,28 @@ class BlindDigest(unittest.TestCase):
                 a = "fable" if end.index("NEW REPORT FIVE") < end.index("## Reviewer B") else "opus"
                 self.assertIn(f"Reviewer A: model {a}, effort high", key)
 
+    def test_an_arbiter_run_again_after_the_key_is_told_the_audit_is_not_blind(self):
+        # lifecycle-4 (the owner chose a warning, not a refusal, on 22 December): once the session has printed the
+        # key, a second arbiter's digest can name the models in the steps since; it says so at the top
+        audit = self.first_audit()[:-1]
+        self.assertNotIn("no longer blind", self.digest(audit))
+        key_cmd = "python3 /x/scripts/digest.py --audit-key"
+        out = self.digest(audit + [
+            entry("assistant", [{"type": "tool_use", "id": "t8", "name": "Bash", "input": {"command": key_cmd}}],
+                  "2026-01-01T00:11:00Z", "m5"),
+            entry("user", [{"type": "tool_result", "tool_use_id": "t8", "content": "Reviewer A: model fable"}],
+                  "2026-01-01T00:11:01Z"),
+            entry("user", "Have the arbiter look again.", "2026-01-01T00:20:00Z")])
+        head = out.partition("\n[1]")[0]
+        self.assertIn("WARNING: this audit is no longer blind", head)
+        self.assertRegex(head, r"answer key \(which model wrote which report\) at step \d+")
+        # a command that only mentions the flag, not digest.py, is no key
+        out = self.digest(audit + [
+            entry("assistant", [{"type": "tool_use", "id": "t9", "name": "Bash",
+                                 "input": {"command": "grep -n -- --audit-key SKILL.md"}}], "2026-01-01T00:11:00Z",
+                  "m6")])
+        self.assertNotIn("no longer blind", out)
+
     def test_a_reviewer_run_again_stays_in_its_audit(self):
         # contract-2, lifecycle-2: SKILL.md step 3 runs again a reviewer that could not find the transcript (or
         # that failed); its new call, in a later reply, opened a review of its own
