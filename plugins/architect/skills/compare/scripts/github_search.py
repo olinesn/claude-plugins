@@ -16,7 +16,7 @@ DIR is the run's folder, made by `compare.py prepare`. This script:
 - refuses a query that holds a name on the owner's lists, the compared project's, this repository's or this machine's
   (review/scripts/web_guard.py has the rules), and never prints which word it was;
 - reads only repositories that a search of this run turned up, or that such a one is related to;
-- leaves the compared project itself and its forks out of the results;
+- leaves the compared project itself, its forks and private repositories out of the results;
 - stops at 45 calls a run, and waits when GitHub's limit is used up (10 code searches and 30 others a minute, for the
   whole account, so searchers at work together share them);
 - writes each call to DIR/searches.jsonl.
@@ -115,8 +115,11 @@ class Run:
         except ValueError:  # an apostrophe
             words = query.split()
         fields = "repository,path" if kind == "code" else "fullName,description,stargazersCount,pushedAt,isFork"
+        # public ones only: gh also finds the private repositories the user's account can open
         rows = json.loads(self.call("code_search" if kind == "code" else "search", "search", kind, "--limit",
-                                    str(LIMIT * 2 if kind == "code" else LIMIT), "--json", fields, *options, "--", *words))
+                                    str(LIMIT * 2 if kind == "code" else LIMIT), "--json", fields,
+                                    *([] if kind == "code" else ["--visibility=public"]), *options, "--", *words))
+        rows = [r for r in rows if not (kind == "code" and r["repository"].get("isPrivate"))]
         found = {}
         for r in rows:
             name = r["repository"]["nameWithOwner"] if kind == "code" else r["fullName"]

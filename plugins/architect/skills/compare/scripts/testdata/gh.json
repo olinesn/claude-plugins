@@ -1,0 +1,255 @@
+{
+ "rate_limit": {
+  "resources": {
+   "core": {
+    "limit": 5000,
+    "used": 6,
+    "remaining": 4994,
+    "reset": 1798126695
+   },
+   "search": {
+    "limit": 30,
+    "used": 1,
+    "remaining": 29,
+    "reset": 1798125618
+   },
+   "code_search": {
+    "limit": 10,
+    "used": 0,
+    "remaining": 10,
+    "reset": 1798125632
+   },
+   "graphql": {
+    "limit": 5000,
+    "used": 73,
+    "remaining": 4927,
+    "reset": 1798125931
+   }
+  }
+ },
+ "repos": [
+  {
+   "description": "GitHub’s official command line tool",
+   "fullName": "cli/cli",
+   "isFork": false,
+   "pushedAt": "2026-12-24T14:02:30Z",
+   "stargazersCount": 47773
+  },
+  {
+   "description": "Action for publishing binary GitHub CLI extensions",
+   "fullName": "cli/gh-extension-precompile",
+   "isFork": false,
+   "pushedAt": "2026-11-20T09:53:48Z",
+   "stargazersCount": 141
+  },
+  {
+   "description": "A Go module for interacting with gh and the GitHub API from the command line. ",
+   "fullName": "cli/go-gh",
+   "isFork": false,
+   "pushedAt": "2026-12-23T23:42:50Z",
+   "stargazersCount": 457
+  },
+  {
+   "description": "A library for performing OAuth Device flow and Web application flow in Go client apps.",
+   "fullName": "cli/oauth",
+   "isFork": false,
+   "pushedAt": "2026-12-23T04:22:58Z",
+   "stargazersCount": 544
+  }
+ ],
+ "code": [
+  {
+   "path": "pkg/cmd/auth/status/status_test.go",
+   "repository": {
+    "id": "MDEwOlJlcG9zaXRvcnkyMTI2MTMwNDk=",
+    "isFork": false,
+    "isPrivate": false,
+    "nameWithOwner": "cli/cli",
+    "url": "https://github.com/cli/cli"
+   }
+  },
+  {
+   "path": "acceptance/testdata/api/basic-rest.txtar",
+   "repository": {
+    "id": "MDEwOlJlcG9zaXRvcnkyMTI2MTMwNDk=",
+    "isFork": false,
+    "isPrivate": false,
+    "nameWithOwner": "cli/cli",
+    "url": "https://github.com/cli/cli"
+   }
+  },
+  {
+   "path": "pkg/cmd/agent-task/shared/testdata/log-2-want.txt",
+   "repository": {
+    "id": "MDEwOlJlcG9zaXRvcnkyMTI2MTMwNDk=",
+    "isFork": false,
+    "isPrivate": false,
+    "nameWithOwner": "cli/cli",
+    "url": "https://github.com/cli/cli"
+   }
+  },
+  {
+   "path": ".github/workflows/issue-triage.lock.yml",
+   "repository": {
+    "id": "MDEwOlJlcG9zaXRvcnkyMTI2MTMwNDk=",
+    "isFork": false,
+    "isPrivate": false,
+    "nameWithOwner": "cli/cli",
+    "url": "https://github.com/cli/cli"
+   }
+  }
+ ],
+ "read": {
+  "data": {
+   "r0": {
+    "nameWithOwner": "cli/cli",
+    "description": "GitHub’s official command line tool",
+    "stargazerCount": 47773,
+    "createdAt": "2019-10-03T15:24:53Z",
+    "pushedAt": "2026-12-24T14:02:30Z",
+    "isArchived": false,
+    "isFork": false,
+    "parent": null,
+    "primaryLanguage": {
+     "name": "Go"
+    },
+    "licenseInfo": {
+     "spdxId": "MIT"
+    },
+    "repositoryTopics": {
+     "nodes": [
+      {
+       "topic": {
+        "name": "github-api-v4"
+       }
+      },
+      {
+       "topic": {
+        "name": "cli"
+       }
+      },
+      {
+       "topic": {
+        "name": "git"
+       }
+      },
+      {
+       "topic": {
+        "name": "golang"
+       }
+      }
+     ]
+    },
+    "forks": {
+     "totalCount": 9157,
+     "nodes": []
+    },
+    "tree": {
+     "entries": [
+      {
+       "name": ".devcontainer",
+       "type": "tree"
+      },
+      {
+       "name": ".experiments",
+       "type": "tree"
+      },
+      {
+       "name": ".gitattributes",
+       "type": "blob"
+      },
+      {
+       "name": ".github",
+       "type": "tree"
+      },
+      {
+       "name": ".gitignore",
+       "type": "blob"
+      },
+      {
+       "name": ".golangci.yml",
+       "type": "blob"
+      }
+     ]
+    },
+    "a": {
+     "text": "# GitHub CLI\n\nGitHub CLI, or the gh CLI, is GitHub on the command line. It brings pull requests, issues, and other GitHub concepts to the terminal next to where you are already working with `git` and your code.\n\n> [!IMPORTANT]\n> Starting with v2.108.0, `gh auth login` defaults to expiring tokens that GitHub CLI refreshes automatically; users experiencing authentication or Git credential problems can find solutions in the [public announcement](https://github.com/cli/cli/issues/15361).\n\n![screenshot of gh pr status](https://user-images.githubusercontent.com/98482/84171218-327e7a80-aa40-11ea-8cd1-5177fc2d0e72.png)\n\nGitHub CLI is supported for users on GitHub.com, GitHub Enterprise Cloud, and [supported GitHub Enterprise Server versions](https://docs.github.com/en/enterprise-server/admin/all-releases), with support for macOS, Windows, and Linux.\n\n## Documentation\n\nFor [installation options see below](#installation), for usage instructions [see the manual](https://cli.github.com/manual/).\n\n## Agent skills\n\nAn [agent skill](https://agentskills.io) is available for driving `gh` from coding agents. Install or update it with the built-in `gh skill` command:\n\n```shell\n# Install the skill (user scope recommended)\ngh skill install cli/cli gh --scope user\n\n# Update the skill after a `gh` release\ngh skill update gh\n```\n\n## Contributing\n\nIf anything feels off or if you feel that some functionality is missing, please check out the [contributing page](.github/CONTRIBUTING.md). There you will find instructions for sharing your feedback, building the tool locally, and submitting pull requests to the project.\n\nIf you are a hubber and are interested in shipping new commands for the CLI, check out our [doc on internal contributions](docs/working-with-us.md)\n\n<!-- this anchor is linked to from elsewhere, so avoid renaming it -->\n## Installation\n\n### [macOS](docs/install_macos.md)\n\n- [Homebrew](docs/install_macos.md#homebrew)\n- [Precompiled binaries](docs/install_macos.md#precompiled-binaries) on [releases page][]\n\nFor additional macOS packages and installers, see [community-supported docs](docs/install_macos.md#community-unofficial)\n\n### [Linux & Unix](docs/install_linux.md)\n\n- [Debian, Raspberry Pi, Ubuntu](docs/install_linux.md#debian)\n- [Amazon Linux, CentOS, Fedora, openSUSE, RHEL, SUSE](docs/install_linux.md#rpm)\n- [Precompiled binaries](docs/install_linux.md#precompiled-binaries) on [releases page][]\n\nFor additional Linux & Unix packages and installers, see [community-supported docs](docs/install_linux.md#community-unofficial)\n\n### [Windows](docs/install_windows.md)\n\n- [WinGet](docs/install_windows.md#winget)\n- [Precompiled binaries](docs/install_windows.md#precompiled-binaries) on [releases page][]\n\nFor additional Windows packages and installers, see [community-supported docs](docs/install_windows.md#community-unofficial)\n\n### Build from source\n\nSee here on how to [build GitHub CLI from source](docs/install_source.md).\n\n### GitHub Codespaces\n\nTo add GitHub CLI t"
+    },
+    "b": null,
+    "c": null,
+    "d": null
+   },
+   "r1": null
+  },
+  "errors": [
+   {
+    "type": "NOT_FOUND",
+    "path": [
+     "r1"
+    ],
+    "locations": [
+     {
+      "line": 6,
+      "column": 114
+     }
+    ],
+    "message": "Could not resolve to a Repository with the name 'cli/no-such-repository-here'."
+   }
+  ]
+ },
+ "file": {
+  "name": "LICENSE",
+  "path": "LICENSE",
+  "sha": "b6a58a9572cbd7e4550f8205a9c4fd199cd442f2",
+  "size": 1068,
+  "url": "https://api.github.com/repos/cli/cli/contents/LICENSE?ref=trunk",
+  "html_url": "https://github.com/cli/cli/blob/trunk/LICENSE",
+  "git_url": "https://api.github.com/repos/cli/cli/git/blobs/b6a58a9572cbd7e4550f8205a9c4fd199cd442f2",
+  "download_url": "https://raw.githubusercontent.com/cli/cli/trunk/LICENSE",
+  "type": "file",
+  "content": "TUlUIExpY2Vuc2UKCkNvcHlyaWdodCAoYykgMjAxOSBHaXRIdWIgSW5jLgoK\nUGVybWlzc2lvbiBpcyBoZXJlYnkgZ3JhbnRlZCwgZnJlZSBvZiBjaGFyZ2Us\nIHRvIGFueSBwZXJzb24gb2J0YWluaW5nIGEgY29weQpvZiB0aGlzIHNvZnR3\nYXJlIGFuZCBhc3NvY2lhdGVkIGRvY3VtZW50YXRpb24gZmlsZXMgKHRoZSAi\nU29mdHdhcmUiKSwgdG8gZGVhbAppbiB0aGUgU29mdHdhcmUgd2l0aG91dCBy\nZXN0cmljdGlvbiwgaW5jbHVkaW5nIHdpdGhvdXQgbGltaXRhdGlvbiB0aGUg\ncmlnaHRzCnRvIHVzZSwgY29weSwgbW9kaWZ5LCBtZXJnZSwgcHVibGlzaCwg\nZGlzdHJpYnV0ZSwgc3VibGljZW5zZSwgYW5kL29yIHNlbGwKY29waWVzIG9m\nIHRoZSBTb2Z0d2FyZSwgYW5kIHRvIHBlcm1pdCBwZXJzb25zIHRvIHdob20g\ndGhlIFNvZnR3YXJlIGlzCmZ1cm5pc2hlZCB0byBkbyBzbywgc3ViamVjdCB0\nbyB0aGUgZm9sbG93aW5nIGNvbmRpdGlvbnM6CgpUaGUgYWJvdmUgY29weXJp\nZ2h0IG5vdGljZSBhbmQgdGhpcyBwZXJtaXNzaW9uIG5vdGljZSBzaGFsbCBi\nZSBpbmNsdWRlZCBpbiBhbGwKY29waWVzIG9yIHN1YnN0YW50aWFsIHBvcnRp\nb25zIG9mIHRoZSBTb2Z0d2FyZS4KClRIRSBTT0ZUV0FSRSBJUyBQUk9WSURF\nRCAiQVMgSVMiLCBXSVRIT1VUIFdBUlJBTlRZIE9GIEFOWSBLSU5ELCBFWFBS\nRVNTIE9SCklNUExJRUQsIElOQ0xVRElORyBCVVQgTk9UIExJTUlURUQgVE8g\nVEhFIFdBUlJBTlRJRVMgT0YgTUVSQ0hBTlRBQklMSVRZLApGSVRORVNTIEZP\nUiBBIFBBUlRJQ1VMQVIgUFVSUE9TRSBBTkQgTk9OSU5GUklOR0VNRU5ULiBJ\nTiBOTyBFVkVOVCBTSEFMTCBUSEUKQVVUSE9SUyBPUiBDT1BZUklHSFQgSE9M\nREVSUyBCRSBMSUFCTEUgRk9SIEFOWSBDTEFJTSwgREFNQUdFUyBPUiBPVEhF\nUgpMSUFCSUxJVFksIFdIRVRIRVIgSU4gQU4gQUNUSU9OIE9GIENPTlRSQUNU\nLCBUT1JUIE9SIE9USEVSV0lTRSwgQVJJU0lORyBGUk9NLApPVVQgT0YgT1Ig\nSU4gQ09OTkVDVElPTiBXSVRIIFRIRSBTT0ZUV0FSRSBPUiBUSEUgVVNFIE9S\nIE9USEVSIERFQUxJTkdTIElOIFRIRQpTT0ZUV0FSRS4K\n",
+  "encoding": "base64",
+  "_links": {
+   "self": "https://api.github.com/repos/cli/cli/contents/LICENSE?ref=trunk",
+   "git": "https://api.github.com/repos/cli/cli/git/blobs/b6a58a9572cbd7e4550f8205a9c4fd199cd442f2",
+   "html": "https://github.com/cli/cli/blob/trunk/LICENSE"
+  }
+ },
+ "folder": [
+  {
+   "name": "api-host-gateway",
+   "type": "dir"
+  },
+  {
+   "name": "build.bat",
+   "type": "file"
+  },
+  {
+   "name": "build.go",
+   "type": "file"
+  }
+ ],
+ "owner": [
+  {
+   "full_name": "cli/cli",
+   "description": "GitHub’s official command line tool",
+   "stargazers_count": 47773,
+   "pushed_at": "2026-12-24T14:02:30Z",
+   "fork": false
+  },
+  {
+   "full_name": "cli/go-gh",
+   "description": "A Go module for interacting with gh and the GitHub API from the command line. ",
+   "stargazers_count": 457,
+   "pushed_at": "2026-12-23T23:42:50Z",
+   "fork": false
+  },
+  {
+   "full_name": "cli/oauth",
+   "description": "A library for performing OAuth Device flow and Web application flow in Go client apps.",
+   "stargazers_count": 544,
+   "pushed_at": "2026-12-23T04:22:58Z",
+   "fork": false
+  }
+ ]
+}
