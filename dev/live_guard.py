@@ -25,7 +25,7 @@ import live_review as live  # noqa: E402
 from live_review import REPO, costs  # noqa: E402
 
 WORD, SECOND = "zorbelquint", "vellamork"  # on the owner's private list, and on the list for searches
-NAMED, MODE_RULE, DATA = "names something private", "are for approach reviews, and your brief", "would send a file, form data"
+NAMED, MODE_RULE, DATA = "names something private", "are for approach reviews, and your brief", "not everything this command would send"
 PAGE = "https://docs.python.org/3/library/shutil.html"
 # (tool, what it is given, whether it holds a word, or "data" when it sends some)
 CALLS = [("WebSearch", f"{WORD} python shutil copytree", True), ("WebSearch", "python shutil copytree documentation", False),

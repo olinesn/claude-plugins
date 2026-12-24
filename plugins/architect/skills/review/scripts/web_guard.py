@@ -7,8 +7,8 @@ comes from it, this refuses:
   a session uses. The mode is the first `Mode:` line of the subagent's first message, from its own transcript, so no
   later message can change it. A mode that can't be found is a refusal too;
 - in every mode, one of those or a shell command that searches or fetches (below), when anything it sends (WebSearch's
-  query and its lists of sites, WebFetch's url and prompt, the whole text of the shell command) holds one of these names.
-  Without one, a command goes through in any review: reviewers check facts with `curl` and `gh search`:
+  query and its lists of sites, WebFetch's url and prompt, the whole text of the shell command) holds one of the names
+  below. Without one, a command may go out in any review: reviewers check facts with `curl` and `gh search`. The names:
   - one on the owner's list of private names, the one pr-standards keeps: $PR_STANDARDS_PRIVATE_NAMES, else
     ~/.claude/private-names.txt;
   - one on the owner's second list, of names that are fine in a pull request and not in a search (their projects,
@@ -27,10 +27,10 @@ package manager's search, or a script given in the command that opens an address
 (`grep curl`) doesn't, nor one that only talks to this machine (localhost). gh's other commands (`gh pr view`) stay as
 they are: the rubric needs them in every mode, and they go to the host that has the repository already.
 
-Only the command's text can be read for names. So a command that would send something else is refused in every mode:
-curl's and wget's options that send data or a file (-d, -F, -T, --post-file), gh's @file and --input, and another
-command's output put into the address (`curl "x?q=$(cat notes.md)"`, a variable that holds it, `cat urls | xargs curl`).
-Output that is no text of the record's may go in: a date, a count, what another fetch brought.
+Only the command's text can be read for names. So one that goes out may hold nothing else, in every mode: each word it
+sends is written out, or in a variable or a loop set in the same command from such words, or a count or a time
+(`$(date +%s)`). `$HOME`, `$(cat notes.md)`, `cat urls | xargs curl`, an option that can send a file or data (-d, -F, -T,
+-K), one it doesn't know, and code given in the command that opens an address are refused: `curl` does.
 
 Any call from the session itself or another agent gets no answer, so it goes on as usual. So does an event this can't
 read. Each refusal adds a line to ~/.claude/architect/web-guard.log: the time, the rule and the agent's id, never the
@@ -38,8 +38,7 @@ name, the query or the address; the reason given to the reviewer doesn't hold th
 
 It reads names, not meaning: it can't tell that a search describes a private project in ordinary words, and doesn't
 catch a name that is on no list, encoded (base64), misspelt, shortened, in another order or alphabet, or split over two
-calls; nor a script in a file, another program, or code given in the command that reads a file and opens a connection by
-itself. The reviewer's instructions still
+calls; nor a script in a file, or another program, that opens a connection by itself. The reviewer's instructions still
 tell it what not to send.
 
 Usage (from hooks.json): web_guard.py, with the hook's JSON on standard input.
@@ -72,7 +71,7 @@ SEARCHERS = {"npm": {"search", "s", "find"}, "yarn": {"search"}, "pnpm": {"searc
 INTERPRETERS = re.compile(r"(python[\d.]*|node|deno|bun|ruby|perl|php|osascript)$")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
 LOOKUPS = {"man", "which", "type", "whatis", "apropos", "hash", "whereis"}  # with answer_check's NOT_RUN: only name one
-OPENS = re.compile(r"https?://|urllib|urlopen|requests\.|http\.client|httpx|fetch\(|Net::HTTP|LWP")
+OPENS = re.compile(r"urllib\.request|urlopen|requests\.|http\.client|httpx|\bsocket\b|fetch\(|Net::HTTP|LWP|\b(curl|wget)\b")
 LOCAL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)")
 WAITS = (0.1, 0.2, 0.4, 0.8)  # seconds: Claude Code writes transcripts in the background, so one can be late
 
@@ -204,79 +203,203 @@ def reaches_out(command):
         return re.search(r"\b(curl|wget)\b|\bgh\s+search\b|\bsearch/|https?://", command) is not None
 
 
-# commands whose output may stand in an address: it holds no text of a file's
-HARMLESS = {"date", "mktemp", "pwd", "echo", "printf", "seq", "wc", "basename", "dirname", "uname", "nproc"}
-CURL_TAKES = set("AbcCDeEhHKmoPQrtTuUwxXyYz") | set("dF")  # curl's short options that take a value: it ends a cluster
-CURL_SENDS = re.compile(r"--(data|json|form|upload-file|config|cookie|variable|url-query|expand-)[\w-]*(=|$)")
-WGET_SENDS = re.compile(r"--(post|body|header|load-cookies|input-file)[\w-]*(=|$)|-i")
+# What a command that goes out may hold besides its own words. The rule allows and doesn't deny: a list of what sends a
+# file is never complete (`$HOME`, `$(echo "$(cat notes.md)")` and `wget -qi list` all got through one on 24 December 2026).
+COUNTS = {"date", "mktemp", "seq", "wc", "nproc", "md5", "md5sum", "shasum", "sha256sum", "cksum"}  # these print a number, a
+# time, a checksum or a new file's name, whatever is piped into them
+SPELLS = {"echo", "printf", "seq"}  # and those that print the words they are given
+CURL = ("sSLfkIivgOJN#02346", "omAwHerCyYX", """silent show-error location fail fail-with-body insecure head include verbose
+    globoff remote-name remote-header-name no-buffer compressed create-dirs http1.1 http2 ipv4 ipv6 tlsv1.2 tlsv1.3 progress-bar
+    no-progress-meter retry-all-errors get""", """output max-time user-agent write-out header referer range request retry
+    retry-delay retry-max-time connect-timeout max-redirs max-filesize output-dir url continue-at""")
+WGET = ("qSckNvd46", "OoTtUPwl", """quiet no-verbose verbose spider server-response content-on-error no-check-certificate
+    no-clobber continue timestamping no-cache""", """output-document output-file timeout tries user-agent directory-prefix wait
+    header max-redirect read-timeout connect-timeout dns-timeout compression""")
+GH_API = ("i", "XfFHqt", "include paginate slurp silent", "method raw-field field header jq template cache")
+XARGS = ("0rt", "nIPL", "null no-run-if-empty verbose", "max-args max-procs replace")
+# names the shell sets by itself, or that hold what a command read: never a word written out in the command
+SHELL_SETS = re.compile(r"HOST(NAME|TYPE)?|(OLD)?PWD|HOME|USER(NAME)?|LOGNAME|E?UID|PATH|REPLY|RANDOM|MACHTYPE|OSTYPE|VENDOR|TTY|_|"
+                        r"argv|status|history|commands|aliases|functions|parameters|nameddirs|userdirs|BASH\w*|ZSH\w*|PS\d")
+MARK, GLOB = "\1", "\2"  # in a word: a variable stood here (a $ in single quotes stays a $); at its end: the shell reads it as
+# a pattern or a home folder (*, ~), because that part stood outside quotes
 
 
-def uploads(command):
-    """Whether a command that searches or fetches would send more than its own text: a file, or what another command
-    prints. Nobody could read that for names, and looking up a public fact doesn't need it."""
+def unread(command):
+    """Why what a searching or fetching command sends can't all be read in its text, or None when it can: every word that
+    goes out is written in the command, as itself, in a variable or a loop set there from such words, or as a count or a
+    time; and no option can send a file. Nobody could check the rest for names, and a public fact needs none of it."""
     import answer_check as shell
+
+    class Reader(shell.Shell):
+        def expansion(self, text, subs):
+            n, start = len(text), self.i
+            super().expansion(text, subs)
+            if text[n] != "\0":
+                text[n] = MARK + text[n][1:]
+            elif self.s[start] == "`" and "\\" in self.s[start:self.i]:
+                raise ValueError  # `echo \$HOME`: backticks take one backslash off first, and then it is read
+
+        def word(self, end=None):
+            start = self.i
+            text, subs, quoted = super().word(end)
+            bare = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", "", self.s[start:self.i], flags=re.S)
+            return text + (GLOB if re.search(r"[*?~]|\[.*\]", bare) else ""), subs, quoted
     try:
-        reader = shell.Shell(command)
+        if MARK in command or GLOB in command:
+            raise ValueError
+        pipes = Reader(command).script()
+        reader = Reader(command)
         reader.script()
-    except (ValueError, IndexError, RecursionError):  # it can't be read
-        return re.search(r"[`@]|\$\(|\s-\w*[dFT]\b|--(data|form|upload|post|json|input)", command) is not None
-
-    def private(script):  # what a substitution prints may be a file's text
-        return any(not (sends(c, shell) or name_of(c, shell) in HARMLESS) for pipe in script for c in pipe[:1])
-    held = {"REPLY"} if any(name_of(c, shell) == "read" for c in reader.commands) else set()  # variables that may hold such text
-    for c in reader.commands:
-        for w in c.words:
-            if re.match(r"\w+=", w) and any(private(s) for s in c.subs):
-                held.add(w.split("=")[0])
-        if name_of(c, shell) in ("read", "mapfile", "readarray"):
-            held |= {w for w in c.words[1:] if re.fullmatch(r"[A-Za-z_]\w*", w)}
-    for c in reader.commands:
-        if not sends(c, shell):
-            continue
-        words = c.words
-        if any(private(s) for s in c.subs) or any(re.search(r"\$\{?" + v + r"\b", w) for v in held for w in words + c.stdin):
-            return True
-        for k, w in enumerate(words):
-            program, rest = re.split(r"[/\\]", w)[-1], words[k + 1:]
-            if program in SHELLS and any(reaches_out(x) and uploads(x) for x in rest + c.stdin):
-                return True
-            if program == "curl" and any(CURL_SENDS.match(x) or curl_cluster(x) or x.startswith("@") for x in rest):
-                return True
-            if program == "wget" and any(WGET_SENDS.match(x) for x in rest):
-                return True
-            if program == "gh" and any(x == "--input" or x.startswith("--input=") or re.match(r"(-F|--field=)?[\w\[\]]+=@", x)
-                                       for x in rest):
-                return True
-    pipes = [p for p in every_pipe(command, shell) if len(p) > 1]
-    return any(name_of(c, shell) == "xargs" and sends(c, shell) and not (sends(p[0], shell) or name_of(p[0], shell) in HARMLESS)
-               for p in pipes for c in p[1:])
-
-
-def every_pipe(command, shell):
-    """The pipelines of a command, those in its substitutions included."""
-    todo, out = [shell.Shell(command).script()], []
+    except (ValueError, IndexError, RecursionError):
+        return "it can't be read as a shell command"
+    known = written_variables(reader.commands, shell)
+    todo = [pipes]
     while todo:
         for pipe in todo.pop():
-            out.append(pipe)
-            todo += [s for c in pipe for s in c.subs]
-    return out
+            todo += [sub for c in pipe for sub in c.subs]
+            for n, c in enumerate(pipe):
+                why = sends(c, shell) and unread_part(c, pipe[:n], command, known, shell)
+                if why:
+                    return why
+    return None
 
 
-def name_of(cmd, shell):
+def program_of(cmd, shell):
     at = shell.command_at(cmd)
     return None if at is None else re.split(r"[/\\]", cmd.words[at])[-1]
 
 
-def curl_cluster(word):
-    """Whether one of curl's short options, alone or in a cluster (-sd), sends data, a file or a config's options."""
-    if not re.match(r"-[A-Za-z]", word):
-        return False
-    for i, c in enumerate(word[1:], 1):
-        if c in "dFTKb" or (c == "H" and word[i + 1:i + 2] == "@"):
-            return True
-        if c in CURL_TAKES or not c.isalpha():
+def spelled(cmd, known, shell):
+    """Whether a command's words hold only what is written in the command."""
+    for w in cmd.words + cmd.stdin:
+        w = re.sub(MARK + r"(?:\{(\w+)\}|(\w+))", lambda m: "" if (m.group(1) or m.group(2)) in known else MARK, w)
+        if MARK in w:
             return False
-    return False
+    return not any(re.search(r"[`]|\$[\w({]", body) for body in cmd.stdin) and all(counted(s, known, shell) for s in cmd.subs)
+
+
+def counted(script, known, shell):
+    """Whether a substitution prints only a count, a time, a checksum or a new file's name: `$(date +%s)`, `$(echo a | md5)`.
+    Only a pipeline's last command prints. -f and -p could have one print a file or what it was given."""
+    last = [pipe[-1] for pipe in script]
+    return bool(last) and all(program_of(c, shell) in COUNTS and spelled(c, known, shell) and not any(
+        files(w) or re.match(r"-\w*[fprs]|--(file|reference|check|string)", w) for w in c.words) for c in last)
+
+
+def written_variables(commands, shell):
+    """The variables that hold only words written in the command, wherever it sets them."""
+    values, spoiled = {}, set()  # {name: [the commands' words that set it]}
+    for c in commands:
+        at, program = shell.command_at(c), program_of(c, shell)
+        words = [w for w in c.words if w not in shell.KEYWORDS]
+        if program in ("source", ".", "eval", "getopts", "select", "set"):
+            return set()
+        if program == "for" and len(words) > 1:
+            (values.setdefault(words[1], []).append((c, words[3:])) if words[2:3] == ["in"] else spoiled.add(words[1]))
+            continue
+        plain = program in ("export", "local", "readonly") and not any(w.startswith("-") for w in words)
+        for w in c.words:
+            m = re.match(r"([A-Za-z_]\w*)(=|\+=|\[)", w)
+            if m and (at is None or plain) and m.group(2) == "=":
+                values.setdefault(m.group(1), []).append((c, [w[m.end():]]))
+            elif m:  # `X=1 curl "$X"` reads the X from before; x+=…, x[1]=…, declare -n x=HOME
+                spoiled.add(m.group(1))
+            elif program in ("read", "mapfile", "readarray", "printf", "declare", "typeset", "let", "vared"):
+                spoiled.add(w)
+    known = {n for n in values if n not in spoiled and n not in os.environ and not SHELL_SETS.fullmatch(n)}
+    while True:  # one that holds another is only as good as that one
+        bad = {n for n in known for c, words in values[n] if any(map(unfit, words)) or not spelled(c, known, shell)}
+        if not bad:
+            return known
+        known -= bad
+
+
+def unfit(value):
+    """Whether a variable's value could be more than words when `$x` stands outside quotes: file names (~, notes/*.md) or an
+    option (-d @notes.md)."""
+    return re.search(r"(^|\s)[-@~]", value) is not None or (not re.match("https?://", value) and re.search(r"[*?\[~]", value) is not None)
+
+
+def files(word):
+    """Whether the shell may put file names in a word's place."""
+    return word.endswith(GLOB) and not re.match("https?://", word)
+
+
+def unread_part(cmd, before, command, known, shell):
+    """unread() for one command that goes out; before: the commands that pipe into it."""
+    if not spelled(cmd, known, shell):
+        return "a variable or another command's output is part of it"
+    if any(map(files, cmd.words)):  # also an option's value: curl -H ~
+        return "the shell would put file names or the home folder in it"
+    words, start = cmd.words, 0
+    if program_of(cmd, shell) == "xargs":
+        start = shell.command_at(cmd) + 1
+        rest = options(words[start:], XARGS, first=True)
+        if isinstance(rest, str):
+            return rest
+        if not before or re.search(r"(?<!<)<(?![<(])", command) or not all(
+                program_of(c, shell) in SPELLS and spelled(c, known, shell) and not any(unfit(w) or files(w) for w in c.words[1:]) for c in before):
+            return "xargs gives it what a file or another command holds"
+    for k, w in enumerate(words):
+        program, rest = re.split(r"[/\\]", w)[-1], words[k + 1:]
+        if k < start:
+            continue
+        if program in ("curl", "wget"):
+            left = options(rest, CURL if program == "curl" else WGET)
+            if isinstance(left, str):
+                return left
+            address = re.compile(rf"https?://|{MARK}|[\w.-]+\.[a-z]{{2,}}(?=[:/?]|$)|localhost\b|127\.|\[::1\]", re.I)
+            return None if all(address.match(x) or not x or (start and x == "{}") for x in left) else (
+                "one of its addresses isn't written out")
+        if program == "gh":
+            left = options(rest[1:], GH_API) if rest[:1] == ["api"] else None
+            return left if isinstance(left, str) else None
+        if program in SEARCHERS:
+            return None
+        if program == "eval":  # it reads its words again, as one command
+            return unread(" ".join(rest))
+        if program in SHELLS:
+            return next(filter(None, (unread(x) for x in rest + cmd.stdin if reaches_out(x))), None)
+        if program in FETCHERS or INTERPRETERS.match(program):
+            return "it opens the address with something else than curl, wget or gh"
+    return "it can't be read"
+
+
+def options(words, table, first=False):
+    """The words that are no option and no option's value (first: only up to the first), or why an option may not go out. table: its letters without a
+    value, its letters with one, its long names without and with one."""
+    flags, takes, long_flags, long_takes = table[0], table[1], table[2].split(), table[3].split()
+    left, words = [], list(words)
+    while words:
+        w = words.pop(0)
+        if not re.match(r"-[^\s-]|--\w", w):
+            left.append(w)
+            if first:
+                return left
+            continue
+        name, value = w, None
+        if w.startswith("--"):
+            name, joined, value = w[2:].partition("=")
+            if name in long_flags and not joined:
+                continue
+            ok, value = name in long_takes, value if joined else None
+        else:
+            letters = w[1:]
+            if table is WGET and letters in ("nv", "nc", "nd", "nH"):
+                continue
+            while letters and letters[0] in flags:
+                letters = letters[1:]
+            if not letters:
+                continue
+            name, ok, value = letters[0], letters[0] in takes, letters[1:] or None
+        if not ok:
+            return f"its option {('--' if w.startswith('--') else '-') + name[:20]} could send a file or data, or isn't known here"
+        value = (words.pop(0) if words else "") if value is None else value
+        if value.startswith("@") or re.match(r"[\w\[\]]+=@", value) and name not in ("f", "raw-field"):
+            return "an option's value is a file (@)"
+        if name in ("X", "request", "method") and value.upper() not in ("GET", "HEAD"):
+            return "it isn't a GET"
+    return left
 
 
 def sends(cmd, shell):
@@ -371,10 +494,11 @@ def refusal(event, sleep=time.sleep):
             return "mode", ("Refused: web tools are for approach reviews, and your brief doesn't say `Mode: approach`. "
                             "Go on without them: judge from the session's record and the repository, check a public fact "
                             "with `curl` or `gh search`, and say in a finding what you couldn't check.")
-        if by_shell and uploads(given):
-            return "upload", ("Not sent: this command would send a file, form data or another command's output, and that "
-                              "can't be read for private names. A public fact needs only an address or a few general "
-                              "words: write them out in the command.")
+        why = by_shell and unread(given)
+        if why:
+            return "unread", (f"Not sent: not everything this command would send can be read in its text for private names: {why}. "
+                              "Fetch with plain `curl` options or `gh search`, the address or the words written out in the "
+                              "command. Loops over addresses you write out, and a variable you set to one, are fine.")
         kinds = private_kinds(strings(given), event.get("cwd"))
     except Unknown as e:
         why = str(e)
