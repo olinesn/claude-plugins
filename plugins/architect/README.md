@@ -55,7 +55,7 @@ Take **No change to the approach.** as mild support, and **The one change:** as 
 
 The reviewer writes down the need without the chosen way, then looks for a better way, nearest first: the session's own record, your earlier work on this machine (notes, memory, other checkouts; read locally, sent nowhere), the manuals of the tools the way leans on (the index first, then at most 30 pages), and at most 5 web searches. Its report opens with a section called Approach, whose first line is **The one change:** in one sentence, or **No change to the approach.** The session shows you that section word for word before it asks you to choose anything. `skills/review/approach-review.md` has all of it.
 
-**What it may send out.** The search guard, a hook, refuses names on your lists; it is not a promise that nothing private leaves. It reads the reviewer's web searches, page addresses and shell commands that search or fetch (`curl`, `wget`, `gh search`), and refuses all of them outside an approach review. In one, it refuses any that hold:
+**What it may send out.** The search guard, a hook, refuses names on your lists; it is not a promise that nothing private leaves. It reads the reviewer's web searches, page addresses and shell commands that search or fetch (`curl`, `wget`, `gh search`), and refuses any that hold one of the names below, in every review. Web searches and pages are for approach reviews only; `curl` and `gh search` work in all of them, because reviewers check facts with them. The names:
 
 - a name in `~/.claude/private-names.txt`, the list pr-standards uses;
 - a name in `~/.claude/architect/search-names.txt`, a second list for names that are fine in a pull request and not in a search, such as your projects, machines and accounts: one per line, `#` for a comment, counted as whole words;
@@ -124,7 +124,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `skills/review/SKILL.md` | The `/architect:review` command: every step of a quick or standard review. It is loaded whole each time the skill is called, so what only deep reviews and audits need is in the next file |
 | `skills/review/deep-and-audit.md` | The steps deep reviews and audits add: the header, the review's id, the second and outside opinions, the arbiter, the answer key and the grades. Sessions read it in those two modes only |
 | `skills/review/approach-review.md` | The approach review: what the session does in it, the reviewer's order of work, and how its report opens. Read only in that mode |
-| `skills/review/scripts/web_guard.py` | The hook on what the reviewer sends out: web tools and shell commands that search or fetch, in approach reviews only, and never with a name on your lists |
+| `skills/review/scripts/web_guard.py` | The hook on what the reviewer sends out: web tools in approach reviews only, shell commands that search or fetch in any, and never with a name on your lists |
 | `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
 | `skills/review/scripts/outside_opinion.py` | The opt-in outside opinion for deep reviews and audits: a local Ollama or OpenAI-compatible server, or a command; prints `off` unless this machine names one |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), counts an audit's reviewers and arbiter as one review, reports the model and effort of the session and each subagent, their tokens and list-price cost (a dated price table, `PRICES`) and prompt sizes, and caps the size. `--arbiter` writes the arbiter's blind view (`--reports` names the calls whose reports it judges); `--audit-key` says which model was Reviewer A and which B |
@@ -138,7 +138,7 @@ python3 skills/review/scripts/digest.py ~/.claude/projects/<slug>/<session>.json
 ## Notes
 
 - The transcript does not store the agent's private reasoning. The digest shows the agent's status updates (what the app shows the person while it works) as AGENT steps. The architect judges each decision by what the agent did and what it said, and it flags decisions with no stated reason as implicit.
-- The architect has Bash so that it can inspect diffs and files. It is told to stay read-only, but nothing enforces that. Its web tools work in approach reviews only (`web_guard.py`). The arbiter has no shell.
+- The architect has Bash so that it can inspect diffs and files. It is told to stay read-only, but nothing enforces that. Its web tools work in approach reviews only, and nothing it searches or fetches may hold a name on your lists (`web_guard.py`). The arbiter has no shell.
 - It runs on `model: opus` at `effort: high`. Change these in `agents/architect.md` for cheaper, faster reviews.
 
 ## License

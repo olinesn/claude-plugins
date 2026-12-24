@@ -222,10 +222,10 @@ class Hooks(unittest.TestCase):
         def ruled(mode, command):
             out = self.reviewers_web_call(mode, None, "quill feather\n", command)
             return out and out["permissionDecision"]
-        self.assertEqual(ruled("standard", "curl -s https://docs.pytest.org | head"), "deny")
-        self.assertIsNone(ruled("approach", "curl -s https://docs.pytest.org | head"))
-        self.assertEqual(ruled("approach", "gh search repos 'quill feather'"), "deny")
-        self.assertIsNone(ruled("standard", "gh pr checks 12; grep -rn curl ."))
+        for mode in ("standard", "approach"):  # a review of any kind may check a fact, and none may send a listed name
+            self.assertIsNone(ruled(mode, "curl -s https://docs.pytest.org | head"))
+            self.assertEqual(ruled(mode, "gh search repos 'quill feather'"), "deny")
+        self.assertIsNone(ruled("standard", "gh pr checks 12; grep -rn 'quill feather' ."))
 
     def test_architects_web_guard_catches_every_name_pr_standards_does(self):
         # each plugin is installed alone, so the guard has its own copy of pr-standards' matching: they mustn't drift

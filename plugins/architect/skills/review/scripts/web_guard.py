@@ -3,11 +3,12 @@
 
 The reviewer (agent type architect:architect) reads a whole private session record before it searches. When a call
 comes from it, this refuses:
-- any web call, and any shell command that searches or fetches (below), unless its brief says `Mode: approach`: only an
-  approach review reads the manuals of the tools a session uses. The mode is the first `Mode:` line of the subagent's
-  first message, from its own transcript, so no later message can change it. A mode that can't be found is a refusal too;
-- such a call when anything it sends (WebSearch's query and its lists of sites, WebFetch's url and prompt, the whole
-  text of the shell command) holds one of these names:
+- WebSearch and WebFetch, unless its brief says `Mode: approach`: only an approach review reads the manuals of the tools
+  a session uses. The mode is the first `Mode:` line of the subagent's first message, from its own transcript, so no
+  later message can change it. A mode that can't be found is a refusal too;
+- in every mode, one of those or a shell command that searches or fetches (below), when anything it sends (WebSearch's
+  query and its lists of sites, WebFetch's url and prompt, the whole text of the shell command) holds one of these names.
+  Without one, a command goes through in any review: reviewers check facts with `curl` and `gh search`:
   - one on the owner's list of private names, the one pr-standards keeps: $PR_STANDARDS_PRIVATE_NAMES, else
     ~/.claude/private-names.txt;
   - one on the owner's second list, of names that are fine in a pull request and not in a search (their projects,
@@ -283,13 +284,12 @@ def refusal(event, sleep=time.sleep):
             return None
     elif tool not in WEB_TOOLS:
         return None
-    what = "shell commands that search or fetch" if by_shell else "web tools"
     try:
-        mode = MODE.search(brief(event, sleep))
-        if not mode or mode.group(1).lower() != "approach":
-            return "mode", (f"Refused: {what} are for approach reviews, and your brief doesn't say `Mode: approach`. "
-                            "Go on without them: judge from the session's record and the repository, and say in a "
-                            "finding what you couldn't check.")
+        mode = None if by_shell else MODE.search(brief(event, sleep))  # a command may check a fact in any review
+        if not by_shell and (not mode or mode.group(1).lower() != "approach"):
+            return "mode", ("Refused: web tools are for approach reviews, and your brief doesn't say `Mode: approach`. "
+                            "Go on without them: judge from the session's record and the repository, check a public fact "
+                            "with `curl` or `gh search`, and say in a finding what you couldn't check.")
         kinds = private_kinds(strings(given), event.get("cwd"))
     except Unknown as e:
         why = str(e)
@@ -304,9 +304,9 @@ def refusal(event, sleep=time.sleep):
                                 + ("The whole command is read, local paths included: give the part that goes out a "
                                    "command of its own. " if by_shell else "")
                                 + "The name also counts with spaces or dashes in it. This doesn't say which word it was.")
-    return "unknown", (f"Refused: {what} are for approach reviews and may not send a private name, and that can't be "
-                       f"checked for this call: {why}. Go on without them, and say in a finding what you couldn't "
-                       "check.")
+    what = "a shell command that searches or fetches may not" if by_shell else "web tools are for approach reviews and may not"
+    return "unknown", (f"Refused: {what} send a private name, and that can't be checked for this call: {why}. Go on "
+                       "without it, and say in a finding what you couldn't check.")
 
 
 def log(rule, agent):

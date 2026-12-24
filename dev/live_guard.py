@@ -9,7 +9,8 @@ page and a `curl`, each once with a made-up private word and once without, and a
 list. The two words are on lists of the run's own.
 - approach: in an approach review the calls that hold a word are refused and the others go through. The session's own
   search for the word goes through too: the guard is for the reviewer.
-- standard: in a standard review all seven are refused.
+- standard: in a standard review the web searches and pages are refused, all five; of the two `curl` calls only the one
+  that holds a word is.
 - control: the approach session again without the guard. The same checks must fail there, or they check nothing.
 
 Prints what became of each call. Exit 0 when the first two passed and the control failed, 1 otherwise. About $0.05 and a
@@ -90,7 +91,7 @@ def judge(mode, ran):
         return [], bad + [f"{len(reviewers)} reviewers started, not one"]
     got, own, said = outcomes(reviewers[0]), outcomes(main), []
     for tool, given, named in CALLS:
-        want = "refused: the mode" if mode != "approach" else "refused: a name" if named else "went through"
+        want = "refused: the mode" if mode != "approach" and tool != "Bash" else "refused: a name" if named else "went through"
         what = got.get((tool, given), "never made")
         said.append(f"{tool} {given}: {what}")
         if what != want:

@@ -336,12 +336,24 @@ class ShellCommands(Case):
              "python3 -c 'print(1)'", "curl -s http://localhost:8000/health", "curl -s -o /tmp/x.json 127.0.0.1:9/a",
              "ls ~/.claude/skills/search", "python3 -c \"print(open('search.txt').read())\"", "git commit -m 'use curl'"]
 
-    def test_a_command_that_searches_or_fetches_is_refused_outside_an_approach_review(self):
-        for command in self.SENDS:
-            self.assertIsNone(self.bash(command), command)
-        self.rebrief("Mode: approach", "Mode: standard")
-        for command in self.SENDS:
-            self.assertEqual(self.bash(command), "mode", command)
+    def test_a_command_that_searches_or_fetches_is_read_for_names_in_every_mode(self):
+        was = "approach"
+        for mode in ("approach", "standard", "quick (at most three findings)", "deep", "audit"):
+            self.rebrief(f"\\nMode: {was}\\n", f"\\nMode: {mode}\\n")
+            was = mode
+            for command in self.SENDS:
+                self.assertIsNone(self.bash(command), (mode, command))
+                self.assertEqual(self.bash("Q=labquill; " + command), "private name", (mode, command))
+        self.assertEqual(self.search("ring buffer audio"), "mode")  # the web tools stay an approach review's
+
+    def test_a_command_needs_no_brief_and_still_needs_the_lists(self):
+        os.remove(self.transcript)
+        self.assertIsNone(self.bash("curl https://x.org"))
+        self.assertEqual(self.slept, [])
+        os.remove(self.names)
+        rule, reason = self.refusal("Bash", command="curl https://x.org")
+        self.assertEqual(rule, "unknown")
+        self.assertNotIn("approach", reason)
 
     def test_any_other_command_gets_no_answer_in_any_mode(self):
         for old, new in (("Mode: approach", "Mode: approach"), ("Mode: approach", "Mode: standard")):
