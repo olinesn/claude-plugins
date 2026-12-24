@@ -27,13 +27,19 @@ package manager's search, or a script given in the command that opens an address
 (`grep curl`) doesn't, nor one that only talks to this machine (localhost). gh's other commands (`gh pr view`) stay as
 they are: the rubric needs them in every mode, and they go to the host that has the repository already.
 
+Only the command's text can be read for names. So a command that would send something else is refused in every mode:
+curl's and wget's options that send data or a file (-d, -F, -T, --post-file), gh's @file and --input, and another
+command's output put into the address (`curl "x?q=$(cat notes.md)"`, a variable that holds it, `cat urls | xargs curl`).
+Output that is no text of the record's may go in: a date, a count, what another fetch brought.
+
 Any call from the session itself or another agent gets no answer, so it goes on as usual. So does an event this can't
 read. Each refusal adds a line to ~/.claude/architect/web-guard.log: the time, the rule and the agent's id, never the
 name, the query or the address; the reason given to the reviewer doesn't hold them either.
 
 It reads names, not meaning: it can't tell that a search describes a private project in ordinary words, and doesn't
 catch a name that is on no list, encoded (base64), misspelt, shortened, in another order or alphabet, or split over two
-calls; nor a script in a file, or another program, that opens a connection by itself. The reviewer's instructions still
+calls; nor a script in a file, another program, or code given in the command that reads a file and opens a connection by
+itself. The reviewer's instructions still
 tell it what not to send.
 
 Usage (from hooks.json): web_guard.py, with the hook's JSON on standard input.
@@ -198,6 +204,81 @@ def reaches_out(command):
         return re.search(r"\b(curl|wget)\b|\bgh\s+search\b|\bsearch/|https?://", command) is not None
 
 
+# commands whose output may stand in an address: it holds no text of a file's
+HARMLESS = {"date", "mktemp", "pwd", "echo", "printf", "seq", "wc", "basename", "dirname", "uname", "nproc"}
+CURL_TAKES = set("AbcCDeEhHKmoPQrtTuUwxXyYz") | set("dF")  # curl's short options that take a value: it ends a cluster
+CURL_SENDS = re.compile(r"--(data|json|form|upload-file|config|cookie|variable|url-query|expand-)[\w-]*(=|$)")
+WGET_SENDS = re.compile(r"--(post|body|header|load-cookies|input-file)[\w-]*(=|$)|-i")
+
+
+def uploads(command):
+    """Whether a command that searches or fetches would send more than its own text: a file, or what another command
+    prints. Nobody could read that for names, and looking up a public fact doesn't need it."""
+    import answer_check as shell
+    try:
+        reader = shell.Shell(command)
+        reader.script()
+    except (ValueError, IndexError, RecursionError):  # it can't be read
+        return re.search(r"[`@]|\$\(|\s-\w*[dFT]\b|--(data|form|upload|post|json|input)", command) is not None
+
+    def private(script):  # what a substitution prints may be a file's text
+        return any(not (sends(c, shell) or name_of(c, shell) in HARMLESS) for pipe in script for c in pipe[:1])
+    held = {"REPLY"} if any(name_of(c, shell) == "read" for c in reader.commands) else set()  # variables that may hold such text
+    for c in reader.commands:
+        for w in c.words:
+            if re.match(r"\w+=", w) and any(private(s) for s in c.subs):
+                held.add(w.split("=")[0])
+        if name_of(c, shell) in ("read", "mapfile", "readarray"):
+            held |= {w for w in c.words[1:] if re.fullmatch(r"[A-Za-z_]\w*", w)}
+    for c in reader.commands:
+        if not sends(c, shell):
+            continue
+        words = c.words
+        if any(private(s) for s in c.subs) or any(re.search(r"\$\{?" + v + r"\b", w) for v in held for w in words + c.stdin):
+            return True
+        for k, w in enumerate(words):
+            program, rest = re.split(r"[/\\]", w)[-1], words[k + 1:]
+            if program in SHELLS and any(reaches_out(x) and uploads(x) for x in rest + c.stdin):
+                return True
+            if program == "curl" and any(CURL_SENDS.match(x) or curl_cluster(x) or x.startswith("@") for x in rest):
+                return True
+            if program == "wget" and any(WGET_SENDS.match(x) for x in rest):
+                return True
+            if program == "gh" and any(x == "--input" or x.startswith("--input=") or re.match(r"(-F|--field=)?[\w\[\]]+=@", x)
+                                       for x in rest):
+                return True
+    pipes = [p for p in every_pipe(command, shell) if len(p) > 1]
+    return any(name_of(c, shell) == "xargs" and sends(c, shell) and not (sends(p[0], shell) or name_of(p[0], shell) in HARMLESS)
+               for p in pipes for c in p[1:])
+
+
+def every_pipe(command, shell):
+    """The pipelines of a command, those in its substitutions included."""
+    todo, out = [shell.Shell(command).script()], []
+    while todo:
+        for pipe in todo.pop():
+            out.append(pipe)
+            todo += [s for c in pipe for s in c.subs]
+    return out
+
+
+def name_of(cmd, shell):
+    at = shell.command_at(cmd)
+    return None if at is None else re.split(r"[/\\]", cmd.words[at])[-1]
+
+
+def curl_cluster(word):
+    """Whether one of curl's short options, alone or in a cluster (-sd), sends data, a file or a config's options."""
+    if not re.match(r"-[A-Za-z]", word):
+        return False
+    for i, c in enumerate(word[1:], 1):
+        if c in "dFTKb" or (c == "H" and word[i + 1:i + 2] == "@"):
+            return True
+        if c in CURL_TAKES or not c.isalpha():
+            return False
+    return False
+
+
 def sends(cmd, shell):
     at = shell.command_at(cmd)
     if at is None:
@@ -290,6 +371,10 @@ def refusal(event, sleep=time.sleep):
             return "mode", ("Refused: web tools are for approach reviews, and your brief doesn't say `Mode: approach`. "
                             "Go on without them: judge from the session's record and the repository, check a public fact "
                             "with `curl` or `gh search`, and say in a finding what you couldn't check.")
+        if by_shell and uploads(given):
+            return "upload", ("Not sent: this command would send a file, form data or another command's output, and that "
+                              "can't be read for private names. A public fact needs only an address or a few general "
+                              "words: write them out in the command.")
         kinds = private_kinds(strings(given), event.get("cwd"))
     except Unknown as e:
         why = str(e)
