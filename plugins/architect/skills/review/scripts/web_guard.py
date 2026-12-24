@@ -25,7 +25,8 @@ that says nothing (root, runner, localhost; a repository called docs or website)
 A shell command searches or fetches when it runs curl, wget or another fetcher, `gh search`, `gh api` with a search, a
 package manager's search, or a script given in the command that opens an address. A command that only mentions one
 (`grep curl`) doesn't, nor one that only talks to this machine (localhost). gh's other commands (`gh pr view`) stay as
-they are: the rubric needs them in every mode, and they go to the host that has the repository already.
+they are: the rubric needs them in every mode, and they go to the host that has the repository already. So nothing reads
+what `gh issue list --search` looks for or what `gh gist create` posts.
 
 Only the command's text can be read for names. So one that goes out may hold nothing else, in every mode: each word it
 sends is written out, or in a variable or a loop set in the same command from such words, or a count or a time
@@ -41,7 +42,8 @@ name, the query or the address; the reason given to the reviewer doesn't hold th
 
 It reads names, not meaning: it can't tell that a search describes a private project in ordinary words, and doesn't
 catch a name that is on no list, encoded (base64), misspelt, shortened, in another order or alphabet, or split over two
-calls; nor a script in a file, or another program, that opens a connection by itself. The reviewer's instructions still
+calls; nor another way out than a command that searches or fetches: a script in a file, or a program that connects by
+itself (ssh, scp, nc, dig, git push). It keeps an honest reviewer from sending a name by mistake; it is no sandbox. The reviewer's instructions still
 tell it what not to send.
 
 Usage (from hooks.json): web_guard.py, with the hook's JSON on standard input.
@@ -76,7 +78,9 @@ SEARCHERS = {"npm": {"search", "s", "find"}, "yarn": {"search"}, "pnpm": {"searc
 INTERPRETERS = re.compile(r"(python[\d.]*|node|deno|bun|ruby|perl|php|osascript)$")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
 LOOKUPS = {"man", "which", "type", "whatis", "apropos", "hash", "whereis"}  # with answer_check's NOT_RUN: only name one
-OPENS = re.compile(r"urllib\.request|urlopen|requests\.|http\.client|httpx|\bsocket\b|fetch\(|Net::HTTP|LWP|\b(curl|wget)\b")
+OPENS = re.compile(r"urllib\.request|urlopen|requests\.|http\.client|httpx|\bsocket\b|fetch\(|Net::HTTP|LWP|"
+                   # or runs curl; code that only holds the word is somebody reading a log
+                   r"(?s:(subprocess|system|popen|exec\w*|spawn\w*)\b.{0,80}\b(curl|wget)\b)")
 LOCAL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)")
 WAITS = (0.1, 0.2, 0.4, 0.8)  # seconds: Claude Code writes transcripts in the background, so one can be late
 
@@ -205,7 +209,7 @@ def reaches_out(command):
     try:
         reader = shell.Shell(command)
         reader.script()
-        return any(sends(cmd, shell) for cmd in reader.commands)
+        return any(sends(cmd, shell) or hidden(cmd, reader.commands, shell) for cmd in reader.commands)
     except (ValueError, IndexError, RecursionError):  # it can't be read: take one that names a fetcher as one
         return re.search(r"\b(curl|wget)\b|\bgh\s+search\b|\bsearch/|https?://", command) is not None
 
@@ -227,6 +231,7 @@ XARGS = ("0rt", "nIPL", "null no-run-if-empty verbose", "max-args max-procs repl
 # names the shell sets by itself, or that hold what a command read: never a word written out in the command
 SHELL_SETS = re.compile(r"HOST(NAME|TYPE)?|(OLD)?PWD|HOME|USER(NAME)?|LOGNAME|E?UID|PATH|REPLY|RANDOM|MACHTYPE|OSTYPE|VENDOR|TTY|_|"
                         r"argv|status|history|commands|aliases|functions|parameters|nameddirs|userdirs|BASH\w*|ZSH\w*|PS\d")
+NAMES_A_FETCH = re.compile(r"\b(curl|wget)\b|\bgh\s+(search|api)\b|https?://")
 MARK, GLOB = "\1", "\2"  # in a word: a variable stood here (a $ in single quotes stays a $); at its end: the shell reads it as
 # a pattern or a home folder (*, ~), because that part stood outside quotes
 
@@ -265,10 +270,33 @@ def unread(command):
         for pipe in todo.pop():
             todo += [sub for c in pipe for sub in c.subs]
             for n, c in enumerate(pipe):
+                if hidden(c, reader.commands, shell):
+                    return "the program that fetches isn't written out as a command of its own"
                 why = sends(c, shell) and unread_part(c, pipe[:n], command, known, shell)
                 if why:
                     return why
     return None
+
+
+def hidden(cmd, commands, shell):
+    """Whether a command may be a fetch that it doesn't name: the shell fills its program in (`c=curl; $c -s …`), it holds a
+    command as text that runs later (trap, alias, `source <(echo …)`), or it opens an address in a browser (open)."""
+    at = shell.command_at(cmd)
+    if at is None or cmd.subshell:
+        return False
+    if "{" in cmd.words[at:at + 4]:  # k() { trap …: a function's first command stands in the same words as its name
+        at += cmd.words[at:at + 4].index("{") + 1
+        if at >= len(cmd.words):
+            return False
+    program, rest = re.split(r"[/\\]", cmd.words[at])[-1], cmd.words[at + 1:]
+    inside = [w for script in cmd.subs for pipe in script for c in pipe for w in c.words + c.stdin]
+    if program in ("trap", "alias", ".", "source", "open", "xdg-open"):
+        return any(NAMES_A_FETCH.search(LOCAL.sub("", w)) for w in rest + cmd.stdin + inside)
+    if not re.search(rf"[$\0{MARK}]", program):
+        return False
+    held = [w.partition("=")[2] for c in commands for w in c.words if shell.ASSIGN.match(w)] + inside
+    return rest[:1] in (["search"], ["api"]) or any(re.search(r"https?://", LOCAL.sub("", w)) for w in rest) or any(
+        re.search(r"\b(curl|wget)\b", w) for w in held)
 
 
 def program_of(cmd, shell):
@@ -287,10 +315,12 @@ def spelled(cmd, known, shell):
 
 def counted(script, known, shell):
     """Whether a substitution prints only a count, a time, a checksum or a new file's name: `$(date +%s)`, `$(echo a | md5)`.
-    Only a pipeline's last command prints. -f and -p could have one print a file or what it was given."""
+    Only a pipeline's last command prints. -f and -p could have one print a file or what it was given, and a word of its
+    own can come out as more than a word: `$(mktemp -u "*")`, `$(date "+-d @notes.md")`."""
     last = [pipe[-1] for pipe in script]
     return bool(last) and all(program_of(c, shell) in COUNTS and spelled(c, known, shell) and not any(
-        files(w) or re.match(r"-\w*[fprs]|--(file|reference|check|string)", w) for w in c.words) for c in last)
+        files(w) or re.match(r"-\w*[fprs]|--(file|reference|check|string)", w) or unfit(re.sub(r"^\+|^-[\w-]+", "", w))
+        for w in c.words) for c in last)
 
 
 def written_variables(commands, shell):
@@ -363,9 +393,13 @@ def unread_part(cmd, before, command, known, shell):
             return left if isinstance(left, str) else None
         if program in SEARCHERS:
             return None
-        if program == "eval":  # it reads its words again, as one command
-            return unread(" ".join(rest))
         if program in SHELLS:
+            # it reads its words as a command again, so a $ that was only a word comes to life in what a variable, a
+            # substitution or xargs puts there: x='$HOME'; eval "curl https://x.org/$x"
+            if start or any(c in w for w in rest for c in (MARK, "\0")):
+                return f"{program} reads as a command what something else puts there"
+            if program == "eval":
+                return unread(" ".join(rest))
             return next(filter(None, (unread(x) for x in rest + cmd.stdin if reaches_out(x))), None)
         if program in FETCHERS or INTERPRETERS.match(program):
             return "it opens the address with something else than curl, wget or gh"
