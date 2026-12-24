@@ -187,6 +187,12 @@ class Copies(Case):
 
 
 class Skill(unittest.TestCase):
+    def test_no_dollar_sign_stands_before_a_number(self):
+        # Claude Code puts the user's own words in a skill's $1, $6…: a price of $6 read "about use more" (24 December 2026)
+        for name in ("compare", "review", "retro"):
+            with open(os.path.join(HERE, "..", "..", name, "SKILL.md"), encoding="utf-8") as f:
+                self.assertNotRegex(f.read(), r"\$\d", name)
+
     def test_the_record_names_this_version(self):
         plugin = os.path.join(HERE, "..", "..", "..")
         with open(os.path.join(plugin, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:

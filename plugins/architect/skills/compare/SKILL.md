@@ -1,6 +1,6 @@
 ---
 name: compare
-description: Compare the user's project with another open project that has the same goal, to surface choices nobody questioned. It can find such projects on GitHub first (the user picks one), then two agents each profile one project and a third compares them, with its claims checked in both projects' code. Use when the user says /architect:compare, or asks to compare their project with a similar one or to find out who else has built the same thing. It costs about $8, so never start it unasked; you may offer it in one line when the user wonders whether others solved the same problem differently. Optional arguments - the project's folder, "with" a GitHub repository or folder, and a focus.
+description: Compare the user's project with another open project that has the same goal, to surface choices nobody questioned. It can find such projects on GitHub first (the user picks one), then two agents each profile one project and a third compares them, with its claims checked in both projects' code. Use when the user says /architect:compare, or asks to compare their project with a similar one or to find out who else has built the same thing. It costs about 8 dollars, so never start it unasked; you may offer it in one line when the user wonders whether others solved the same problem differently. Optional arguments - the project's folder, "with" a GitHub repository or folder, and a focus.
 ---
 
 # Architect compare
@@ -37,7 +37,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    Then print what it sent: `python3 "${CLAUDE_SKILL_DIR}/scripts/github_search.py" --run "<run>" log`.
 
-4. **The user picks.** Show the closest ones (a sentence or two each, with links), the rest of the candidates as one line each, and the queries as a short list. Ask which one or two to compare, and say the price: **about $6 more for one, about $10 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
+4. **The user picks.** Show the closest ones (a sentence or two each, with links), the rest of the candidates as one line each, and the queries as a short list. Read the README of each of the closest yourself before you recommend one. Ask which one or two to compare, and say the price: **about 6 dollars more for one, about 10 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
 
 5. **Make the copies and the headings.**
 

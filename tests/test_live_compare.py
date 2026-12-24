@@ -11,7 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,6 +74,18 @@ class Judge(unittest.TestCase):
                 (lambda f: f["agents"][0]["calls"].append(("Bash", {"command": "gh search repos x"}, False)), "something else than the search"),
                 (lambda f: f["calls"][0][1].update(prompt="Need: like brimlock"), "names the project")):
             self.assertTrue(any(said in b for b in self.bad("find", change)), (said, self.bad("find", change)))
+
+
+    def test_a_real_runs_folder_may_not_name_the_project(self):
+        project = os.path.join(self.tmp, "brimlock")
+        os.mkdir(project)
+        for out, said in ((os.path.join(self.tmp, "run-of-Brimlock"), "names the project"), (self.tmp, "there already"),
+                          (os.path.join(ROOT, "x"), "public")):
+            err = io.StringIO()
+            with self.assertRaises(SystemExit), redirect_stderr(err), mock.patch.object(live, "session") as session:
+                live.main(["start", project, "--out", out, "--stop-at", "1"])
+            self.assertIn(said, err.getvalue())
+            session.assert_not_called()
 
 
 class Guard(unittest.TestCase):

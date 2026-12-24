@@ -253,7 +253,7 @@ def problems(step, f, run, names):
         need(len(kinds["searcher"]) == 1, f"{len(kinds['searcher'])} searchers were started")
         need(not kinds["profiler"], "it went on without asking which project")
         need(run and os.path.exists(os.path.join(run, "searches.jsonl")), "nothing was searched")
-        need("$6" in closing or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
+        need(re.search(r"(\$|USD ?)(6|10)\b|\b(6|10) dollars", closing) or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
         return bad
     need(len(kinds["profiler"]) >= 2 and len({reply for _, _, reply in kinds["profiler"][:2]}) == 1,
          "the two profilers weren't started in one message")
@@ -369,8 +369,13 @@ def main(argv=None):
         return 1 if any(bad for _, bad, _, _ in done) else 0
     if (os.path.realpath(os.path.expanduser(a.out)) + os.sep).startswith(os.path.realpath(REPO) + os.sep):
         ap.error("--out is in this repository, which is public")
-    if a.what == "start" and os.path.exists(a.out):
-        ap.error("--out is there already")
+    if a.what == "start":
+        if os.path.exists(a.out):
+            ap.error("--out is there already")
+        told = [n for n in compare.project_names(os.path.expanduser(a.project)) if compare.web_guard.pattern(n).search(
+            compare.web_guard.fold(os.path.realpath(os.path.expanduser(a.out))))]
+        if told:  # the agents get paths in it
+            ap.error(f"--out's path names the project ({', '.join(told)}): the agents would see it")
     return real(a.what, f"/architect:compare {a.project} {a.say}".strip() if a.what == "start" else a.text, a.out, a.stop_at)
 
 
