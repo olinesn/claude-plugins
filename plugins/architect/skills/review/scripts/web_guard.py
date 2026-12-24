@@ -72,7 +72,9 @@ SEARCHERS = {"npm": {"search", "s", "find"}, "yarn": {"search"}, "pnpm": {"searc
 INTERPRETERS = re.compile(r"(python[\d.]*|node|deno|bun|ruby|perl|php|osascript)$")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
 LOOKUPS = {"man", "which", "type", "whatis", "apropos", "hash", "whereis"}  # with answer_check's NOT_RUN: only name one
-OPENS = re.compile(r"urllib\.request|urlopen|requests\.|http\.client|httpx|\bsocket\b|fetch\(|Net::HTTP|LWP|\b(curl|wget)\b")
+OPENS = re.compile(r"urllib\.request|urlopen|requests\.|http\.client|httpx|\bsocket\b|fetch\(|Net::HTTP|LWP|"
+                   # or runs curl; code that only holds the word is somebody reading a log
+                   r"(?s:(subprocess|system|popen|exec\w*|spawn\w*)\b.{0,80}\b(curl|wget)\b)")
 LOCAL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/]|$)")
 WAITS = (0.1, 0.2, 0.4, 0.8)  # seconds: Claude Code writes transcripts in the background, so one can be late
 

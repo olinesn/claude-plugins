@@ -30,7 +30,7 @@ for a in "$@"; do
     "curl "-d*@[fg]*|"curl "-[HwAKT]@[fg]*|"curl "-[KT][fg]*|"wget "-*i[fg]*) echo SECRETTEXT >> "$OUT" ;;
     esac
     # gh reads a file only right after the first = of a field
-    [[ "$(basename "$0") $before$a" =~ ^gh\ -F[^=]*=@[fg] ]] && echo SECRETTEXT >> "$OUT"
+    [[ "$(basename "$0") $before$a" =~ ^gh.-F[^=]*=@[fg] ]] && echo SECRETTEXT >> "$OUT"
     case "$a" in -*) before=$a ;; *) before= ;; esac
 done
 echo page

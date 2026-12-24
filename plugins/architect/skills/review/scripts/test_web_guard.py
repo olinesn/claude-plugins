@@ -332,7 +332,7 @@ class ShellCommands(Case):
              "command -v curl", "echo 'then run curl https://x.org'", "cat install.sh  # it runs curl", "rg 'gh search' plugins",
              "gh pr view 12 --json state", "gh pr checks 12", "gh api repos/o/r/pulls/12", "gh api repos/o/r/commits/x/check-runs",
              "gh pr list --search 'review:required'", "git fetch && git status", "python3 digest.py --out /tmp/d.md",
-             "python3 -c 'print(1)'", "python3 -c 'print(\"https://x.org\".count(\"o\"))'", "curl -s http://localhost:8000/health", "curl -s -o /tmp/x.json 127.0.0.1:9/a",
+             "python3 -c 'print(1)'", "python3 -c 'print(\"https://x.org\".count(\"o\"))'", "python3 -c 'print(open(\"log\").read().count(\"curl\"))'", "curl -s http://localhost:8000/health", "curl -s -o /tmp/x.json 127.0.0.1:9/a",
              "ls ~/.claude/skills/search", "python3 -c \"print(open('search.txt').read())\"", "git commit -m 'use curl'"]
 
     def test_a_command_that_searches_or_fetches_is_read_for_names_in_every_mode(self):
