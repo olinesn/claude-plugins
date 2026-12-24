@@ -280,10 +280,12 @@ def spelled(cmd, known, shell):
 
 def counted(script, known, shell):
     """Whether a substitution prints only a count, a time, a checksum or a new file's name: `$(date +%s)`, `$(echo a | md5)`.
-    Only a pipeline's last command prints. -f and -p could have one print a file or what it was given."""
+    Only a pipeline's last command prints. -f and -p could have one print a file or what it was given, and a word of its
+    own can come out as more than a word: `$(mktemp -u "*")`, `$(date "+-d @notes.md")`."""
     last = [pipe[-1] for pipe in script]
     return bool(last) and all(program_of(c, shell) in COUNTS and spelled(c, known, shell) and not any(
-        files(w) or re.match(r"-\w*[fprs]|--(file|reference|check|string)", w) for w in c.words) for c in last)
+        files(w) or re.match(r"-\w*[fprs]|--(file|reference|check|string)", w) or unfit(re.sub(r"^\+|^-[\w-]+", "", w))
+        for w in c.words) for c in last)
 
 
 def written_variables(commands, shell):
@@ -356,9 +358,13 @@ def unread_part(cmd, before, command, known, shell):
             return left if isinstance(left, str) else None
         if program in SEARCHERS:
             return None
-        if program == "eval":  # it reads its words again, as one command
-            return unread(" ".join(rest))
         if program in SHELLS:
+            # it reads its words as a command again, so a $ that was only a word comes to life in what a variable, a
+            # substitution or xargs puts there: x='$HOME'; eval "curl https://x.org/$x"
+            if start or any(c in w for w in rest for c in (MARK, "\0")):
+                return f"{program} reads as a command what something else puts there"
+            if program == "eval":
+                return unread(" ".join(rest))
             return next(filter(None, (unread(x) for x in rest + cmd.stdin if reaches_out(x))), None)
         if program in FETCHERS or INTERPRETERS.match(program):
             return "it opens the address with something else than curl, wget or gh"
