@@ -25,7 +25,8 @@ that says nothing (root, runner, localhost; a repository called docs or website)
 A shell command searches or fetches when it runs curl, wget or another fetcher, `gh search`, `gh api` with a search, a
 package manager's search, or a script given in the command that opens an address. A command that only mentions one
 (`grep curl`) doesn't, nor one that only talks to this machine (localhost). gh's other commands (`gh pr view`) stay as
-they are: the rubric needs them in every mode, and they go to the host that has the repository already.
+they are: the rubric needs them in every mode, and they go to the host that has the repository already. So nothing reads
+what `gh issue list --search` looks for or what `gh gist create` posts.
 
 Only the command's text can be read for names. So one that goes out may hold nothing else, in every mode: each word it
 sends is written out, or in a variable or a loop set in the same command from such words, or a count or a time
