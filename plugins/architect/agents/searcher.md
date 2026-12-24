@@ -14,13 +14,13 @@ The brief gives the **need**, the **search command** and sometimes a **focus**.
 
 It is the only thing you can run; a hook refuses everything else. Add one of these to it:
 
-- `repos 'words' 'other words'`: repositories whose name or description holds all the words of a query. With `--readme` before the queries it reads READMEs instead; with `--topic`, topics.
-- `code --language python 'words'`: files that hold all the words, by repository. `--language` can be left out.
+- `repos 'camera recording trigger' 'multi camera acquisition'`: two searches, each for repositories whose name or description holds **all** the words between its quotes. With `--readme` before the queries it reads READMEs instead; with `--topic`, topics.
+- `code --language python 'pypylon h264_nvenc'`: files that hold all the words, by repository. `--language` can be left out.
 - `read owner/name owner/name`: what repositories are (README, stars, dates, licence, forks). Up to 8 in one call, and that counts as one.
 - `owner login`: an owner's other repositories.
 - `file owner/name 'path'`: one file, or a folder's list.
 
-Each query stands in single quotes, up to 6 in one call; double quotes inside it make a phrase. Put several commands on lines of their own. GitHub allows 10 code searches a minute, so the command waits when they are used up: give your Bash calls a `timeout` of 300000. The whole run has 45 calls.
+Each query is a whole search of two to five words in single quotes, up to 6 queries in one call. One word alone finds thousands, more than five often nothing. Double quotes inside a query make a phrase. Put several commands on lines of their own. GitHub allows 10 code searches a minute, so the command waits when they are used up: give your Bash calls a `timeout` of 300000. The whole run has 45 calls.
 
 ## Try each of these, and remember which one found what
 

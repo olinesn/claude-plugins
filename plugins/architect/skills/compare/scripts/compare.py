@@ -266,6 +266,11 @@ def agents(transcript):
     return out
 
 
+def marked(report, mark):
+    """How many statements have this mark: [code], and [code: file.py, main] or [docs, code] too."""
+    return len(re.findall(rf"\[(?:\w+,? )*{mark}\b[^\]]*\]", report))
+
+
 def lacks(kind, report, headings):
     """What a report should have and hasn't."""
     out = []
@@ -273,7 +278,7 @@ def lacks(kind, report, headings):
         out += [f"heading {n}" for n in range(1, headings + 1) if not re.search(rf"(?m)^#+[ \t]*{n}\b", report)]
         out += [w for w in ("Decisions a newcomer might not expect", "Problems this project had to fight") if w.lower() not in
                 report.lower()]
-        out += [] if "[code]" in report else ["any statement marked [code]"]
+        out += [] if marked(report, "code") else ["any statement marked [code]"]
     else:
         out += [w for w in ("The differences that matter most", "Same in both", "Gaps in both", "What I could not judge")
                 if w.lower() not in report.lower()]
@@ -308,7 +313,7 @@ def collect(run, transcript):
         with open(os.path.join(run, name), "w", encoding="utf-8") as f:
             f.write(report.strip() + "\n")
         print(f"{os.path.join(run, name)}: {len(report.split()):,} words" + (", statements marked " + ", ".join(
-            f"[{m}] {report.count(f'[{m}]')}" for m in MARKS) if kind == "profiler" else ""))
+            f"[{m}] {marked(report, m)}" for m in MARKS) if kind == "profiler" else ""))
         bad += [f"{name} lacks {what}" for what in lacks(kind, report, headings)]
     if not saved:
         bad.append("no profiler or comparer of this session was started for this run")

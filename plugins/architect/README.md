@@ -62,7 +62,9 @@ The reviewer writes down the need without the chosen way, then looks for a bette
 - the owner or the name of the repository the session is in;
 - this machine's user or host name.
 
-It can't catch a name on no list, a private project described in ordinary words, a name that is misspelt, encoded or split over two calls, or a program that opens a connection by itself. A session in a fork of a public tool can't search for that tool by name. Each refusal is a line in `~/.claude/architect/web-guard.log`, without the name.
+Only the text of a command can be read for names, so a command that would send more than its text is refused too: a file, form data, or another command's output (`curl -d @notes.md`, `curl "…?q=$(cat notes.md)"`).
+
+It can't catch a name on no list, a private project described in ordinary words, a name that is misspelt, encoded or split over two calls, or a program, or a script in the command, that reads a file and opens a connection by itself. A session in a fork of a public tool can't search for that tool by name. Each refusal is a line in `~/.claude/architect/web-guard.log`, without the name.
 
 **An outside opinion (off by default).** Deep reviews and audits can also ask a model from outside Claude: an open-weight model on your own machine, or another provider's, through its command-line tool. It's off unless you turn it on, per machine: put one line in `~/.claude/architect-outside-reviewer`, or set `ARCHITECT_OUTSIDE_REVIEWER`, in one of three forms:
 
