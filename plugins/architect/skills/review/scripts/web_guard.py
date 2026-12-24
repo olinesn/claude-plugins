@@ -38,7 +38,8 @@ name, the query or the address; the reason given to the reviewer doesn't hold th
 
 It reads names, not meaning: it can't tell that a search describes a private project in ordinary words, and doesn't
 catch a name that is on no list, encoded (base64), misspelt, shortened, in another order or alphabet, or split over two
-calls; nor a script in a file, or another program, that opens a connection by itself. The reviewer's instructions still
+calls; nor another way out than a command that searches or fetches: a script in a file, or a program that connects by
+itself (ssh, scp, nc, dig, git push). It keeps an honest reviewer from sending a name by mistake; it is no sandbox. The reviewer's instructions still
 tell it what not to send.
 
 Usage (from hooks.json): web_guard.py, with the hook's JSON on standard input.
@@ -198,7 +199,7 @@ def reaches_out(command):
     try:
         reader = shell.Shell(command)
         reader.script()
-        return any(sends(cmd, shell) for cmd in reader.commands)
+        return any(sends(cmd, shell) or hidden(cmd, reader.commands, shell) for cmd in reader.commands)
     except (ValueError, IndexError, RecursionError):  # it can't be read: take one that names a fetcher as one
         return re.search(r"\b(curl|wget)\b|\bgh\s+search\b|\bsearch/|https?://", command) is not None
 
@@ -220,6 +221,7 @@ XARGS = ("0rt", "nIPL", "null no-run-if-empty verbose", "max-args max-procs repl
 # names the shell sets by itself, or that hold what a command read: never a word written out in the command
 SHELL_SETS = re.compile(r"HOST(NAME|TYPE)?|(OLD)?PWD|HOME|USER(NAME)?|LOGNAME|E?UID|PATH|REPLY|RANDOM|MACHTYPE|OSTYPE|VENDOR|TTY|_|"
                         r"argv|status|history|commands|aliases|functions|parameters|nameddirs|userdirs|BASH\w*|ZSH\w*|PS\d")
+NAMES_A_FETCH = re.compile(r"\b(curl|wget)\b|\bgh\s+(search|api)\b|https?://")
 MARK, GLOB = "\1", "\2"  # in a word: a variable stood here (a $ in single quotes stays a $); at its end: the shell reads it as
 # a pattern or a home folder (*, ~), because that part stood outside quotes
 
@@ -258,10 +260,33 @@ def unread(command):
         for pipe in todo.pop():
             todo += [sub for c in pipe for sub in c.subs]
             for n, c in enumerate(pipe):
+                if hidden(c, reader.commands, shell):
+                    return "the program that fetches isn't written out as a command of its own"
                 why = sends(c, shell) and unread_part(c, pipe[:n], command, known, shell)
                 if why:
                     return why
     return None
+
+
+def hidden(cmd, commands, shell):
+    """Whether a command may be a fetch that it doesn't name: the shell fills its program in (`c=curl; $c -s …`), it holds a
+    command as text that runs later (trap, alias, `source <(echo …)`), or it opens an address in a browser (open)."""
+    at = shell.command_at(cmd)
+    if at is None or cmd.subshell:
+        return False
+    if "{" in cmd.words[at:at + 4]:  # k() { trap …: a function's first command stands in the same words as its name
+        at += cmd.words[at:at + 4].index("{") + 1
+        if at >= len(cmd.words):
+            return False
+    program, rest = re.split(r"[/\\]", cmd.words[at])[-1], cmd.words[at + 1:]
+    inside = [w for script in cmd.subs for pipe in script for c in pipe for w in c.words + c.stdin]
+    if program in ("trap", "alias", ".", "source", "open", "xdg-open"):
+        return any(NAMES_A_FETCH.search(LOCAL.sub("", w)) for w in rest + cmd.stdin + inside)
+    if not re.search(rf"[$\0{MARK}]", program):
+        return False
+    held = [w.partition("=")[2] for c in commands for w in c.words if shell.ASSIGN.match(w)] + inside
+    return rest[:1] in (["search"], ["api"]) or any(re.search(r"https?://", LOCAL.sub("", w)) for w in rest) or any(
+        re.search(r"\b(curl|wget)\b", w) for w in held)
 
 
 def program_of(cmd, shell):
