@@ -186,6 +186,15 @@ class Copies(Case):
             self.assertIn("neither a folder nor a GitHub repository", out)
 
 
+class Skill(unittest.TestCase):
+    def test_the_record_names_this_version(self):
+        plugin = os.path.join(HERE, "..", "..", "..")
+        with open(os.path.join(plugin, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            version = json.load(f)["version"]
+        with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
+            self.assertIn(f"(this plugin's version: `{version}`)", f.read())
+
+
 class Collect(Case):
     """The agents' reports, from the transcripts Claude Code wrote."""
 

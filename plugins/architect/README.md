@@ -105,6 +105,26 @@ The skill also tells the working agent to suggest a review at four points: as a 
 
 In a cloud session the plugin must be installed by the environment's setup script. Without it, `/architect:review` says the plugin is missing rather than improvising a reviewer.
 
+## Compare with a project that has the same goal
+
+```
+/architect:compare                              this project; GitHub is searched for others
+/architect:compare ~/code/mine with owner/name  two projects you name
+```
+
+Another project often has your goal and chose differently somewhere. Setting the two side by side shows choices nobody questioned.
+
+1. The session writes what your project is for in a few general words, and shows you.
+2. A searcher looks for projects with the same goal, with GitHub's own search. You see what it searched for and pick one or two. It may also say that nothing is close enough.
+3. Two agents each describe one project under the same headings, without seeing the other. A third compares them, and reads both projects' code for the claims that decide which way is better. It isn't told which project is yours, though names inside the files can give that away.
+4. You get the differences that matter most to your project, each with its evidence and the cheapest test, and the whole comparison as a file in `~/.claude/architect/comparisons/`. Nothing in your project is changed.
+
+**Price:** about $1.50 for the search and $6 for a comparison, at API list prices. Sessions may offer it; they never start it by themselves.
+
+**What goes out:** only searches. The searcher can run one script and nothing else, and that script refuses the names on your two lists (below), your project's own names and this machine's. Your project's code goes to the same model provider as in any session, and nowhere else.
+
+**What strangers' files can do:** the agents that read them have no shell, no web and can't write. Nothing of the other project is run or installed. It is copied without its links, and files that Claude Code would take as instructions (`CLAUDE.md`, `.claude/`) get other names.
+
 ## In-lab steps
 
 The in-lab rule (list steps that need the owner in person under `In the lab:` before wrapping up) comes from the agentops plugin. The architect only checks for it when it reviews a session that is wrapping up.
@@ -120,6 +140,10 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `agents/architect.md` | The reviewer's rubric: how it works, its modes, finding ids, what it must do, and the report format |
 | `agents/arbiter.md` | The audit's arbiter: checks the reviewers' reports and the session's work, grades the reviewers, and gives the one list the session answers. It has Read, Grep and Glob, no shell |
 | `skills/review/scripts/blind_check.py` | The hook that keeps the arbiter blind: it refuses the arbiter's reads of the session's transcripts, the agents' outputs and other digests |
+| `skills/compare/SKILL.md` | The `/architect:compare` command |
+| `skills/compare/scripts/compare.py` | Its steps that need no judgement: the names to keep out of searches, read-only copies under letters given at random, and saving the agents' reports |
+| `skills/compare/scripts/github_search.py` | The only command its searcher can run: GitHub searches without listed names, within GitHub's rate and 45 calls |
+| `agents/searcher.md`, `agents/profiler.md`, `agents/comparer.md` | Its three agents: one finds projects with the same goal, one describes a project, one compares two descriptions and checks the claims in the code |
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |
 | `skills/retro/scripts/loops.py` | The retro's reader of loopguard's loop events in the registry |
