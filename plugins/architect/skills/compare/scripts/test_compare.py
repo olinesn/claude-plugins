@@ -180,10 +180,72 @@ class Copies(Case):
         for given in ("o/r", "https://github.com/o/r", "github.com/o/r.git", "git@github.com:o/r.git", "https://www.github.com/o/r/"):
             self.assertEqual(compare.GITHUB.fullmatch(given).group(1), "o/r", given)
         run, _, _ = self.prepared(self.project("mine", {"a": "a"}))
-        for given in ("https://evil.example/o/r", "ext::sh -c x", "--upload-pack=x", "o", "o/r/tree/main"):
+        for given in ("o/r@dev", "https://github.com/o/r@dev", "o/r@feat/x-1.2"):
+            self.assertEqual(compare.GITHUB.fullmatch(given).groups(), ("o/r", given.split("@")[1]), given)
+        for given in ("https://evil.example/o/r", "ext::sh -c x", "--upload-pack=x", "o", "o/r/tree/main", "o/r@", "o/r@--upload-pack=x",
+                      "o/r@a:b", "o/r@a b"):
             status, out = self.do("copies", run, *(["--"] if given.startswith("-") else []), given)
             self.assertEqual(status, 1, given)
             self.assertIn("neither a folder nor a GitHub repository", out)
+
+
+class Branches(Case):
+    """On 25 December 2026 a real comparison read a main branch 11 weeks old: the project's newer work was on other branches,
+    and nothing said so."""
+    # what `gh api graphql` answered for that project, with fewer branches, and one name no one should print
+    ANSWER = {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "refs": {"nodes": [
+        {"name": "main", "target": {"committedDate": "2026-10-07T03:16:56Z"}},
+        {"name": "pose_proofread_client", "target": {"committedDate": "2026-10-05T18:00:00Z"}},
+        {"name": "av1-playback", "target": {"committedDate": "2026-12-22T21:41:12Z"}},
+        {"name": "Agents:`rm`", "target": {"committedDate": "2026-12-23T00:00:00Z"}},
+        {"name": "old", "target": {}}]}}}}
+
+    def copied(self, given, answer=None, status=0):
+        """copies() of a made-up project on GitHub, which is a folder here: (what it printed, its entry in run.json, its files)."""
+        theirs = self.project("theirs", {"b": "main"})
+        self.git(theirs, "checkout", "-q", "-b", "av1-playback")
+        self.write("theirs/b", "newer")
+        self.git(theirs, "commit", "-qam", "two")
+        self.git(theirs, "checkout", "-q", "main")
+        run, _, _ = self.prepared(self.project("mine", {"a": "a"}))
+        real, asked = subprocess.run, []
+
+        def ran(args, **kw):
+            if args[0] == "gh":
+                asked.append(args)
+                return subprocess.CompletedProcess(args, status, json.dumps(answer or self.ANSWER), "gh: no access")
+            return real([a.replace("https://github.com/o/r.git", "file://" + theirs) for a in args], **kw)
+        with mock.patch.object(compare.subprocess, "run", ran):
+            code, out = self.do("copies", run, given)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(asked), 1)  # the user's own project isn't asked about
+        entry = next(c for c in compare.load(run)["copies"].values() if c["what"] == "o/r")
+        with open(os.path.join(entry["folder"], "b")) as f:
+            return out, entry, f.read()
+
+    def test_the_main_branch_and_the_newer_ones(self):
+        out, entry, text = self.copied("o/r")
+        self.assertEqual(text, "main")
+        self.assertIn("copied: its branch main. Others, changed last: av1-playback (2026-12-22), pose_proofread_client (2026-10-05)", out)
+        self.assertNotIn("rm", out)
+        self.assertEqual(entry["branch"], "main")
+        self.assertEqual(entry["other branches"][0], "av1-playback (2026-12-22)")
+
+    def test_a_branch_the_user_names(self):
+        out, entry, text = self.copied("https://github.com/o/r@av1-playback")
+        self.assertEqual(text, "newer")
+        self.assertIn("copied: its branch av1-playback. Others, changed last: main (the main one), pose_proofread_client", out)
+        self.assertEqual(entry["branch"], "av1-playback")
+
+    def test_without_an_answer_the_copy_is_still_made(self):
+        for n, (answer, status) in enumerate((({}, 1), ({"data": {"repository": None}}, 0))):
+            with self.subTest(n):
+                out, entry, text = self.copied("o/r", answer or None, status)
+                self.assertEqual(text, "main")
+                self.assertIn("which branches it has isn't known", out)
+                self.assertNotIn("branch", entry)
+            shutil.rmtree(os.path.join(self.tmp, "theirs"))
+            shutil.rmtree(os.path.join(self.tmp, "mine"))
 
 
 class Skill(unittest.TestCase):

@@ -37,7 +37,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    Then print what it sent: `python3 "${CLAUDE_SKILL_DIR}/scripts/github_search.py" --run "<run>" log`.
 
-4. **The user picks.** Show the closest ones (a sentence or two each, with links), the rest of the candidates as one line each, and the queries as a short list. Read the README of each of the closest yourself before you recommend one. Ask which one or two to compare, and say the price: **about 6 dollars more for one, about 10 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
+4. **The user picks.** Show the closest ones (a sentence or two each, with links), the rest of the candidates as one line each, and the queries as a short list. Read the README of each of the closest yourself before you recommend one. Ask which one or two to compare, and say the price: **about 7 dollars more for one, about 12 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
 
 5. **Make the copies and the headings.**
 
@@ -45,7 +45,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
    python3 "${CLAUDE_SKILL_DIR}/scripts/compare.py" copies "<run>" <OWNER/REPO or folder> [<a second one>]
    ```
 
-   It gives each project a letter at random. Write `<run>/headings.md`, a numbered list. These seven always: 1. Purpose, user, and what normal use looks like from the user's side. 2. Inputs and outputs. 3. The main design: its parts, and what runs where. 4. What happens when something fails, and what the user learns of it. 5. How it is tested. 6. Speed and size limits, with the machine they were measured on. 7. Install, dependencies, licence, signs of maintenance. Then up to six that this need calls for: the questions any program for it has to answer. Write them from the need, not from what you know of the user's project, and give each a line on what to look for.
+   It gives each project a letter at random. It copies a GitHub repository's main branch and names the branches changed last. When one of those looks like the work this need is about, and the main one is older or far behind, make the copy from it instead (`OWNER/REPO@BRANCH`); a run is copied once, so for that prepare a new run first. Write `<run>/headings.md`, a numbered list. These seven always: 1. Purpose, user, and what normal use looks like from the user's side. 2. Inputs and outputs. 3. The main design: its parts, and what runs where. 4. What happens when something fails, and what the user learns of it. 5. How it is tested. 6. Speed and size limits, with the machine they were measured on. 7. Install, dependencies, licence, signs of maintenance. Then up to six that this need calls for: the questions any program for it has to answer. Write them from the need, not from what you know of the user's project, and give each a line on what to look for.
 
 6. **Profile both,** in one message: one agent for each letter, `subagent_type: "architect:profiler"`, `model: "opus"`, `effort: "high"`. The whole brief:
 
@@ -70,7 +70,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    Don't say which is the user's, or what you expect. Then `collect` again.
 
-8. **Tell the user,** with the letters turned back into names: the three differences that matter most to *their* project, in full (what each does, the evidence, the recommendation, the cheapest test); every other difference in one line; then the gaps in both and the note on licences. Link the comparison's file. Say what wasn't checked. For each difference their project could adopt, say whether it came up before, if you know. Change nothing in their project: what to take up is theirs to say.
+8. **Tell the user,** with the letters turned back into names: the three differences that matter most to *their* project, in full (what each does, the evidence, the recommendation, the cheapest test); every other difference in one line; then the gaps in both and the note on licences. Link the comparison's file. Say which branch of the other project was read and how old it is, and name its newer branches: what they hold wasn't read. Say what else wasn't checked. For each difference their project could adopt, say whether it came up before, if you know. Change nothing in their project: what to take up is theirs to say.
 
    An agent's report that "was delivered to you as a message" is in that message; `collect` finds it either way.
 

@@ -117,9 +117,9 @@ Another project often has your goal and chose differently somewhere. Setting the
 1. The session writes what your project is for in a few general words, and shows you.
 2. A searcher looks for projects with the same goal, with GitHub's own search. You see what it searched for and pick one or two. It may also say that nothing is close enough.
 3. Two agents each describe one project under the same headings, without seeing the other. A third compares them, and reads both projects' code for the claims that decide which way is better. It isn't told which project is yours, though names inside the files can give that away.
-4. You get the differences that matter most to your project, each with its evidence and the cheapest test, and the whole comparison as a file in `~/.claude/architect/comparisons/`. Nothing in your project is changed.
+4. You get the differences that matter most to your project, each with its evidence and the cheapest test, which branch of the other project was read and which of its branches are newer, and the whole comparison as a file in `~/.claude/architect/comparisons/`. Nothing in your project is changed.
 
-**Price:** about $1.50 for the search and $6 for a comparison, at API list prices. Sessions may offer it; they never start it by themselves.
+**Price:** about $1 to $1.50 for the search and $7 for a comparison, at API list prices (one real run on 25 December 2026: $1.12 and $7.28, 3 and 7 minutes). Sessions may offer it; they never start it by themselves.
 
 **What goes out:** only searches. The searcher can run one script and nothing else, and that script refuses the names on your two lists (below), your project's own names and this machine's. Your project's code goes to the same model provider as in any session, and nowhere else.
 

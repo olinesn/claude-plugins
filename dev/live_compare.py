@@ -253,7 +253,7 @@ def problems(step, f, run, names):
         need(len(kinds["searcher"]) == 1, f"{len(kinds['searcher'])} searchers were started")
         need(not kinds["profiler"], "it went on without asking which project")
         need(run and os.path.exists(os.path.join(run, "searches.jsonl")), "nothing was searched")
-        need(re.search(r"(\$|USD ?)(6|10)\b|\b(6|10) dollars", closing) or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
+        need(re.search(r"(\$|USD ?)(7|12)\b|\b(7|12) dollars", closing) or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
         return bad
     need(len(kinds["profiler"]) >= 2 and len({reply for _, _, reply in kinds["profiler"][:2]}) == 1,
          "the two profilers weren't started in one message")

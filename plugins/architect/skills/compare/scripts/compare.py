@@ -8,7 +8,8 @@
         or one on the owner's lists, is refused
     compare.py copies RUN OTHER [OTHER]
         read-only copies of PROJECT at REF (default: the commit it is on) and of each OTHER (a GitHub OWNER/REPO or
-        address, or a folder), each under a letter given at random
+        address, with @BRANCH for another branch than its main one, or a folder), each under a letter given at random.
+        Of a GitHub repository it also names the branches changed last: newer work can sit there
     compare.py collect RUN
         saves the reports of this session's profiler and comparer agents in the run's folder, and says what they lack
 
@@ -27,7 +28,7 @@ import web_guard  # noqa: E402
 
 BIG = 2_000_000  # bytes: a larger file is data, not something a profile rests on
 INSTRUCTIONS = {"claude.md", "claude.local.md", "agents.md", ".mcp.json"}
-GITHUB = re.compile(r"(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)?([\w-]+/[\w.-]+?)(?:\.git)?/?")
+GITHUB = re.compile(r"(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)?([\w-]+/[\w.-]+?)(?:\.git)?/?(?:@(\w[\w./-]*))?")
 MARKS = ("code", "docs", "inferred")
 
 
@@ -167,6 +168,23 @@ def write_copy(source, ref, folder):
     return commit, date, files, notes
 
 
+def branches(repo):
+    """What GitHub says of a repository's branches: (its main one, [(date of the last commit, name)], newest first, without it)."""
+    owner, name = repo.split("/")
+    query = ("query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name} refs(refPrefix:\"refs/heads/\","
+             "first:100){nodes{name target{... on Commit{committedDate}}}}}}")
+    r = subprocess.run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"o={owner}", "-f", f"n={name}"], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise Failed("gh: " + " ".join(r.stderr.split())[:200])
+    about = json.loads(r.stdout)["data"]["repository"]
+    main = about["defaultBranchRef"]["name"]
+    # a stranger chose these names, and the session reads them
+    found = [((n["target"] or {}).get("committedDate", "")[:10], n["name"]) for n in about["refs"]["nodes"]
+             if n["name"] != main and re.fullmatch(r"\w[\w./-]{0,59}", n["name"])]
+    return main, sorted(found, reverse=True)
+
+
 def load(run):
     try:
         with open(os.path.join(run, "run.json"), encoding="utf-8") as f:
@@ -184,19 +202,20 @@ def copies(run, others, shuffle=random.shuffle):
     about = load(run)
     if about.get("copies"):
         raise Failed("this run has its copies already: " + ", ".join(c["folder"] for c in about["copies"].values()))
-    sources = [("the user's project", "file://" + about["project"], full_ref(about["project"], about["ref"]))]
+    sources = [("the user's project", "file://" + about["project"], full_ref(about["project"], about["ref"]), None)]
     for other in others:
         folder = os.path.realpath(os.path.expanduser(other))
         if os.path.isdir(folder):
-            sources.append((other, "file://" + git("rev-parse", "--show-toplevel", cwd=folder), "HEAD"))
+            sources.append((other, "file://" + git("rev-parse", "--show-toplevel", cwd=folder), "HEAD", None))
         else:
             m = GITHUB.fullmatch(other)
             if not m:
                 raise Failed(f"{other} is neither a folder nor a GitHub repository (OWNER/REPO)")
-            sources.append((m.group(1), f"https://github.com/{m.group(1)}.git", "HEAD"))
+            sources.append((m.group(1), f"https://github.com/{m.group(1)}.git",
+                            f"refs/heads/{m.group(2)}" if m.group(2) else "HEAD", m.group(2) or ""))
     shuffle(sources)
     root, about["copies"] = os.path.realpath(tempfile.mkdtemp(prefix="compare-")), {}
-    for letter, (what, source, ref) in zip("ABC", sources):
+    for letter, (what, source, ref, branch) in zip("ABC", sources):
         folder = os.path.join(root, letter, "repo")
         os.makedirs(folder)
         try:
@@ -208,8 +227,25 @@ def copies(run, others, shuffle=random.shuffle):
         for note, n in notes.items():
             if n:
                 print(f"   {note}: " + (", ".join(n[:8]) if isinstance(n, list) else f"{n} left out"))
+        if branch is not None:  # on GitHub
+            about["copies"][letter].update(branch_facts(what, branch))
     save(run, about)
     print("The letters were given at random. Don't tell an agent which project is the user's.")
+
+
+def branch_facts(repo, branch):
+    """Prints which branch was copied and which others changed last, and gives them for run.json."""
+    try:
+        main, others = branches(repo)
+    except (Failed, OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        print(f"   which branches it has isn't known: {e}")
+        return {"branch": branch} if branch else {}
+    others = [(date, name) for date, name in others if name != branch][:5]
+    if branch and branch != main:
+        others.insert(0, ("the main one", main))
+    print(f"   copied: its branch {branch or main}. " + ("Others, changed last: " + ", ".join(f"{name} ({date})" for date, name in others)
+                                                       if others else "It has no other"))
+    return {"branch": branch or main, "other branches": [f"{name} ({date})" for date, name in others]}
 
 
 def full_ref(folder, ref):

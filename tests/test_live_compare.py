@@ -36,7 +36,7 @@ class Judge(unittest.TestCase):
             "agents": [{"kind": "profiler", "calls": [("Read", {}, False)]}, {"kind": "comparer", "calls": [("Grep", {}, False)]}]}
         search = f"python3 {live.SEARCH} --run /r repos 'to-do list'"
         self.find = {"calls": [self.agent("searcher", "Need: a to-do list", "m1")], "records": [],
-                     "said": ["Which one? About $6 more for one, $10 for two."],
+                     "said": ["Which one? About $7 more for one, $12 for two."],
                      "agents": [{"kind": "searcher", "calls": [("Bash", {"command": search}, False), ("Bash", {"command": "ls"}, True)]}]}
 
     def agent(self, kind, prompt, reply):
