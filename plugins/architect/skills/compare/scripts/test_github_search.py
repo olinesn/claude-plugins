@@ -41,7 +41,7 @@ class Case(unittest.TestCase):
             self.addCleanup(cm.__exit__, None, None, None)
         self.sent, self.slept, self.clock = [], [], 1_798_000_000.0
         self.answers = copy.deepcopy(REAL)
-        self.fail = []
+        self.gh_errors = []
 
     def about(self, **about):
         with open(os.path.join(self.run_folder, "run.json"), "w") as f:
@@ -51,8 +51,8 @@ class Case(unittest.TestCase):
         if args == ("api", "rate_limit"):
             return json.dumps(self.answers["rate_limit"])
         self.sent.append(args)
-        if self.fail:
-            raise search.Failed(self.fail.pop(0))
+        if self.gh_errors:
+            raise search.Failed(self.gh_errors.pop(0))
         kind = args[1] if args[0] == "search" else "read" if args[1] == "graphql" else "owner" if args[1].startswith("users/") else "file"
         return json.dumps(self.answers[kind])
 
@@ -207,10 +207,10 @@ class Limits(Case):
         self.assertEqual(self.slept, [21])
 
     def test_a_refusal_for_the_rate_is_tried_once_more(self):
-        self.fail = ["HTTP 403: API rate limit exceeded"]
+        self.gh_errors = ["HTTP 403: API rate limit exceeded"]
         self.assertEqual(self.do("code", "a b")[0], 0)
         self.assertEqual((self.slept, len(self.sent)), ([30], 2))
-        self.fail = ["HTTP 422: Validation Failed"]
+        self.gh_errors = ["HTTP 422: Validation Failed"]
         self.assertEqual(self.do("code", "a b")[0], 1)
 
     def test_a_run_has_45_calls(self):
