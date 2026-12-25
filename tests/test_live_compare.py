@@ -3,6 +3,7 @@ or done wrong is named; a headless session may run the skill's scripts and nothi
 
 Run: python tests/test_live_compare.py
 """
+import base64
 import copy
 import io
 import json
@@ -92,10 +93,26 @@ class Judge(unittest.TestCase):
             session.assert_not_called()
 
 
+class Facts(unittest.TestCase):
+    def test_words_beside_a_call_are_told_and_reasoning_isnt(self):
+        """On 25 December 2026 a session named the price beside a command: the user saw it as a status update, and the judge
+        said it was never said."""
+        def thought(kind, text):
+            return {"type": "thinking", "thinking": text, "signature": base64.b64encode(b"\x08\x01" + kind + b"\x00" * 90).decode()}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.jsonl")
+            with open(path, "w") as f:
+                for n, block in enumerate((thought(b"narration", "It costs about $7."), thought(b"thinking", "I wonder: $12?"),
+                                           {"type": "tool_use", "id": "t", "name": "Read", "input": {}}, {"type": "text", "text": "Done."})):
+                    f.write(json.dumps({"type": "assistant", "message": {"id": f"m{n}", "role": "assistant", "content": [block]}}) + "\n")
+            f = live.facts(path, tmp)
+        self.assertEqual((f["told"], f["said"]), (["Done.", "It costs about $7."], ["Done."]))
+
+
 class Guard(unittest.TestCase):
-    def ruled(self, tool, out=None, **given):
+    def ruled(self, tool, out=None, agent=None, **given):
         printed = io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO(json.dumps({"tool_name": tool, "tool_input": given, "cwd": ROOT}))), \
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"tool_name": tool, "tool_input": given, "cwd": ROOT, "agent_type": agent}))), \
                 mock.patch.dict(os.environ, {"LIVE_AUDIT_REPO": ROOT, **({"LIVE_COMPARE_OUT": out} if out else {})}), redirect_stdout(printed):
             live.guard()
         return json.loads(printed.getvalue())["hookSpecificOutput"]["permissionDecision"] if printed.getvalue() else None
@@ -109,6 +126,13 @@ class Guard(unittest.TestCase):
                         f"python3 {live.COMPARE} collect /r; touch y", "git -C /some/folder push", "git push",
                         'python3 "$ARCHITECT_AGENTOPS" init', "curl https://x.org"):
             self.assertEqual(self.ruled("Bash", command=command), "deny", command)
+
+    def test_the_searchers_own_guard_answers_it(self):
+        search = f"python3 \"{live.SEARCH}\" --run /r repos 'to-do list'"
+        self.assertEqual(self.ruled("Bash", agent="architect:searcher", command=search), "allow")
+        for command in (search + "\n--readme 'x'\nEOF", search + "; ls", "ls"):
+            self.assertIsNone(self.ruled("Bash", agent="architect:searcher", command=command), command)
+            self.assertFalse(live.compare.web_guard.only_searches(command), command)  # so the plugin's guard refuses it
 
     def test_it_writes_in_temp_folders_and_the_runs_own(self):
         out = os.path.join(os.path.expanduser("~"), "comparisons-of-a-test")

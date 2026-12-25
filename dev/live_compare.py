@@ -35,6 +35,8 @@ SCRIPTS = os.path.join(REPO, "plugins", "architect", "skills", "compare", "scrip
 COMPARE, SEARCH = os.path.join(SCRIPTS, "compare.py"), os.path.join(SCRIPTS, "github_search.py")
 sys.path.insert(0, SCRIPTS)
 import compare  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "plugins", "architect", "skills", "review", "scripts"))
+import answer_check  # noqa: E402
 
 LIMIT = {"check": 900, "start": 2400, "go": 3600}  # seconds, about 3 times the trial's
 AGENT = ("opus", "high")
@@ -151,8 +153,14 @@ def guard():
     call = json.load(sys.stdin)
     inp, out = call.get("tool_input") or {}, os.environ.get("LIVE_COMPARE_OUT")
     decision, reason = None, "dev/live_compare.py: the skill's own step"
-    if call.get("tool_name") == "Bash" and script_call(str(inp.get("command", ""))):
+    bash = str(inp.get("command", "")) if call.get("tool_name") == "Bash" else ""
+    if bash and script_call(bash):
         decision = "allow"
+    elif bash and call.get("agent_type") == compare.web_guard.SEARCHER and not compare.web_guard.only_searches(bash):
+        return  # the plugin's own guard refuses it and says why, as in a real session
+    elif re.search(r"\bpython3?\b[^\n;|&]*\b(compare|github_search)\.py", bash):
+        decision, reason = "deny", ("dev/live_compare.py: the skill's scripts run here, but each on a line of its own, with nothing "
+                                    "joined to it. Run it again like that.")
     elif call.get("tool_name") == "Write" and out and os.path.realpath(str(inp.get("file_path", ""))).startswith(
             os.path.realpath(out) + os.sep):
         decision = "allow"
@@ -196,9 +204,12 @@ def session(prompt, folder, out, limit, usd, haiku, resume=None, model="opus", e
 
 def facts(transcript, home):
     """What a session did: its calls [(name, input, result, reply)], what it said in messages that ended a turn, its agents
-    [{kind, instructions, brief, calls}] and its compare.run records. "told" is all it wrote, beside a call or not."""
+    [{kind, instructions, brief, calls}] and its compare.run records. "told" is all the user saw of what it wrote, beside a call or not."""
     f = live.facts([e for e in live.lines(transcript) if not e.get("isSidechain")], [], [])
     beside = {reply for _, _, _, reply in f["calls"]}
+    # words written beside a call can reach the transcript, and the user, only as a short status update
+    updates = [str(b.get("thinking") or "") for e in live.lines(transcript) if e.get("type") == "assistant" and not e.get("isSidechain")
+               for b in live.blocks(e) if answer_check.is_update(b)]
     agents = []
     for path in costs.agent_files(transcript):
         entries = list(live.lines(path))
@@ -217,7 +228,7 @@ def facts(transcript, home):
             event = json.load(fh)
         if event.get("type") == "compare.run":
             records.append(event.get("data") or {})
-    return {"calls": f["calls"], "said": [t for reply, t in f["said"] if reply not in beside], "told": [t for _, t in f["said"]],
+    return {"calls": f["calls"], "said": [t for reply, t in f["said"] if reply not in beside], "told": [t for _, t in f["said"]] + updates,
             "agents": agents, "records": records}
 
 
