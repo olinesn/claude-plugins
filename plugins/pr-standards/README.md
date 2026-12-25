@@ -16,6 +16,7 @@ The owner's standard for pull request descriptions, so sessions stop needing to 
 - **A second hook, after the call,** reads back the description GitHub now has and tells the session what it lacks, and reminds it when a pull request it opened isn't a draft. See below.
 - **A third hook, before each `git push`,** asks GitHub about the branch the push writes and refuses the push when that branch's pull requests are all merged or closed. See below.
 - **A fourth hook, after each `git push` and `gh pr ready`,** says when the open pull request's description is older than the commits on it. See below.
+- **A fifth hook, before marking a pull request ready or pushing to one that is,** refuses the first, every time, while its "Checks run" doesn't name its head commit, and holds the second once for each commit pushed. See below.
 
 ## After the call
 
@@ -58,6 +59,19 @@ The retro of 23 December 2026 found seven sessions in one day whose pull request
 - **A failed push** says nothing, also when its exit code is lost in a pipe (`git push | tail -1`): it reads the remote-tracking branch, which git updates only when the push succeeds.
 - **In a cloud session,** where GitHub's GraphQL API is blocked, GitHub doesn't say when a description was edited: the note comes after every push, not once per version, and names what that push sent; `gh pr ready` gets none.
 - **Not seen:** a push to a URL instead of a remote, one from a script or an alias, and work pushed by another session.
+
+## "Checks run" on the head commit
+
+The architect's retro of 18–24 December 2026 counted about 40 review findings, in 27 sessions, that a pull request's description or its "Checks run" had fallen behind its head commit; 6 came after the reminder above went in, which never holds anything. The owner approved: refuse `git push` and `gh pr ready` on a branch with an open pull request when its description's "Checks run" names a commit other than HEAD. A push comes before the CI that "Checks run" reports, so taken literally that would refuse every push to a pull request. Since 0.1.17 `checks_run_check.py` refuses this way:
+
+- **Marking a pull request ready is refused, every time,** while its "Checks run" doesn't name its head commit: `gh pr ready` (by number, URL, branch or none, with `-R`/`--repo` or `GH_REPO=`), its cloud form `gh api -X POST repos/<owner>/<repo>/pulls/<n>/ccr/ready_for_review` (`{owner}/{repo}` too), and a GitHub MCP `update_pull_request` with `draft: false`. The message says to name the head commit once CI has run on it, and how to update the description, locally and in a cloud session.
+- **A push to a pull request that is ready for review, not a draft, is held once for each commit pushed,** while "Checks run" doesn't name that commit. The next try of the same push goes through. The message says to update "Checks run" once CI has run on the new commit. Pushes to a draft aren't held: a draft is work in progress, and it is checked when it is marked ready.
+- **Naming a commit** is 7 to 64 of its hex digits as a word, in the "Checks run" section: `` `21ae470` ``, the full id, or a link to the commit. Other sections don't count. A section that names no commit at all doesn't name the head either: the standard (step 7) now asks for the commit's id there. A commit after the one checked that changes nothing the checks cover can be named there with that said, which lets it through.
+- **The head** is GitHub's, or, when the same command pushes the pull request's branch first (`git push && gh pr ready`), the commit it pushes. **The description** is GitHub's, or, when the same command writes a new one first (`gh pr edit --body-file`, `--body`, or `gh api -X PATCH .../pulls/<n>` with `body=` or `--input`), that one.
+- **Let through:** a description with no "Checks run" heading (nor "Tests" or "Checks", which the description check takes for it), since a repository's own template may have none; a closed or merged pull request; and a new description in the same command that can't be read (stdin, a shell variable), noted in the log.
+- **Asking GitHub:** a pull request named by number or URL is read with one REST request (`gh api repos/...`, or without `gh` as `merged_push_check.py` asks), which cloud sessions allow; a branch's pull request is found as `merged_push_check.py` finds it, whose question now also asks for each pull request's head commit, whether it is a draft and its description. A cloud session's remote, `http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>`, counts as GitHub.
+- **It never fails a session:** with no network, no GitHub remote or no pull request, the call goes on, and what went wrong is in `~/.pr-standards/hook.log`.
+- **Not seen:** marking ready through `gh api graphql` (`markPullRequestReadyForReview`) or GitHub's web page, a pull request opened ready (`gh pr create` without `--draft`; the reminder after the call covers it), a new description written by a script, and a push from a script or an alias.
 
 ## The first line
 
@@ -123,6 +137,7 @@ The hook also keeps private names off GitHub and out of commit messages. It hold
 ```
 python3 plugins/pr-standards/skills/write/scripts/test_pr_check.py
 python3 plugins/pr-standards/skills/write/scripts/test_merged_push_check.py   # offline: gh and GitHub's API are stood in for
+python3 plugins/pr-standards/skills/write/scripts/test_checks_run_check.py    # the same
 ```
 
 Before changing the private-names check or how descriptions are read, compare what the hook holds before and after. `compare.py` runs command lines through `pr_check.py` at a git ref (default `origin/main`) and through the working copy. It prints how many each holds, then each command whose verdict changed (first for private names, then for the description check, with the default headings), with every private name masked as `<NAME>`, so its output is safe to paste into a pull request:

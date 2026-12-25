@@ -13,6 +13,8 @@ Open a pull request only for the repository this session started in: the desktop
 
 **Keep the description up with the commits.** After a push that changes what the pull request does, its results, its test counts or what isn't checked, update the description before you ask for the final review or mark it ready. The reviewer and the owner read the description first, and in one day seven sessions had one that was behind. A hook (`scripts/push_note.py`) names the commits newer than the description after a push, once for each version of it, and again if you mark the pull request ready with an older one.
 
+**"Checks run" names the commit its checks ran on**, by its id, full or abbreviated (`CI on 21ae470: ruff, tests passed`), and when the pull request is marked ready that is its head commit. A hook (`scripts/checks_run_check.py`) refuses to mark a pull request ready (`gh pr ready`, `gh api -X POST repos/<owner>/<repo>/pulls/<n>/ccr/ready_for_review`, an MCP `update_pull_request` with `draft: false`), every time, while its "Checks run" doesn't name the head commit, or names no commit. It also holds, once for each commit, a push to a pull request that is already ready for review while "Checks run" doesn't name the commit pushed: run the push again, then update "Checks run" once CI has run on it. Pushes to a draft aren't held. If a commit after the one checked changes nothing the checks cover (wording only), say so in "Checks run" and name it.
+
 **After a pull request is merged or closed, its branch takes no more pushes.** The owner merges pull requests on GitHub at any time. A push to a merged one's branch reaches no one: GitHub doesn't reopen it, nothing reaches its base branch, and the push only recreates the branch the merge deleted. Before pushing to a pull request opened earlier, check its state (`gh pr view <n> --json state`). If it is merged or closed, branch from the base (`git fetch origin && git switch -c <new-branch> origin/<base>`), cherry-pick the commits, and open a new draft pull request that links the old one. A hook (`scripts/merged_push_check.py`) asks GitHub before each `git push` and refuses one that writes a branch whose pull requests are all merged or closed.
 
 ## Which headings are required
@@ -33,7 +35,7 @@ Fill in every slot a template leaves; a placeholder word you mean as written goe
 4. **For larger changes, "In short"** in plain language: what it's for, why (what went wrong, or what was asked for), the change in one sentence (an analogy helps), and the result.
 5. **Evidence with specifics:** measured numbers, in a table when there are several, with the date, time and machine (make and model). "Faster" is not evidence; "25.6 → 114.8 MB/s, 3 runs each, 30 November 14:10, GMKtec EVO-X2" is.
 6. **"Change":** each concrete change as its own bullet, naming the files and functions.
-7. **"Checks run"** (or "Tests"): each check on its own line with its result and test count. Say which platforms and Python versions it ran on. Explain any flaky CI rerun.
+7. **"Checks run"** (or "Tests"): each check on its own line with its result and test count. Say which platforms and Python versions it ran on, and which commit, by its id (`CI on 21ae470`): once the pull request is ready, its head commit. Explain any flaky CI rerun.
    - **A fix:** name its new test, and say that it fails before the fix and passes after.
    - **New behaviour:** name the test that runs it.
    - **Neither possible:** give the reason in one or two sentences. "N/A" or "none" is not a reason.
