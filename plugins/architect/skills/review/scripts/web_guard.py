@@ -479,8 +479,9 @@ def only_searches(command):
     if not isinstance(command, str) or not command.strip():
         return False
     for line in command.strip().splitlines():
-        # outside quotes nothing that the shell reads as more than a word; inside double ones nothing it replaces
-        if not re.fullmatch(r"[\w \t./:=@%+,-]*", re.sub(r"""'[^']*'|"[^"$`\\!]*\"""", "", line)):
+        # outside quotes nothing that the shell reads as more than a word; inside double ones nothing it replaces (a
+        # backslash there is only one, as in a Windows path, unless $ ` " \ or the line's end follows)
+        if not re.fullmatch(r"[\w \t./:=@%+,-]*", re.sub(r"""'[^']*'|"(?:[^"$`\\!]|\\(?=[^"$`\\!]))*\"""", "", line)):
             return False
         words = shlex.split(line)
         if words and not (len(words) > 1 and re.fullmatch(r"python3?|py", words[0])

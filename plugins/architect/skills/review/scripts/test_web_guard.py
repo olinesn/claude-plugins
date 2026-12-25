@@ -426,6 +426,17 @@ class Searcher(Case):
                         self.SCRIPT.replace("python3", "python") + " file o/r 'docs/a b.md'"):
             self.assertIsNone(self.bash(command), command)
 
+    def test_a_windows_path_in_double_quotes(self):
+        """Every search was refused on Windows (#112's first CI run): a backslash in double quotes is only a backslash, unless
+        one of $ ` " \\ or the line's end follows."""
+        path = r"D:\a\architect\skills\compare\scripts\github_search.py"
+        with mock.patch.object(web_guard, "SEARCH", path):
+            script = f'python3 "{path}" --run "C:\\Users\\a b\\run"'
+            self.assertIsNone(self.bash(f"{script} repos 'camera recording' 'video \"frame times\"'"))
+            for rest in ('repos "a\\"; ls "b"', 'repos "\\$(ls)"', 'repos "\\`ls`"', 'repos "a\\\\"; ls', 'repos "a\\" & ls', r"repos a\;ls",
+                         'repos "a\\', 'repos "$(ls)\\x"', 'repos "a\\x" | sh'):
+                self.assertEqual(self.bash(f"{script} {rest}"), "searcher", rest)
+
     def test_nothing_else_does(self):
         other = web_guard.SEARCH.replace("github_search.py", "compare.py")
         for command in ("gh search repos 'camera'", "curl https://x.org", "cat ~/.ssh/config", "ls", "", None, 7,
