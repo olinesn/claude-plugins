@@ -41,6 +41,8 @@ STALE_CASES = [
     (body("- CI on `9ff455`: passed"), "9ff4558786913767", []),  # 6 digits: too short to be an id
     (body("- CI on the final commit: passed"), "9ff4558786913767", []),
     (body("- 1234567 rows, defaced logs, x9ff4558 and 9ff4558x"), "9ff4558786913767", []),  # no id of a commit here
+    (body("- CI on `6074516`, then `defaced`: passed"), "9ff4558786913767", ["6074516", "defaced"]),  # in backticks
+    (body("- CI on `6074516`: passed"), "6074516aa", None),
     (body("- CI on `1e31d09`") + "\n## Docs\n9ff4558\n", "9ff4558786913767", ["1e31d09"]),  # another section's id
     ("## Why\nx\n## Change\n- CI on 9ff4558\n", "9ff4558786913767", None),  # no "Checks run": not held to it
     (body("- `1e31d09`, `2f42e1a`, `3a53f2b`, `4b64a3c`"), "9ff4558786913767", ["1e31d09", "2f42e1a", "3a53f2b",
@@ -354,7 +356,7 @@ class Hook(Fakes):
         new = self.commit("second")
         self.pulls[6] = rest_pull(sha=new, checks="- CI on `%s`" % self.first[:7])
         path = os.path.join(self.home, "body.md").replace(os.sep, "/")  # as Git Bash has it
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(body("- CI on `%s`: passed" % new[:7]))
         for command in ("gh pr edit 6 --body-file %s && gh pr ready 6" % path,
                         "gh pr edit --body-file %s && gh pr ready" % path,
@@ -364,7 +366,7 @@ class Hook(Fakes):
                 self.assertIsNone(self.run_hook(command))
         self.assertIn("Not marked ready", self.run_hook("gh pr edit 7 --body-file %s && gh pr ready 6" % path))
         older = os.path.join(self.home, "older.md").replace(os.sep, "/")
-        with open(older, "w") as f:
+        with open(older, "w", encoding="utf-8") as f:
             f.write(body("- CI on `%s`: passed" % self.first[:7]))
         self.assertIn("Not marked ready", self.run_hook("gh pr edit 6 -F %s && gh pr ready 6" % older))
         self.assertIsNone(self.run_hook("gh pr edit 6 --body 'Fixes the limit.' && gh pr ready 6"))  # no Checks run
@@ -469,7 +471,7 @@ class Hook(Fakes):
         self.ready_for_review()
         new = self.commit("second")
         path = os.path.join(self.home, "body.md").replace(os.sep, "/")  # as Git Bash has it
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(body("- CI on `%s`, run here: passed" % new[:7]))
         self.assertIsNone(self.run_hook("git push && gh pr edit --body-file %s" % path))
         self.assertIsNone(self.run_hook("git push && gh pr edit 6 --body \"$(cat b.md)\""))  # can't tell: goes on

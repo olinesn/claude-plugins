@@ -83,16 +83,21 @@ def checks_run(body):
 
 
 def stale(body, sha):
-    """None when the description's "Checks run" names commit `sha`, or it has no "Checks run"; else the commits it
-    names instead (a word of 7 to 64 hex digits, with a digit and a letter), [] for none."""
+    """None when the description's "Checks run" names commit `sha` (a word of 7 to 64 hex digits that starts its id),
+    or it has no "Checks run"; else the other ids it names, [] for none. An id there is such a word with a digit and a
+    letter, or one alone in backticks (`6074516`): a number (1234567 rows) or a word (defaced) isn't one."""
     section = checks_run(body)
     if section is None:
         log("no \"Checks run\" in the description; let through")
         return None
-    words = COMMIT.findall(section)
-    if any(sha.lower().startswith(w.lower()) for w in words):
+    found = list(COMMIT.finditer(section))
+    if any(sha.lower().startswith(f.group(0).lower()) for f in found):
         return None
-    return [w for w in dict.fromkeys(words) if re.search(r"\d", w) and re.search(r"[a-fA-F]", w)]
+
+    def an_id(f):
+        quoted = section[f.start() - 1:f.start()] == "`" == section[f.end():f.end() + 1]
+        return quoted or bool(re.search(r"\d", f.group(0)) and re.search(r"[a-fA-F]", f.group(0)))
+    return list(dict.fromkeys(f.group(0) for f in found if an_id(f)))
 
 
 def names(others, head):
