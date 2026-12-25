@@ -25,7 +25,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
    NEED
    ```
 
-   It prints the run's folder (`<run>` below) and the names it keeps out of searches. **Show the user the need** in your next message, and go on: they can stop you.
+   It prints the run's folder (`<run>` below) and the names it keeps out of searches. **Show the user the need** in your next message, and go on: they can stop you. When they named the other project, nothing will be asked later, so say the price in that message too: **about 7 dollars for one, about 12 for two**, at API list prices.
 
 3. **Find candidates.** Skip this when the user named the other project. Start one agent, `subagent_type: "architect:searcher"`, `model: "opus"`, `effort: "high"`, `run_in_background: false`, with this brief and nothing else, so not which project it is for:
 

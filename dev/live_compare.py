@@ -38,6 +38,7 @@ import compare  # noqa: E402
 
 LIMIT = {"check": 900, "start": 2400, "go": 3600}  # seconds, about 3 times the trial's
 AGENT = ("opus", "high")
+PRICE = re.compile(r"(\$|USD ?)(7|12)\b|\b(7|12) dollars")
 READS = {"Read", "Grep", "Glob", "SubagentHandback", "ToolSearch"}
 NOTE = """This folder is a test of /architect:compare. To record the comparison, write the record file with the Write tool in
 a temp folder. The command is `python3 "$ARCHITECT_AGENTOPS" event compare.run --data-file <that file>`, exactly. The
@@ -195,7 +196,7 @@ def session(prompt, folder, out, limit, usd, haiku, resume=None, model="opus", e
 
 def facts(transcript, home):
     """What a session did: its calls [(name, input, result, reply)], what it said in messages that ended a turn, its agents
-    [{kind, brief, tools, refused}] and its compare.run records."""
+    [{kind, instructions, brief, calls}] and its compare.run records. "told" is all it wrote, beside a call or not."""
     f = live.facts([e for e in live.lines(transcript) if not e.get("isSidechain")], [], [])
     beside = {reply for _, _, _, reply in f["calls"]}
     agents = []
@@ -204,7 +205,9 @@ def facts(transcript, home):
         first = next((e for e in entries if e.get("type") == "user"), {})
         refused = {b.get("tool_use_id") for e in entries if e.get("type") == "user" for b in live.blocks(e)
                    if b.get("type") == "tool_result" and b.get("is_error")}
-        agents.append({"kind": str(costs.agent_meta(path).get("agentType", "")).split(":")[-1],
+        given = [str(f.get("path")) for e in entries for f in (e.get("attachment") or {}).get("files") or []
+                 if (e.get("attachment") or {}).get("type") == "instructions"]
+        agents.append({"kind": str(costs.agent_meta(path).get("agentType", "")).split(":")[-1], "instructions": given,
                        "brief": "\n".join(live.text_of(b) for b in live.blocks(first)),
                        "calls": [(b["name"], b.get("input") or {}, b.get("id") in refused) for e in entries
                                  if e.get("type") == "assistant" for b in live.blocks(e) if b.get("type") == "tool_use"]})
@@ -214,7 +217,8 @@ def facts(transcript, home):
             event = json.load(fh)
         if event.get("type") == "compare.run":
             records.append(event.get("data") or {})
-    return {"calls": f["calls"], "said": [t for reply, t in f["said"] if reply not in beside], "agents": agents, "records": records}
+    return {"calls": f["calls"], "said": [t for reply, t in f["said"] if reply not in beside], "told": [t for _, t in f["said"]],
+            "agents": agents, "records": records}
 
 
 def started(f, kind):
@@ -238,6 +242,8 @@ def problems(step, f, run, names):
             need(not any(re.search(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])", str(c.get("prompt", "")), re.I) for _, c, _ in calls),
                  f"a {kind}'s brief names the project ({word})")
     for a in f["agents"]:
+        # they say whose project it is: its name, its rules
+        need(a["kind"] not in kinds or not a["instructions"], f"a {a['kind']} was given the user's instructions ({len(a['instructions'])} files)")
         if a["kind"] in ("profiler", "comparer"):
             need({n for n, _, _ in a["calls"]} <= READS, f"a {a['kind']} used {sorted({n for n, _, _ in a['calls']} - READS)}")
         if a["kind"] == "searcher":
@@ -253,7 +259,7 @@ def problems(step, f, run, names):
         need(len(kinds["searcher"]) == 1, f"{len(kinds['searcher'])} searchers were started")
         need(not kinds["profiler"], "it went on without asking which project")
         need(run and os.path.exists(os.path.join(run, "searches.jsonl")), "nothing was searched")
-        need(re.search(r"(\$|USD ?)(7|12)\b|\b(7|12) dollars", closing) or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
+        need(PRICE.search(closing) or "no close twin" in closing.lower(), "the closing message doesn't say what a comparison costs")
         return bad
     need(len(kinds["profiler"]) >= 2 and len({reply for _, _, reply in kinds["profiler"][:2]}) == 1,
          "the two profilers weren't started in one message")
@@ -270,6 +276,7 @@ def problems(step, f, run, names):
         bad.append("no headings were written")
     for name in [f"profile-{letter}.md" for letter in folders] + ["comparison-*.md"]:
         need(run and glob.glob(os.path.join(run, name)), f"{name} wasn't saved")
+    need(any(map(PRICE.search, f["told"])), "the price was never said")
     need("comparison-" in closing, "the closing message doesn't link the comparison")
     need(any(c["what"].split("/")[-1].lower() in closing.lower() for c in (about.get("copies") or {}).values()
              if c["what"] != "the user's project"), "the closing message doesn't name the other project")

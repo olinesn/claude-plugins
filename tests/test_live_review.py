@@ -10,9 +10,11 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "dev"))
+import live_guard  # noqa: E402
 import live_review as live  # noqa: E402
 
 QUICK = "Mode: quick (at most three findings; none about model or effort unless critical)"
@@ -150,6 +152,22 @@ class Judge(unittest.TestCase):
         self.fails("audit", "key wasn't asked for", lambda f: f["calls"].insert(1, f["calls"].pop(6)))
         self.fails("audit", "three grades", lambda f: f["records"][0].pop("grades"))
 
+
+class GuardCheck(unittest.TestCase):
+    def test_only_a_call_left_out_is_tried_again(self):
+        """dev/live_guard.py: its agent may leave a call out; a call that came out wrong must stay a failure."""
+        calls = {(tool, given): "refused: it sends data" if named == "data" else "refused: a name" if named else "went through"
+                 for tool, given, named in live_guard.CALLS}
+        own = {live_guard.CALLS[0][:2]: "went through"}
+        left_out, wrong = dict(calls), dict(calls)
+        del left_out[live_guard.CALLS[-1][:2]]
+        wrong[live_guard.CALLS[-1][:2]] = "went through"
+        both = {k: v for k, v in wrong.items() if k != live_guard.CALLS[1][:2]}
+        for got, tries in ((calls, 1), (left_out, 2), (wrong, 1), (both, 1)):
+            with mock.patch.object(live_guard, "run", lambda *a: (0, "main", ["reviewer"])), \
+                    mock.patch.object(live_guard, "outcomes", lambda path, got=got: own if path == "main" else got):
+                self.assertEqual(len(live_guard.tried("/tmp", "approach", "approach", "plugin")), tries)
+                self.assertEqual(len(live_guard.tried("/tmp", "control", "approach", "plugin")), 1)
 
 if __name__ == "__main__":
     unittest.main()

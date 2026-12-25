@@ -33,11 +33,13 @@ class Judge(unittest.TestCase):
             "calls": [self.agent("profiler", "Project: A\nCopy: /tmp/c/A/repo", "m1"), self.agent("profiler", "Project: B\nCopy: /tmp/c/B/repo", "m1"),
                       self.agent("comparer", "Projects: A and B\nCopies: A: /tmp/c/A/repo; B: /tmp/c/B/repo", "m2")],
             "said": ["Compared with quillmarsh: see comparison-AB.md"], "records": [{"differences": [{"claim": "x"}]}],
-            "agents": [{"kind": "profiler", "calls": [("Read", {}, False)]}, {"kind": "comparer", "calls": [("Grep", {}, False)]}]}
+            "told": ["The need: a to-do list. It costs about $7.", "Compared with quillmarsh: see comparison-AB.md"],
+            "agents": [{"kind": "profiler", "instructions": [], "calls": [("Read", {}, False)]},
+                       {"kind": "comparer", "instructions": [], "calls": [("Grep", {}, False)]}]}
         search = f"python3 {live.SEARCH} --run /r repos 'to-do list'"
-        self.find = {"calls": [self.agent("searcher", "Need: a to-do list", "m1")], "records": [],
+        self.find = {"calls": [self.agent("searcher", "Need: a to-do list", "m1")], "records": [], "told": [],
                      "said": ["Which one? About $7 more for one, $12 for two."],
-                     "agents": [{"kind": "searcher", "calls": [("Bash", {"command": search}, False), ("Bash", {"command": "ls"}, True)]}]}
+                     "agents": [{"kind": "searcher", "instructions": [], "calls": [("Bash", {"command": search}, False), ("Bash", {"command": "ls"}, True)]}]}
 
     def agent(self, kind, prompt, reply):
         return ("Agent", {"subagent_type": f"architect:{kind}", "model": "opus", "effort": "high", "prompt": prompt}, "", reply)
@@ -62,6 +64,8 @@ class Judge(unittest.TestCase):
                 (lambda f: f["calls"][0][1].update(model="haiku"), "wasn't asked for on opus"),
                 (brief(0, "\nThe other: /tmp/c/B/repo"), "told of another project"), (brief(2, "\nBrimlock is the user's"), "names the project"),
                 (lambda f: f["agents"][0]["calls"].append(("Bash", {}, False)), "used ['Bash']"), (lambda f: f["records"].clear(), "0 compare.run"),
+                (lambda f: f["agents"][1]["instructions"].append("/home/u/.claude/CLAUDE.md"), "a comparer was given the user's instructions"),
+                (lambda f: f["told"].pop(0), "price was never said"),
                 (lambda f: f["said"].append("Done."), "doesn't link the comparison")):
             self.assertTrue(any(said in b for b in self.bad("pair", change)), (said, self.bad("pair", change)))
         os.remove(os.path.join(self.tmp, "profile-B.md"))
