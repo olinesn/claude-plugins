@@ -436,6 +436,48 @@ class Hooks(unittest.TestCase):
         self.assertEqual(ready_with("CI on `1e31d09`", "git status && ls").stdout, "")
         self.assertEqual(len(calls(gh_log)), asked)  # nothing marked ready, no question to GitHub
 
+    @unittest.skipIf(os.name == "nt", "the stand-in gh is a shell script, which Windows doesn't find on PATH, and "
+                     "without a gh the hook would ask GitHub's REST API for real")
+    def test_pr_standards_holds_a_push_to_a_ready_pull_request_once(self):
+        root = os.path.join(ROOT, "plugins", "pr-standards")
+        groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
+        command = [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
+                   if "/checks_run_check.py" in h["command"]][0]
+        repo = os.path.join(self.home, "repo")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo]
+        subprocess.run(["git", "init", "-q", "-b", "claude/x", repo], check=True, capture_output=True)
+        subprocess.run(git + ["remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "new"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        bin_dir, gh_log = os.path.join(self.home, "gh-bin"), os.path.join(self.home, "gh.log")
+        graphql = os.path.join(self.home, "graphql.json")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "gh"), "w", newline="\n") as f:  # GitHub's answer, offline
+            f.write(f"#!/bin/sh\necho \"$*\" >> '{gh_log}'\ncat '{graphql}'\n")
+        os.chmod(os.path.join(bin_dir, "gh"), 0o755)
+
+        def push(draft, session="s"):
+            node = {"number": 3, "state": "OPEN", "url": "https://github.com/o/r/pull/3", "isDraft": draft,
+                    "createdAt": "2026-12-16T09:00:00Z", "baseRefName": "main", "headRefName": "claude/x",
+                    "headRefOid": "1e31d09a4f0c", "body": "## Why\nx\n## Checks run\n- CI on `1e31d09`: passed\n",
+                    "headRepository": {"nameWithOwner": "o/r"}}
+            with open(graphql, "w") as f:
+                json.dump({"data": {"repository": {"nameWithOwner": "o/r", "parent": None,
+                                                   "pullRequests": {"nodes": [node]}}}}, f)
+            event = json.dumps({"session_id": session, "cwd": repo, "tool_name": "Bash",
+                                "tool_input": {"command": "git push"}})
+            return run(command, root, self.home, event, path=bin_dir)
+
+        self.assertEqual(push(draft=True).stdout, "")  # a draft: left alone
+        r = push(draft=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.strip(), self.pr_standards_log())
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("Held once: this `git push` puts %s on o/r#3" % head[:7], out["permissionDecisionReason"])
+        self.assertEqual(push(draft=False).stdout, "")  # the same push again goes through
+        self.assertIn("head=claude/x", calls(gh_log)[0])
+
 
 if __name__ == "__main__":
     unittest.main()
