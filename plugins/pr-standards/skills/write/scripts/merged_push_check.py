@@ -50,7 +50,8 @@ REDIRECT = re.compile(r"^\d*(>>?|>\||<<-?|<>?)(.*)$", re.S)
 PUSH_OPTS_WITH_ARG = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 
 _PULLS = ("pullRequests(headRefName:$head,first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state url "
-          "createdAt lastEditedAt mergedAt closedAt baseRefName headRepository{nameWithOwner}}}")
+          "createdAt lastEditedAt mergedAt closedAt baseRefName headRefName headRefOid isDraft body "
+          "headRepository{nameWithOwner}}}")
 QUERY = ("query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){nameWithOwner "
          + _PULLS + " parent{nameWithOwner " + _PULLS + "}}}")
 # A cloud session's remotes go through a local proxy to GitHub: http://local_proxy@127.0.0.1:<port>/git/<owner>/<repo>
@@ -155,13 +156,14 @@ def resolve(cwd, path):
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
 
 
-def find_pushes(cmd, cwd, depth=0):
-    """Return [(cwd, push_args)] for each `git push` in the command, following `cd` and `git -C`."""
-    found = []
+def commands(cmd, cwd, depth=0):
+    """Yield (cwd, words, {VAR: value} set in front of it) for each simple command in the command line, following `cd`
+    and `bash -c '...'`; `cd` and the shell itself aren't yielded. Keywords and wrappers are dropped (unwrap)."""
     for seg in segments(cmd):
         words = unwrap(seg)
         if not words:
             continue
+        env = dict(w.split("=", 1) for w in seg[:len(seg) - len(words)] if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w))
         prog = os.path.basename(words[0])
         if prog in ("cd", "pushd") and len(words) >= 2 and not words[1].startswith("-"):
             cwd = resolve(cwd, words[1])
@@ -169,14 +171,21 @@ def find_pushes(cmd, cwd, depth=0):
         if prog in ("cd", "pushd") and len(words) == 1:
             cwd = os.path.expanduser("~")
             continue
-        if prog in ("bash", "sh", "zsh") and "-c" in words[1:] and depth < 3:
+        if prog in ("bash", "sh", "zsh") and "-c" in words[1:]:
             k = words.index("-c")
-            if k + 1 < len(words):
-                found += find_pushes(words[k + 1], cwd, depth + 1)
+            if k + 1 < len(words) and depth < 3:
+                yield from commands(words[k + 1], cwd, depth + 1)
             continue
-        if prog not in ("git", "git.exe"):
+        yield cwd, words, env
+
+
+def find_pushes(cmd, cwd):
+    """Return [(cwd, push_args)] for each `git push` in the command, following `cd` and `git -C`."""
+    found = []
+    for wcwd, words, _ in commands(cmd, cwd):
+        if os.path.basename(words[0]) not in ("git", "git.exe"):
             continue
-        i, gcwd = 1, cwd
+        i, gcwd = 1, wcwd
         while i < len(words) and words[i].startswith("-"):
             o = words[i]
             if o == "-C" and i + 1 < len(words):
@@ -243,6 +252,13 @@ def short(ref):
 
 def targets(cwd, remote, refspecs):
     """Return (remote_name_or_url, [branch names written]); the current branch when no refspec is given."""
+    remote, written = writes(cwd, remote, refspecs)
+    return remote, [branch for branch, _ in written]
+
+
+def writes(cwd, remote, refspecs):
+    """Return (remote_name_or_url, [(branch name written, the local revision written there)]); the current branch
+    and HEAD when no refspec is given."""
     cur = git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
     names = []
     if refspecs:
@@ -259,12 +275,12 @@ def targets(cwd, remote, refspecs):
                 dst = cur
             if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
                 continue  # tags, notes
-            names.append(short(dst))
+            names.append((short(dst), src))
     elif cur:
-        names.append(cur)
+        names.append((cur, "HEAD"))
         up = git(cwd, "config", "--get", "branch.%s.merge" % cur)
         if up and short(up) != cur:
-            names.append(short(up))
+            names.append((short(up), "HEAD"))
     if remote is None:
         for key in (("branch.%s.pushRemote" % cur) if cur else None, "remote.pushDefault",
                     ("branch.%s.remote" % cur) if cur else None):
@@ -323,7 +339,9 @@ def rest_node(p):
     head = ((p.get("head") or {}).get("repo") or {}).get("full_name") or ""
     return {"number": p["number"], "state": state, "url": p.get("html_url") or "", "createdAt": p.get("created_at"),
             "mergedAt": p.get("merged_at"), "closedAt": p.get("closed_at"),
-            "baseRefName": (p.get("base") or {}).get("ref"), "headRepository": {"nameWithOwner": head}}
+            "baseRefName": (p.get("base") or {}).get("ref"), "headRefName": (p.get("head") or {}).get("ref"),
+            "headRefOid": (p.get("head") or {}).get("sha"), "isDraft": p.get("draft"), "body": p.get("body"),
+            "headRepository": {"nameWithOwner": head}}
 
 
 def from_rest(owner, name, branch):
