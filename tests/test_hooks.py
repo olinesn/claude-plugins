@@ -179,6 +179,77 @@ class Hooks(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "Stop")
         self.assertIn("a Stop hook has blocked the end of the turn 3 times", out["hookSpecificOutput"]["additionalContext"])
 
+    def reviewers_web_call(self, mode, query, names="", command=None):
+        """Run architect's web guard as hooks.json does, on a real event of a search the reviewer made, whose brief
+        says this mode, with this list of private names; or on this shell command in the search's place."""
+        root = os.path.join(ROOT, "plugins", "architect")
+        guards = [h["command"] for g in json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
+                  if all(re.fullmatch(g["matcher"], tool) for tool in ("WebSearch", "WebFetch", "Bash")) for h in g["hooks"]]
+        self.assertEqual(len(guards), 1)
+        real = os.path.join(root, "skills", "review", "scripts", "testdata", "web-guard")
+        project = tempfile.mkdtemp(dir=self.home)
+        with open(os.path.join(real, "event.json"), encoding="utf-8") as f:
+            event = json.load(f)
+        session, agent = event["session_id"], f"agent-{event['agent_id']}.jsonl"
+        event["transcript_path"] = os.path.join(project, session + ".jsonl")
+        event["tool_input"]["query"] = query
+        if command:
+            event.update(tool_name="Bash", tool_input={"command": command})
+        with open(os.path.join(real, session, "subagents", agent), encoding="utf-8") as f:
+            transcript = f.read()
+        self.assertIn("\\nMode: approach\\n", transcript)
+        os.makedirs(os.path.join(project, session, "subagents"))
+        with open(os.path.join(project, session, "subagents", agent), "w", encoding="utf-8") as f:
+            f.write(transcript.replace("\\nMode: approach\\n", f"\\nMode: {mode}\\n"))
+        listed = os.path.join(project, "names.txt")
+        with open(listed, "w", encoding="utf-8") as f:
+            f.write(names)
+        r = run(guards[0], root, self.home, json.dumps(event), PR_STANDARDS_PRIVATE_NAMES=listed,
+                CLAUDE_CONFIG_DIR=os.path.join(self.home, ".claude"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
+
+    def test_architects_reviewer_searches_the_web_only_in_an_approach_review(self):
+        query = "pytest tmp_path fixture documentation"
+        self.assertIsNone(self.reviewers_web_call("approach", query))
+        out = self.reviewers_web_call("standard", query)
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("approach reviews", out["permissionDecisionReason"])
+        with open(os.path.join(self.home, ".claude", "architect", "web-guard.log"), encoding="utf-8") as f:
+            self.assertEqual([ln.split(" ", 1)[1] for ln in f.read().splitlines()], ["mode a0000000000000001"])
+
+    def test_architects_guard_reads_the_reviewers_shell_commands_too(self):
+        def ruled(mode, command):
+            out = self.reviewers_web_call(mode, None, "quill feather\n", command)
+            return out and out["permissionDecision"]
+        for mode in ("standard", "approach"):  # a review of any kind may check a fact, and none may send a listed name
+            self.assertIsNone(ruled(mode, "curl -s https://docs.pytest.org | head"))
+            self.assertEqual(ruled(mode, "gh search repos 'quill feather'"), "deny")
+        self.assertIsNone(ruled("standard", "gh pr checks 12; grep -rn 'quill feather' ."))
+
+    def test_architects_web_guard_catches_every_name_pr_standards_does(self):
+        # each plugin is installed alone, so the guard has its own copy of pr-standards' matching: they mustn't drift
+        names = "# names\nQuill Feather => the lab\nlabquill\nZoë-Marsh # a person\nR&D box\nC++ rig\njane.doe\n"
+        texts = ["Quill Feather", "QUILLFEATHER's rig", "quill\u2014feather", "q_u*i`l~l feather", "lab\u200bquill",
+                 "labquill.local", "zoë\u00a0marsh", "r&d_box", "c++-rig", "Jane.Doe", "quill feather file format",
+                 "pytest tmp_path fixture documentation", "quill", "jane"]
+        listed = os.path.join(self.home, "names.txt")
+        with open(listed, "w", encoding="utf-8") as f:
+            f.write(names)
+        scripts = os.path.join(ROOT, "plugins", "pr-standards", "skills", "write", "scripts")
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import pr_check; "
+                "texts = json.loads(sys.stdin.buffer.read()); "
+                "print(json.dumps([any(rx.search(t) for rx, _, _ in pr_check.private_names()) for t in texts]))")
+        r = subprocess.run([sys.executable, "-c", code, scripts], input=json.dumps(texts), text=True, capture_output=True,
+                           env=dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=listed, HOME=self.home, USERPROFILE=self.home))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        theirs = json.loads(r.stdout)
+        self.assertEqual(theirs, [True] * 11 + [False] * 3)
+        ours = [self.reviewers_web_call("approach", t, names) for t in texts]
+        self.assertEqual([out is not None for out in ours], theirs)
+        for out in ours[:11]:
+            self.assertIn("something private", out["permissionDecisionReason"])
+
     def pr_standards_log(self):
         """What pr-standards logged, for a failure's message: it logs its own faults rather than fail the session."""
         log = os.path.join(self.home, ".pr-standards", "hook.log")

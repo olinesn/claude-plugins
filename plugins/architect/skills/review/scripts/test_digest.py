@@ -2513,6 +2513,61 @@ class BlindDigest(unittest.TestCase):
             out = self.digest(start + [entry("assistant", words, "2026-01-01T00:06:00Z", "m2")], "--max-chars", "150000")
             self.assertIn("executor responses at none", out)
 
+    def test_an_approach_report_is_a_review(self):
+        # its report opens with an Approach section and has no Verdict, which is how a report was told from other text
+        for line in ("**No change to the approach.**", "**The one change:** let the camera write the file itself."):
+            report = f"Digest: /tmp/d.md\n\n## Approach\n{line}\n- **The need:** x\n\n## Course corrections\n- **R1.C1** x"
+            section = f"{line}\n- **The need:** x"
+            start = [entry("user", "/architect:review approach", "2026-01-01T00:00:00Z"),
+                     review_call("t1", "2026-01-01T00:01:00Z", "m1")]
+            answer = entry("assistant", f"{section}\n\n**Executor response**\n- **R1.C1: adopt.** " + "x" * 3000 + " LAST WORD",
+                           "2026-01-01T00:06:00Z", "m2")
+            for came in ([finished("t1", "a1", report, "2026-01-01T00:05:00Z")],
+                         [delivered("t1", "a1", "2026-01-01T00:05:00Z"),
+                          handed_back("a1", report, "2026-01-01T00:05:01Z")]):
+                with self.subTest(line, came=len(came)):
+                    out = self.digest(start + came + [answer], "--max-chars", "150000")
+                    self.assertIn("this review is number 2", out)
+                    self.assertRegex(out, r"earlier architect reviews in this session: 1 \(kept whole.*reports at step \d+; "
+                                          r"executor responses at step \d+")
+                    self.assertIn(report.partition("\n\n")[2], out)
+                    self.assertIn("LAST WORD", out)
+
+    def test_the_approach_review_is_told_the_same_in_every_place(self):
+        skill, _ = self.skill_files()
+        with open(os.path.join(HERE, "..", "approach-review.md"), encoding="utf-8") as f:
+            mode = f.read()
+        with open(os.path.join(PLUGINS, "architect", "agents", "architect.md"), encoding="utf-8") as f:
+            rubric = f.read()
+        # the session is sent to the mode's file by the skill, and the reviewer by its rubric
+        self.assertIn('cat "${CLAUDE_SKILL_DIR}/approach-review.md"', skill)
+        self.assertIn("first read `approach-review.md`, one folder above the digest script", rubric)
+        self.assertNotIn("${", mode)
+        # the brief's Mode line is the one the web guard lets through, and runs on standard's model and effort
+        sys.path.insert(0, HERE)
+        import web_guard
+        brief = re.search(r"```\n(  Working directory:.*?)\n  ```", mode, re.S).group(1).replace("\n  ", "\n").strip()
+        self.assertEqual(web_guard.MODE.search(brief).group(1), "approach")
+        standard = re.search(r'\| standard \|[^|]*\| (`model: "\w+"`, `effort: "\w+"`) \|', skill).group(1)
+        self.assertIn(f"**Step 2, the reviewer:** {standard}.", mode)
+        self.assertRegex(skill, r"\| approach \|[^|]*\| standard's \|")
+        # its two opening lines are what the digest knows a report by
+        d = import_path("digest_for_marks", DIGEST)
+        for line in ("**The one change:** x", "**No change to the approach.**"):
+            self.assertIn(line.removesuffix(" x") if sys.version_info >= (3, 9) else line[:20], mode)
+            self.assertTrue(d.is_report(line))
+        # it is offered, never started by a session itself: the same in the start of a session, the skill's description
+        # and the mode's own file (a test on 18 past decisions, 23 December 2026, is why)
+        with open(SESSION_START, encoding="utf-8") as f:
+            start = f.read()
+        said = re.search(r"^description: (.*)$", skill, re.M).group(1)
+        for text in (start, said, mode):
+            self.assertRegex(text, r"without running it|never start it yourself")
+            self.assertRegex(text, r"(?i)choose between ways of solving something new, or propos")
+            self.assertNotRegex(text, r"(?i)without asking")
+        # what a session's app and claude.ai show of a skill's description ends at 1,024 characters
+        self.assertLessEqual(len(said), 1024)
+
     def test_the_skill_gives_every_call_of_a_review_its_id(self):
         # in deep-and-audit.md, which holds the steps only those two modes have
         skill, more = self.skill_files()
@@ -2820,7 +2875,7 @@ class SessionStartTextTest(unittest.TestCase):
         self.assertIn("/architect:review", text)
         self.assertIn("going around the same problem two or three times, or when a loopguard note says you are in "
                       "a loop", text)
-        self.assertLess(len(text), 600)  # it is in every session's context
+        self.assertLess(len(text), 800)  # it is in every session's context
         # the words the session sees from loopguard: its note starts "loopguard:" and says it is a loop
         sys.path.insert(0, LOOPGUARD_DIR)
         try:

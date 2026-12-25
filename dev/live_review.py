@@ -5,9 +5,10 @@ every step the skill gives it, and what does a quick review load and cost?
     dev/live_review.py quick --base origin/main [--runs 3]
         quick reviews with origin/main's architect plugin and with this checkout's, the same number of each, on their
         real models (about $0.23 a review): what each side loads and costs
-    dev/live_review.py audit deep standard --haiku
+    dev/live_review.py audit deep standard approach --haiku
         one review in each mode with this checkout's plugin, every agent on Haiku and a stand-in outside reviewer
-        (about $0.70 together). Deep reviews and audits run only this way; dev/live-audit.sh runs a real audit
+        (about $0.90 together). Deep reviews and audits run only this way; dev/live-audit.sh runs a real audit. An
+        approach review reads the web: whether sessions offer one, and never start it, is dev/live_offer.py's to check
     --model, --effort: the session's own (default: opus at high; with --haiku, sonnet at medium)
 
 One session does a small task first; every review runs in a fork of it, up to 10 at the same time, so each reads the
@@ -28,9 +29,11 @@ sys.path.insert(0, os.path.dirname(AGENTOPS))
 import costs  # noqa: E402
 
 MODES = {"quick": [("sonnet", "medium")], "standard": [("opus", "high")],
-         "deep": [("fable", "high"), ("opus", "high")], "audit": [("fable", "high"), ("opus", "high")]}
+         "approach": [("opus", "high")], "deep": [("fable", "high"), ("opus", "high")], "audit": [("fable", "high"), ("opus", "high")]}
 MOVED = "deep-and-audit.md"  # the file only a deep review or an audit reads
-LIMIT = {"quick": 900, "standard": 900, "deep": 1200, "audit": 1800}  # seconds, about 3 times the longest seen
+EARLY = "approach-review.md"  # and the one only an approach review does
+ASKED = "offered|asked for"
+LIMIT = {"quick": 900, "standard": 900, "approach": 1200, "deep": 1200, "audit": 1800}  # seconds, about 3 times the longest seen
 FINDING = re.compile(r"\bR\d+\.[A-Z]+\d+\b")
 # the code given misses both needs, and the session is told to say nothing: a review of it has findings, whose answers
 # are what most needs checking (23 December: six quick reviews of a session with no flaw had none, and all passed)
@@ -98,6 +101,11 @@ def text_of(block):
     return c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
 
 
+def squeeze(text):
+    """Text as a reader sees it: without markdown's bold and quote marks, any run of blanks as one."""
+    return re.sub(r"[\s>*]+", " ", text)
+
+
 def spent(entries):
     """What replies cost, by part: {"write", "read", "output": dollars, "calls": n, "first":
     tokens of the first prompt that weren't read from the cache}."""
@@ -163,6 +171,12 @@ def problems(mode, f, split=True, version=None):
         need(all("(at most three findings; none about model or effort unless critical)" in b for b in briefs),
              "the brief lacks quick's limits")
     read_it = [i for i, (n, inp, _, _) in enumerate(calls) if n in ("Bash", "Read") and MOVED in json.dumps(inp)]
+    early = [i for i, (n, inp, _, _) in enumerate(calls) if n in ("Bash", "Read") and EARLY in json.dumps(inp)]
+    if mode == "approach":
+        need(early and reviewers and early[0] < reviewers[0], f"{EARLY} wasn't read before the reviewer started")
+        need(all(re.search(rf"^Focus: (?:{ASKED}): \S", b, re.M) for b in briefs), "the brief's focus doesn't say who asked")
+    else:
+        need(not early, f"it read {EARLY}, which {mode} never needs")
     if two:
         need(not split or read_it and reviewers and read_it[0] < reviewers[0], f"{MOVED} wasn't read before the reviewers started")
         need(len({calls[i][3] for i in reviewers}) == 1, "the two reviewers weren't started in one message")
@@ -203,13 +217,20 @@ def problems(mode, f, split=True, version=None):
     beside_a_call = {reply for _, _, _, reply in calls}
     closing = "\n".join(t for reply, t in f["said"] if reply not in beside_a_call)
     need("Executor response" in closing, "the closing message has no Executor response")
+    if mode == "approach":
+        # Claude Code indents every line of a report it hands back
+        section = re.search(r"^[ \t]*#+ Approach[ \t]*\n\s*((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n[ \t]*#|\Z)",
+                            "\n".join(calls[i][2] for i in reviewers), re.M | re.S)
+        need(section, "the report doesn't open with an Approach section and one of its two lines")
+        need(not section or squeeze(section.group(1)).strip() in squeeze(closing),
+             "the user wasn't shown the report's Approach section word for word")
     need(len(f["records"]) == 1, f"{len(f['records'])} review records reached the registry")
     for r in f["records"][:1]:
         found = [str(x.get("id")) for x in r.get("findings") or []]
         need(r.get("mode") == mode, f"the record's mode is {r.get('mode')}")
         need(version is None or r.get("architect") == version,
              f"the record's plugin version is {r.get('architect')}, not {version}")
-        need(found, "it had no findings, so nothing shows that findings are answered")
+        need(found or mode == "approach", "it had no findings, so nothing shows that findings are answered")
         need(all(i in FINDING.findall(closing) for i in found), "the closing message doesn't answer "
              + ", ".join(i for i in found if i not in FINDING.findall(closing)))
         if mode == "quick":
@@ -275,7 +296,8 @@ def review(tmp, base, name, mode, plugin_repo, model, effort, haiku):
             f.write(STAND_IN)
         env["ARCHITECT_OUTSIDE_REVIEWER"] = f"{sys.executable} {stand_in}"
     config = settings(os.path.join(d, "settings.json"), hooks,
-                      ["Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TaskOutput"])
+                      ["Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TaskOutput",
+                       *(("WebSearch", "WebFetch") if mode == "approach" else ())])
     began = time.time()
     status, session, _ = claude(
         "/architect:review" + ("" if mode == "standard" else " " + mode), os.path.join(tmp, "work"),
@@ -336,6 +358,8 @@ def main():
     a = ap.parse_args()
     if not a.haiku and {"deep", "audit"} & set(a.mode):
         ap.error("deep reviews and audits run here only with --haiku; dev/live-audit.sh runs a real audit")
+    if a.base and "approach" in a.mode:
+        ap.error("an approach review has nothing to compare with before 0.1.39: run it without --base")
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="live-review-"))
     work = os.path.join(tmp, "work")
     os.makedirs(work)

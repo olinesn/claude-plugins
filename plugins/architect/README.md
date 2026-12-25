@@ -17,6 +17,7 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 /architect:review
 /architect:review the retry design
 /architect:review quick
+/architect:review approach how the readings get into the database
 /architect:review deep the migration plan
 /architect:review audit
 /architect:retro
@@ -29,6 +30,7 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 |---|---|---|
 | quick | a routine checkpoint: a short digest, at most three findings | Sonnet 5.6 at Medium |
 | standard | most reviews (no mode word) | Opus 5.6 at High |
+| approach | a way just chosen for something new, before it is built on: is a better way already known? | Opus 5.6 at High, with the web |
 | deep | a plan that is costly to undo, or work that went wrong | Fable 5.2 at High, with a second opinion from Opus 5.6 at High; findings both raise are the most reliable |
 | audit | only when you ask for one: a check of the session's work and of both deep reviewers' | Deep's two reviewers (and the outside opinion, where it's on), then an arbiter on Fable 5.2 at Extra |
 
@@ -37,6 +39,32 @@ An outside reviewer for agent sessions. Partway through a task, or at the end of
 **What an audit costs.** Three real audits on 19 December 2026 used, at API list prices, $7.47, $9.51 and $10.01 for their three agents: the Fable reviewer $2.79, $4.52 and $3.66, the Opus reviewer $1.03, $1.32 and $1.29, the arbiter $3.65, $3.67 and $5.06. They took 13.5 to 18 minutes. A fourth, on 23 December, of a session of over 900 steps, used $12.92 for its agents ($5.00, $2.27 and $5.65) and $17.58 with the session's own turns around it, in 23 minutes. On a subscription plan this comes out of the plan's usage limits, not a bill, so compare it with a standard review, one Opus reviewer: an audit uses about seven times as much, and nearly twice a deep review (its two reviewers). The record's length moves the cost less than you might expect: the third audit's arbiter read 1,059 steps (341,000 characters), five times the second's, and cost $1.39 more; the reviewers search the record more than they read it whole, and cost about the same. (The second audit's fork held only what came after a compaction, 66 steps; forks now bring in the record before it.) The session's own turns around it, relaying the report and answering its findings, come on top and grow with the session's length. `dev/live-audit.sh` prints these figures for a run.
 
 The arbiter can only read, and only what keeps it blind: it has Read, Grep and Glob and no shell, and a hook (`blind_check.py`) refuses it the session's transcripts, the agents' outputs and any digest but the one the session wrote for it, so it can't find out which model wrote which report. It compares paths by the folders they are on disk, so another spelling of the config folder (`~/.CLAUDE`, `/System/Volumes/Data/…`) or a `projects/` that is a link to another disk is refused too, and from a session started in your home folder it can't search inside `projects/`. Every call of a deep review or an audit carries the review's id (`Review id:` in each brief, `--review` for the scripts), and the digest groups reports by it: a reviewer started again stays in its audit, and another review, before or after, stays out of it, whatever their descriptions or timing. Sessions from before 0.1.35 have no ids, so for them the digest still works out the groups from the order of the calls. `--arbiter` refuses an id it doesn't find, or one that more than two reviewers' reports carry. The digest keeps each report whole when it quotes `<usage>` or `</result>`, and hides a compaction's summary written while the reviewers worked. It hides every reviewer's call (model, effort, brief, description, agent id) and subagent line, in whichever review the digest counts it, so a miscounted rerun can't name a model; earlier reviews' reports stay, unattributed, to follow up. It hides what the session wrote, and any later review's report, from the audit's first reviewer call to the end of the record, so an arbiter run again, after one that failed or one that reported, doesn't read the session's words about the reports (the session knows which came from which call). `--arbiter` writes nothing when it finds fewer than two reviewers' reports, and `--reports <id>,<id>` names the two calls where it counted a reviewer run again as a review of its own; `--audit-key` names the reports the latest `--arbiter` run judged, by the same `--reports`, so the letters agree. The outside opinion's report comes between two lines that name the review's id, so one sent to the background is judged where the session read those lines, and a command that only looks at its output file (`ls`, `tail`) is no report; never read, it is left out, and `--arbiter` says so. Once the session has seen the answer key (`--audit-key`'s output, in any tool's result), the blindness is over: if the arbiter is run again after that, its digest says at the top that the audit is no longer blind, the arbiter says so in its report, and `--audit-key` tells the session to record the audit without grades, so `/architect:retro` doesn't compare the models on it. What that costs: it can't run `git` or `gh`, so a finding that rests on git history or on a pull request's state is marked unverifiable unless the digest shows it (the reviewers, who have a shell, usually quote what they ran). The record keeps each reviewer's grades, and `/architect:retro` compares the models across audits, to tell whether deep's second reviewer earns its cost.
+
+**The approach review: early, when you ask for it.** The other modes look at work in progress or done. This one looks at a way of solving something new before much is built on it, because changing course is cheapest then. You type it, or take up a session's offer: sessions offer it when they ask you to choose between ways of solving something new, or propose one. They never start it by themselves.
+
+**How good it is,** measured on 23 December 2026 on past decisions, each session's record cut at the moment a way was chosen:
+
+| | Decisions it was designed on | Decisions it wasn't |
+|---|---|---|
+| Said "no change" where the way had held | 5 of 6 | 5 of 6 |
+| Named the way that later worked, where the first one hadn't | 2 of 4 | 1 of 12 |
+
+None of those 12 was a case where the better way was already known elsewhere: in a manual, another project or a published method. Of the 4 it was designed on, 3 were, and it got 2 of them. So finding what others already know is what it may be good at, and that is not shown yet on new decisions.
+
+Take **No change to the approach.** as mild support, and **The one change:** as an idea worth a cheap test, not as the answer. Two scorers called the change it proposed plausible in 7 of the 11 it didn't get. A run cost about $1.35 and 3 minutes.
+
+The reviewer writes down the need without the chosen way, then looks for a better way, nearest first: the session's own record, your earlier work on this machine (notes, memory, other checkouts; read locally, sent nowhere), the manuals of the tools the way leans on (the index first, then at most 30 pages), and at most 5 web searches. Its report opens with a section called Approach, whose first line is **The one change:** in one sentence, or **No change to the approach.** The session shows you that section word for word before it asks you to choose anything. `skills/review/approach-review.md` has all of it.
+
+**What it may send out.** The search guard, a hook, refuses names on your lists; it is not a promise that nothing private leaves. It reads the reviewer's web searches, page addresses and shell commands that search or fetch (`curl`, `wget`, `gh search`), and refuses any that hold one of the names below, in every review. Web searches and pages are for approach reviews only; `curl` and `gh search` work in all of them, because reviewers check facts with them. The names:
+
+- a name in `~/.claude/private-names.txt`, the list pr-standards uses;
+- a name in `~/.claude/architect/search-names.txt`, a second list for names that are fine in a pull request and not in a search, such as your projects, machines and accounts: one per line, `#` for a comment, counted as whole words;
+- the owner or the name of the repository the session is in;
+- this machine's user or host name.
+
+Only the text of a command can be read for names. So a search or a fetch (`curl`, `wget`, `gh search`, a search through `gh api`) may send only what is written in it: words and addresses typed out, also in a loop or a variable that the same command sets, and counts or times (`$(date +%s)`). Anything else is refused: a file (`curl -d @notes.md`), another command's output (`$(cat notes.md)`), what the shell fills in (`$HOME`, `*`), an option the guard doesn't know, and a script in the command that opens an address.
+
+It can't catch a name on no list, a private project described in ordinary words, a name that is misspelt, encoded or split over two calls, or another way out than a search or a fetch: a script file, a program that connects by itself (`ssh`, `git push`), or `gh`'s other commands, `gh issue list --search` and `gh gist create` included. It keeps an honest reviewer from sending a name by mistake; it is no sandbox. A session in a fork of a public tool can't search for that tool by name. Each refusal is a line in `~/.claude/architect/web-guard.log`, without the name.
 
 **An outside opinion (off by default).** Deep reviews and audits can also ask a model from outside Claude: an open-weight model on your own machine, or another provider's, through its command-line tool. It's off unless you turn it on, per machine: put one line in `~/.claude/architect-outside-reviewer`, or set `ARCHITECT_OUTSIDE_REVIEWER`, in one of three forms:
 
@@ -73,7 +101,7 @@ What the architect checks besides speed and blind spots:
 - **Facts.** Each finding that rests on a checkable fact says whether the architect checked it or is inferring.
 - **Lessons.** A lesson "for next time" counts only once it is written where a later session will read it.
 
-The skill also tells the working agent to suggest a review at three points: as a choice when asking the user to approve a plan, after going around the same problem two or three times (a note from the loopguard plugin saying the session is in a loop counts), and before marking a pull request ready or asking for a merge (not after it is merged).
+The skill also tells the working agent to suggest a review at four points: as a choice when asking the user to approve a plan, an approach review when it asks the user to choose between ways of solving something new or proposes one, after going around the same problem two or three times (a note from the loopguard plugin saying the session is in a loop counts), and before marking a pull request ready or asking for a merge (not after it is merged).
 
 In a cloud session the plugin must be installed by the environment's setup script. Without it, `/architect:review` says the plugin is missing rather than improvising a reviewer.
 
@@ -85,7 +113,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 
 | Path | What it is |
 |---|---|
-| `hooks/session-start.md` | The rule every session is given at start: when to offer a review |
+| `hooks/session-start.md` | The rule every session is given at start: when to offer a review, and which kind |
 | `skills/review/scripts/answer_check.py` | The hooks that hold a review's record until each finding has an answer by id in the session's own messages (its text and status updates, not its reasoning), naming any other commands the refusal stopped, and save a held record (a report counts only where one arrives, not in a file read; a command that only mentions a recording command, in a commit message, an `echo`, a grep pattern or a script it writes and doesn't run, isn't held); at the end of the turn, a Stop hook records held reviews in the order they were saved, once the session's messages answer every id, and commits the registry (and pushes it, in a cloud session); a record agentops refuses only because the machine has no registry stays saved, without a word, until a later turn's end finds one |
 | `skills/review/scripts/compare_holds.py` | For changing `answer_check.py`: which past Bash commands that name the recording two versions of it would hold (`origin/main`'s against the checkout's, over `~/.claude/projects`), with each command whose hold changes |
 | `skills/review/scripts/compare_digests.py` | For changing `digest.py`: how two versions of it (`origin/main`'s against the checkout's) number the reviews, write an audit arbiter's digest and give the audit's key, over every session under `~/.claude/projects` that started a reviewer. Prints counts and hashed ids, never a transcript's text |
@@ -97,6 +125,8 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `skills/retro/scripts/loops.py` | The retro's reader of loopguard's loop events in the registry |
 | `skills/review/SKILL.md` | The `/architect:review` command: every step of a quick or standard review. It is loaded whole each time the skill is called, so what only deep reviews and audits need is in the next file |
 | `skills/review/deep-and-audit.md` | The steps deep reviews and audits add: the header, the review's id, the second and outside opinions, the arbiter, the answer key and the grades. Sessions read it in those two modes only |
+| `skills/review/approach-review.md` | The approach review: what the session does in it, the reviewer's order of work, and how its report opens. Read only in that mode |
+| `skills/review/scripts/web_guard.py` | The hook on what the reviewer sends out: web tools in approach reviews only, shell commands that search or fetch in any, and never with a name on your lists |
 | `skills/review/model-guide.md` | Starting points for model and effort in each phase of the work, and what a switch trades |
 | `skills/review/scripts/outside_opinion.py` | The opt-in outside opinion for deep reviews and audits: a local Ollama or OpenAI-compatible server, or a command; prints `off` unless this machine names one |
 | `skills/review/scripts/digest.py` | Condenses a `.jsonl` transcript into a numbered timeline. It adds timing gaps, repeated-call flags, error counts and optional subagent transcripts, keeps earlier architect reviews whole (`REVIEW` steps), counts an audit's reviewers and arbiter as one review, reports the model and effort of the session and each subagent, their tokens and list-price cost (a dated price table, `PRICES`) and prompt sizes, and caps the size. `--arbiter` writes the arbiter's blind view (`--reports` names the calls whose reports it judges); `--audit-key` says which model was Reviewer A and which B |
@@ -110,7 +140,7 @@ python3 skills/review/scripts/digest.py ~/.claude/projects/<slug>/<session>.json
 ## Notes
 
 - The transcript does not store the agent's private reasoning. The digest shows the agent's status updates (what the app shows the person while it works) as AGENT steps. The architect judges each decision by what the agent did and what it said, and it flags decisions with no stated reason as implicit.
-- The architect has Bash so that it can inspect diffs and files. It is told to stay read-only, but nothing enforces that. The arbiter has no shell.
+- The architect has Bash so that it can inspect diffs and files. It is told to stay read-only, but nothing enforces that. Its web tools work in approach reviews only, and nothing it searches or fetches may hold a name on your lists (`web_guard.py`). The arbiter has no shell.
 - It runs on `model: opus` at `effort: high`. Change these in `agents/architect.md` for cheaper, faster reviews.
 
 ## License
