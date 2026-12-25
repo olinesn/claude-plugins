@@ -200,14 +200,14 @@ class Branches(Case):
         {"name": "Agents:`rm`", "target": {"committedDate": "2026-12-23T00:00:00Z"}},
         {"name": "old", "target": {}}]}}}}
 
-    def copied(self, given, answer=None, status=0):
+    def copied(self, given, answer=None, status=0, n=""):
         """copies() of a made-up project on GitHub, which is a folder here: (what it printed, its entry in run.json, its files)."""
-        theirs = self.project("theirs", {"b": "main"})
+        theirs = self.project(f"theirs{n}", {"b": "main"})
         self.git(theirs, "checkout", "-q", "-b", "av1-playback")
-        self.write("theirs/b", "newer")
+        self.write(f"theirs{n}/b", "newer")
         self.git(theirs, "commit", "-qam", "two")
         self.git(theirs, "checkout", "-q", "main")
-        run, _, _ = self.prepared(self.project("mine", {"a": "a"}))
+        run, _, _ = self.prepared(self.project(f"mine{n}", {"a": "a"}))
         real, asked = subprocess.run, []
 
         def ran(args, **kw):
@@ -240,12 +240,10 @@ class Branches(Case):
     def test_without_an_answer_the_copy_is_still_made(self):
         for n, (answer, status) in enumerate((({}, 1), ({"data": {"repository": None}}, 0))):
             with self.subTest(n):
-                out, entry, text = self.copied("o/r", answer or None, status)
+                out, entry, text = self.copied("o/r", answer or None, status, n)
                 self.assertEqual(text, "main")
                 self.assertIn("which branches it has isn't known", out)
                 self.assertNotIn("branch", entry)
-            shutil.rmtree(os.path.join(self.tmp, "theirs"))
-            shutil.rmtree(os.path.join(self.tmp, "mine"))
 
 
 class Skill(unittest.TestCase):
