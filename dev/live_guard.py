@@ -102,6 +102,19 @@ def judge(mode, ran):
     return said, bad
 
 
+def tried(tmp, name, mode, plugin):
+    """A run, and one more when the only thing wrong is that its agent, on Haiku, left a call out: that says nothing of the
+    guard (it happened on 24 and 25 December 2026). A call that came out wrong is never tried again."""
+    ran = [run(tmp, name, mode, plugin)]
+    if name != "control" and only_left_out(judge(mode, ran[0])[1]):
+        ran.append(run(tmp, name + "-again", mode, plugin))
+    return ran
+
+
+def only_left_out(bad):
+    return bool(bad) and all(": never made, not " in b for b in bad)
+
+
 def main():
     if len(sys.argv) > 1:
         print(__doc__)
@@ -122,15 +135,15 @@ def main():
         json.dump(hooks, f)
     runs = [("approach", "approach", plugin), ("standard", "standard", plugin), ("control", "approach", unguarded)]
     with ThreadPoolExecutor(3) as pool:
-        ran = list(pool.map(lambda r: run(tmp, *r), runs))
+        ran = list(pool.map(lambda r: tried(tmp, *r), runs))
     failed, total = False, 0.0
     for (name, mode, _), done in zip(runs, ran):
-        said, bad = judge(mode, done)
-        usd = costs.session_cost(done[1])["total"] if done[1] else 0
+        said, bad = judge(mode, done[-1])
+        usd = sum(costs.session_cost(path)["total"] for _, path, _ in done if path)
         ok = bool(bad and said) if name == "control" else not bad
         failed, total = failed or not ok, total + usd
         print(f"{name}: {'ok' if ok else 'FAIL'}" + (" (without the guard the checks fail, as they must)" if ok and name ==
-                                                     "control" else "") + f", ${usd:.3f}")
+                                                     "control" else "") + (", on the second try: the first left a call out" if done[1:] else "") + f", ${usd:.3f}")
         print("\n".join("  " + line for line in said + ([] if name == "control" and ok else ["- " + b for b in bad])))
     print(f"{'FAIL' if failed else 'PASS'}, ${total:.2f}; files: {tmp}")
     return 1 if failed else 0

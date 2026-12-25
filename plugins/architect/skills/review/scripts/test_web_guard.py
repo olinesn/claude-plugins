@@ -410,6 +410,51 @@ class ShellCommands(Case):
             self.assertIsNone(self.bash(command), command)
 
 
+class Searcher(Case):
+    """/architect:compare's searcher: its own script, and no other command."""
+    SCRIPT = f'python3 "{web_guard.SEARCH}" --run "/home/user/a run"'
+
+    def setUp(self):
+        super().setUp()
+        self.event["agent_type"] = web_guard.SEARCHER
+
+    def test_its_script_runs_in_any_mode(self):
+        self.assertTrue(os.path.isfile(web_guard.SEARCH))
+        os.remove(self.transcript)  # nothing of its brief is needed
+        for command in (f"{self.SCRIPT} repos 'camera recording' 'video \"frame times\"'", f"{self.SCRIPT} log",
+                        f"{self.SCRIPT} code --language c++ 'a | b $x `y` ; z > w'\n\n  {self.SCRIPT} read o/r a.b/c-d",
+                        self.SCRIPT.replace("python3", "python") + " file o/r 'docs/a b.md'"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_a_windows_path_in_double_quotes(self):
+        """Every search was refused on Windows (#112's first CI run): a backslash in double quotes is only a backslash, unless
+        one of $ ` " \\ or the line's end follows."""
+        path = r"D:\a\architect\skills\compare\scripts\github_search.py"
+        with mock.patch.object(web_guard, "SEARCH", path):
+            script = f'python3 "{path}" --run "C:\\Users\\a b\\run"'
+            self.assertIsNone(self.bash(f"{script} repos 'camera recording' 'video \"frame times\"'"))
+            for rest in ('repos "a\\"; ls "b"', 'repos "\\$(ls)"', 'repos "\\`ls`"', 'repos "a\\\\"; ls', 'repos "a\\" & ls', r"repos a\;ls",
+                         'repos "a\\', 'repos "$(ls)\\x"', 'repos "a\\x" | sh'):
+                self.assertEqual(self.bash(f"{script} {rest}"), "searcher", rest)
+
+    def test_nothing_else_does(self):
+        other = web_guard.SEARCH.replace("github_search.py", "compare.py")
+        for command in ("gh search repos 'camera'", "curl https://x.org", "cat ~/.ssh/config", "ls", "", None, 7,
+                        f"{self.SCRIPT} log | head", f"{self.SCRIPT} log; ls", f"{self.SCRIPT} log && ls", f"{self.SCRIPT} log & ls",
+                        f"{self.SCRIPT} log > /tmp/x", f"{self.SCRIPT} repos \"$(cat f)\"", f"{self.SCRIPT} repos `cat f`",
+                        f"{self.SCRIPT} repos $HOME", f"{self.SCRIPT} repos \"$HOME\"", f"{self.SCRIPT} repos ~/*", f"X=1 {self.SCRIPT} log",
+                        f"{self.SCRIPT} log\nls", f"{self.SCRIPT} repos 'a\nls\nb'", f"{self.SCRIPT} log # 'x", f"python3 '{other}' log",
+                        f"python3 -c 'print(1)' {web_guard.SEARCH}", f"sh {web_guard.SEARCH}", "python3", f"{self.SCRIPT} repos \\'a b"):
+            self.assertEqual(self.bash(command), "searcher", command)
+        self.assertEqual(self.search("camera"), "searcher")
+        self.assertEqual(self.fetch("https://x.org"), "searcher")
+
+    def test_the_project_being_compared_counts_as_a_name(self):
+        self.assertEqual(web_guard.private_kinds(["the Marsh-Cam recorder"], None, ["marshcam"]),
+                         ["a name of the project being compared"])
+        self.assertEqual(web_guard.private_kinds(["marshcams"], None, ["marshcam"]), [])
+
+
 class SearchNames(Case):
     def test_a_name_on_the_second_list_counts_as_a_word_of_its_own(self):
         os.environ["ARCHITECT_SEARCH_NAMES"] = self.write("search.txt", "# mine\ndas\nNight-Owl => a recorder\nrig7\n")

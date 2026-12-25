@@ -33,6 +33,9 @@ sends is written out, or in a variable or a loop set in the same command from su
 (`$(date +%s)`). `$HOME`, `$(cat notes.md)`, `cat urls | xargs curl`, an option that can send a file or data (-d, -F, -T,
 -K), one it doesn't know, and code given in the command that opens an address are refused: `curl` does.
 
+/architect:compare's searcher (architect:searcher) may run that skill's search script and nothing else: the script checks
+the names itself, and the searcher reads what strangers wrote.
+
 Any call from the session itself or another agent gets no answer, so it goes on as usual. So does an event this can't
 read. Each refusal adds a line to ~/.claude/architect/web-guard.log: the time, the rule and the agent's id, never the
 name, the query or the address; the reason given to the reviewer doesn't hold them either.
@@ -45,12 +48,14 @@ tell it what not to send.
 
 Usage (from hooks.json): web_guard.py, with the hook's JSON on standard input.
 """
-import codecs, getpass, html, json, os, re, socket, subprocess, sys, time, unicodedata
+import codecs, getpass, html, json, os, re, shlex, socket, subprocess, sys, time, unicodedata
 from urllib.parse import unquote
 
 # not a bare "architect": this hook runs only where the plugin is installed, and there the reviewer has the prefix, so a
 # bare one is somebody's own agent, whose searches are theirs
 REVIEWER = "architect:architect"
+SEARCHER = "architect:searcher"  # /architect:compare's
+SEARCH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "compare", "scripts", "github_search.py")
 WEB_TOOLS = ("WebSearch", "WebFetch")
 MODE = re.compile(r"^Mode:[ \t]*([\w-]*)", re.M)
 # as in pr-standards' pr_check.py (each plugin is installed alone, so this is a copy): what may stand between any two
@@ -170,8 +175,9 @@ def forms(text):
     return [fold(t) for t in out + [t.replace("+", " ") for t in out]]
 
 
-def private_kinds(texts, cwd=None):
-    """What kinds of private name these texts hold, in plain words; never the names themselves."""
+def private_kinds(texts, cwd=None, project=()):
+    """What kinds of private name these texts hold, in plain words; never the names themselves. project: the names of a
+    project being compared (../../compare/scripts/), which count as the repository's do."""
     read = [form for t in texts for form in forms(t)]
     home = os.path.join(os.path.expanduser("~"), ".claude")
     private = listed_names("PR_STANDARDS_PRIVATE_NAMES", os.path.join(home, "private-names.txt"), "private names")
@@ -180,6 +186,7 @@ def private_kinds(texts, cwd=None):
     names = [("a name on the owner's private list", n, False) for n in private]
     names += [("a name on the owner's list of names to keep out of searches", n, True) for n in unsaid]
     names += [("the current repository's owner or name", n, True) for n in repository_names(cwd)]
+    names += [("a name of the project being compared", n, True) for n in project]
     # a machine's name of 1 to 3 letters inside longer words would refuse nearly every search
     names += [(what, n, len(re.sub(r"[\W_]+", "", n)) < 4) for what, n in machine_names()]
     kinds = []
@@ -466,6 +473,23 @@ def sends(cmd, shell):
     return False
 
 
+def only_searches(command):
+    """Whether each line of a command runs /architect:compare's search script and nothing else. The searcher reads what
+    strangers wrote, so it gets no shell: that script checks what it sends, and reads nothing of this machine."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    for line in command.strip().splitlines():
+        # outside quotes nothing that the shell reads as more than a word; inside double ones nothing it replaces (a
+        # backslash there is only one, as in a Windows path, unless $ ` " \ or the line's end follows)
+        if not re.fullmatch(r"[\w \t./:=@%+,-]*", re.sub(r"""'[^']*'|"(?:[^"$`\\!]|\\(?=[^"$`\\!]))*\"""", "", line)):
+            return False
+        words = shlex.split(line)
+        if words and not (len(words) > 1 and re.fullmatch(r"python3?|py", words[0])
+                          and os.path.realpath(words[1]) == os.path.realpath(SEARCH)):
+            return False
+    return True
+
+
 # ---------------------------------------------------------------- the reviewer's mode
 
 def brief(event, sleep=time.sleep):
@@ -512,9 +536,13 @@ def strings(value):
 
 def refusal(event, sleep=time.sleep):
     """(rule for the log, reason for the reviewer) when this call may not go out, else None."""
+    tool, given = event.get("tool_name"), event.get("tool_input")
+    if event.get("agent_type") == SEARCHER and (tool in WEB_TOOLS or tool == "Bash"):
+        return None if tool == "Bash" and isinstance(given, dict) and only_searches(given.get("command")) else (
+            "searcher", "Refused: you can run only the search command of your brief, with its arguments in single quotes: no "
+                        "other program, no pipe, no redirection, no variable. Several searches can stand on lines of their own.")
     if event.get("agent_type") != REVIEWER:
         return None
-    tool, given = event.get("tool_name"), event.get("tool_input")
     by_shell = tool == "Bash"
     if by_shell:
         given = given.get("command") if isinstance(given, dict) else None  # its description isn't sent
