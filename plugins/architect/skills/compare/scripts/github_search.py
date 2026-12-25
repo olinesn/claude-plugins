@@ -13,7 +13,8 @@ Each QUERY is one search, quoted as a whole: 'camera trigger "dropped frames"'. 
 double quotes are one phrase. At most 6 queries or 8 repositories in one call.
 
 DIR is the run's folder, made by `compare.py prepare`. This script:
-- refuses a query that holds a name on the owner's lists, the compared project's, this repository's or this machine's
+- refuses a query, a language or a file's path that holds a name on the owner's lists, the compared project's, this
+  repository's or this machine's
   (review/scripts/web_guard.py has the rules), and never prints which word it was;
 - reads only repositories that a search of this run turned up, or that such a one is related to;
 - leaves the compared project itself, its forks and private repositories out of the results;
@@ -108,8 +109,9 @@ class Run:
 
     # ------------------------------------------------------------ the commands
 
-    def search(self, kind, query, options):
-        self.allowed([query])
+    def search(self, kind, query, options, given=()):
+        """given: what else the searcher wrote for this search, as it wrote it."""
+        self.allowed([query, *given])
         try:
             words = shlex.split(query)
         except ValueError:  # an apostrophe
@@ -193,7 +195,8 @@ class Run:
     def file(self, repo, path, chars):
         self.need_seen([repo])
         if not re.fullmatch(r"[\w./ @+-]+", path) or ".." in path.split("/") or path.startswith("/"):
-            raise Failed(f"{path}: not a path in a repository")
+            raise Failed("that is not a path in a repository")
+        self.allowed([path])
         given = json.loads(self.call("core", "api", f"repos/{repo}/contents/{path.replace(' ', '%20')}"))
         self.record("file", f"{repo} {path}", [repo], results=1)
         if isinstance(given, list):
@@ -247,11 +250,11 @@ def main(argv=None, sleep=time.sleep, now=time.time):
     if a.what == "repos":
         # a topic is one word with dashes: every word of the query must be one of the repository's topics
         jobs = [lambda q=q: run.search("repos", " ".join(f"topic:{w}" for w in q.split()) if a.topic else q,
-                                       ["--match=readme"] if a.readme else []) for q in a.query]
+                                       ["--match=readme"] if a.readme else [], [q]) for q in a.query]
     elif a.what == "code":
         if a.language and not re.fullmatch(r"[\w+# -]+", a.language):
             ap.error("--language is a language's name")
-        jobs = [lambda q=q: run.search("code", q, [f"--language={a.language}"] if a.language else []) for q in a.query]
+        jobs = [lambda q=q: run.search("code", q, [f"--language={a.language}"] if a.language else [], [a.language or ""]) for q in a.query]
     elif a.what == "read":
         jobs = [lambda: run.read(list(dict.fromkeys(a.repo)), min(a.chars, 8000))]
     elif a.what == "owner":

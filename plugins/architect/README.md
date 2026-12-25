@@ -121,7 +121,7 @@ Another project often has your goal and chose differently somewhere. Setting the
 
 **Price:** you see it before anything is compared: about $1 to $1.50 for the search and $7 for a comparison, at API list prices (one real run on 25 December 2026: $1.12 and $7.28, 3 and 7 minutes). Sessions may offer it; they never start it by themselves.
 
-**What goes out:** only searches. The searcher can run one script and nothing else, and that script refuses the names on your two lists (below), your project's own names and this machine's. Your project's code goes to the same model provider as in any session, and nowhere else.
+**What goes out:** only searches. The searcher can run one script and nothing else, and that script refuses the names on your two lists (below), your project's own names and this machine's, in a query, a language or a file's path. Your project's code goes to the same model provider as in any session, and nowhere else.
 
 **What strangers' files can do:** the agents that read them have no shell, no web and can't write. Nothing of the other project is run or installed. It is copied without its links, and files that Claude Code would take as instructions (`CLAUDE.md`, `.claude/`) get other names.
 

@@ -123,6 +123,23 @@ class Names(Case):
         self.assertIn("0 calls of 45, 10 refused", self.do("log")[1])
         self.assertNotIn("quill", json.dumps(self.log()).lower())  # nor kept
 
+    def test_a_name_beside_the_query_isnt_sent_either(self):
+        """Found on 25 December 2026: only the query was read, so a language or a file's path took a name out, and a topic of
+        two words was read as "topic:quill topic:recorder"."""
+        self.do("repos", "command line")
+        self.assertEqual(len(self.sent), 1)
+        for args in (("code", "--language", "labquill", "ring buffer"), ("code", "--language", "Quill Recorder", "ring buffer"),
+                     ("code", "--language", "pwilliams", "ring buffer"), ("repos", "--topic", "quill recorder"),
+                     ("repos", "--topic", "camera feather-light"), ("repos", "--readme", "labquill"),
+                     ("file", "cli/cli", "docs/labquill.md"), ("file", "cli/cli", "home/pwilliams/quill recorder.md")):
+            status, out = self.do(*args)
+            self.assertEqual((status, len(self.sent)), (1, 1), args)
+            self.assertIn("Not sent: it names something private", out)
+        self.assertNotIn("quill", json.dumps(self.log()).lower())
+        for args in (("code", "--language", "C++", "ring buffer"), ("repos", "--topic", "camera recording"), ("file", "cli/cli", "docs/a b.md")):
+            self.assertEqual(self.do(*args)[0], 0, args)
+        self.assertEqual(len(self.sent), 4)
+
     def test_one_refused_query_doesnt_stop_the_next(self):
         status, out = self.do("repos", "labquill", "camera recorder")
         self.assertEqual((status, len(self.sent)), (1, 1))
