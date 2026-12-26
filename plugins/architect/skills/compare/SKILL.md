@@ -37,7 +37,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    Then print what it sent: `python3 "${CLAUDE_SKILL_DIR}/scripts/github_search.py" --run "<run>" log`.
 
-4. **The user picks.** Show the closest ones (a sentence or two each, with links), the rest of the candidates as one line each, and the queries as a short list. Read the README of each of the closest yourself before you recommend one. Ask which one or two to compare, and say the price: **about 7 dollars more for one, about 12 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
+4. **The user picks.** Show the whole group the searcher calls closest (a sentence or two each, with links, and what tells them apart), the rest of the candidates as one line each, and the queries as a short list. When it says the field is crowded, say so. Read the README of each of the closest yourself before you recommend one. Ask which one or two to compare, and say the price: **about 7 dollars more for one, about 12 for two**, at API list prices. That is the only question you ask. If the searcher found no close twin, say so and stop here; don't talk a weak match up.
 
 5. **Make the copies and the headings.**
 
@@ -74,7 +74,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    An agent's report that "was delivered to you as a message" is in that message; `collect` finds it either way.
 
-9. **Record it,** if agentops is set up; otherwise skip this silently. Write a JSON file with `architect` (this plugin's version: `0.1.40`), `run` (the run's folder name), `other` (the public repository), `differences` (one each: `{"claim", "recommendation": adopt|other could adopt|each fits|test first, "checked": both|one|no}`, claims at most 120 characters), then:
+9. **Record it,** if agentops is set up; otherwise skip this silently. Write a JSON file with `architect` (this plugin's version: `0.1.41`), `run` (the run's folder name), `other` (the public repository), `differences` (one each: `{"claim", "recommendation": adopt|other could adopt|each fits|test first, "checked": both|one|no}`, claims at most 120 characters), then:
 
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
