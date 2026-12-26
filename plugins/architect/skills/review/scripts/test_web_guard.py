@@ -455,6 +455,17 @@ class Searcher(Case):
         self.assertEqual(web_guard.private_kinds(["marshcams"], None, ["marshcam"]), [])
 
 
+class Agents(unittest.TestCase):
+    def test_every_agent_of_this_plugin_with_a_web_tool_is_one_the_guard_checks(self):
+        """The guard answers only for the agents it names, so a new one that can search or open pages would go out unchecked."""
+        for path in glob.glob(os.path.join(HERE, "..", "..", "..", "agents", "*.md")):
+            with open(path, encoding="utf-8") as f:
+                head = f.read().split("---")[1]
+            tools = {t.strip() for t in re.search(r"(?m)^tools:(.*)$", head).group(1).split(",")}
+            if tools & set(web_guard.WEB_TOOLS):
+                self.assertEqual("architect:" + re.search(r"(?m)^name:\s*(\S+)", head).group(1), web_guard.REVIEWER, path)
+
+
 class SearchNames(Case):
     def test_a_name_on_the_second_list_counts_as_a_word_of_its_own(self):
         os.environ["ARCHITECT_SEARCH_NAMES"] = self.write("search.txt", "# mine\ndas\nNight-Owl => a recorder\nrig7\n")
