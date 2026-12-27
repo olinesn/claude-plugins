@@ -448,8 +448,8 @@ def main():
     b.add_argument("--coverage", action="store_true", help="pytest only: record lines the tests never run")
     b.add_argument("--check", help='syntax check for each mutated file, e.g. "npx tsc --noEmit {file}"; '
                    '"none" turns it off. Default: compile .py, `node --check` .js/.mjs/.cjs')
-    b.add_argument("--link", nargs="*", help="folders (relative to root) to symlink into each workspace "
-                   "instead of copying, e.g. node_modules, which the copy otherwise leaves out")
+    b.add_argument("--link", nargs="*", action="extend", help="folders (relative to root) to symlink into each workspace "
+                   "instead of copying, e.g. node_modules, which the copy otherwise leaves out; can be repeated")
     r = sub.add_parser("run")
     r.add_argument("--out", required=True)
     r.add_argument("--mutants", required=True)
@@ -457,8 +457,8 @@ def main():
     r.add_argument("--tests", help="override the baseline's test command (e.g. to check a new test)")
     r.add_argument("--timeout", type=float)
     r.add_argument("--check", help="override the baseline's syntax check (see baseline --check)")
-    r.add_argument("--sync", nargs="*", help="files (relative to root) to copy from the repo into the "
-                   "workspaces first, e.g. a newly written test")
+    r.add_argument("--sync", nargs="*", action="extend", help="files (relative to root) to copy from the repo into the "
+                   "workspaces first, e.g. a newly written test; can be repeated")
     p = sub.add_parser("report")
     p.add_argument("--out", required=True)
     p.add_argument("--mutants", required=True)

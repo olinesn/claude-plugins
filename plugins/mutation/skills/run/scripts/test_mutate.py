@@ -121,6 +121,25 @@ class Harness(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not inside", r.stderr)
 
+    def test_every_sync_is_kept(self):
+        # `--sync a --sync b` used to keep only b, without a word: the round ran against the old copy of a
+        weak = TESTS.replace("    assert clamp(-5, 0, 10) == 0\n", "")
+        root, out = project(weak), tempfile.mkdtemp()
+        self.assertEqual(sh("baseline", "--root", root, "--target", "calc.py", "--tests", PYTEST,
+                            "--out", out, "--jobs", "1", "--rounds", "1").returncode, 0)
+        mpath = os.path.join(out, "mutants.json")
+        json.dump(MUTANTS[:1], open(mpath, "w"))
+        # only the first file named holds the test that kills M1
+        open(os.path.join(root, "test_calc.py"), "a").write(
+            "\ndef test_below():\n    assert clamp(-5, 0, 10) == 0\n")
+        for name in ("test_b.py", "test_c.py"):
+            open(os.path.join(root, name), "w").write("def test_other():\n    assert True\n")
+        r = sh("run", "--out", out, "--mutants", mpath, "--sync", "test_calc.py", "test_b.py", "--sync", "test_c.py")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.load(open(os.path.join(out, "rounds.json")))[0]["synced"],
+                         ["test_calc.py", "test_b.py", "test_c.py"])
+        self.assertEqual(json.load(open(os.path.join(out, "results.json")))["M1"]["outcome"], "killed")
+
     def test_flaky_baseline_is_refused(self):
         counter = tempfile.mktemp()
         flaky = TESTS + textwrap.dedent(f"""
@@ -206,6 +225,13 @@ class Harness(unittest.TestCase):
         self.assertEqual(sh(*args, "--link", "node_modules").returncode, 0)
         self.assertEqual(open(os.path.join(root, "node_modules", "pkg", "marker")).read(), "ok")
         self.assertNotEqual(sh(*args, "--link", "nope").returncode, 0)
+        # given twice, both folders are linked (only the last one used to be)
+        os.makedirs(os.path.join(root, "venv"))
+        r = sh(*args, "--link", "node_modules", "--link", "venv")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for ws in json.load(open(os.path.join(out, "baseline.json")))["workspaces"]:
+            for name in ("node_modules", "venv"):
+                self.assertTrue(os.path.islink(os.path.join(ws, name)), name)
 
 
 NODE = shutil.which("node")

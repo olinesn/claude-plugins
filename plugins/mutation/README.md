@@ -30,7 +30,7 @@ Claude goes through these steps:
 4. Writes 10–30 realistic mutants **from the code alone, before reading the tests**.
 5. Runs each mutant in an isolated copy of the repo.
 6. Reads the tests to sort the survivors into real gaps and equivalent mutants, which change no behavior.
-7. Reports the score and each gap, with the diff. On request, it also writes the tests that catch the gaps and confirms each one kills its mutant.
+7. Reports the score and each gap, with the diff. It says what was and wasn't tested of what you agreed, and keeps the results in a lasting folder. On request, it also writes the tests that catch the gaps and confirms each one kills its mutant. A test that finds a real bug is marked as a known failure, and the bug is verified before anyone fixes it.
 
 ## Why written mutants rather than a mechanical tool
 

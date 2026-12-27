@@ -12,6 +12,7 @@ Keep the user posted with one short line as each step starts and ends. They shou
 ## 1. Pick the target and its tests
 
 - **Target:** one source file, relative to the repo root. If the user named a module, find its file.
+- **Agreed areas:** write down what the user agreed to have tested, in their words, with every file and function it covers, in `<out>/agreed.md`. Step 6 checks the report against it.
 - **Tests:** the smallest set that covers the target. That is the test files that import it, plus any whose names match it. Use the project's own runner and options, which you can find in its CI config, `pytest.ini`/`pyproject.toml` or README.
   - Add fail-fast and quiet flags. For pytest: `<python> -m pytest -x -q -p no:cacheprovider <test files>`.
   - Remove in-run parallelism such as `-n`. The harness runs mutants in parallel instead.
@@ -97,15 +98,28 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py report --out <out> --mutants <out>
 
 Show the user the score and the survivors, each with its diff and gap. Call it a **targeted** mutation score: it is measured on the mutants written for this run, so it can't be compared with the exhaustive score of a tool such as mutmut. Explain the score plainly: **caught ÷ (caught + survived)**, leaving out equivalent and invalid mutants. Don't compare scores between files as if they meant the same thing, because each score depends on which mutants were written. Gaps are the useful output. 100% only means these particular bugs would be caught.
 
+**Compare the report with what was agreed.** For each file and function in `<out>/agreed.md`, say what was tested and what wasn't: a function no mutant was planted in has not been tested, and neither has an agreed file that got no run. Read this off `mutants.json` and the results, not from memory. When tests went into a PR, carry over its "Not checked" gaps. On campy a closing summary said all four agreed areas had been tested, when the file named first in one of them had not been tested at all; only an architect audit caught it.
+
+**Keep the results somewhere lasting:** copy `mutants.json`, `results.json`, `rounds.json`, the report and any `findings/` to a lasting folder: the session's shared notes folder if it has one, otherwise `~/claude-findings/mutation/<repo>-<area>-<date>/`, and name that folder in your report. Copy them again after step 7. A scratch folder can be cleared at any time: after one campy run, 13 unfixed findings rested on files in `/private/tmp`. Never commit them to a public repo, since an unfixed finding can say how to break the software. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
+
 ## 7. Close the gaps (when the user wants it)
 
 For each real gap, write a test in the project's style that checks **behavior**, not the mutated line itself. Then verify it:
 1. It passes on the real code: run it in the repo.
 2. It kills its mutant: `mutate.py run --out <out> --mutants <out>/mutants.json --only <id> --sync <test file>`. `--sync` takes paths relative to the baseline's `--root` or absolute paths inside it, and copies the file from there, so if that is a snapshot (step 2), copy the test file into it first. If the new test lives in a file the test command doesn't run yet, pass `--tests` with it added.
 
+Name every new test file in `--sync`: `--sync a b` and `--sync a --sync b` both work, and `run` prints a line for each file it copied. Check those lines, because a file left out runs in its old version.
+
 Then run `report` again: its **Rounds** table shows the score before and after, and which mutants the new tests killed.
 
-A new test that doesn't kill its mutant isn't finished. Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.
+A new test that doesn't kill its mutant isn't finished.
+
+**A new test that fails on the real code** either expects the wrong thing or has found a bug. Read the code's docs and callers to tell which. For a bug:
+- **Have it verified before anyone fixes it.** Write it as a finding, in `redteam`'s format, in `<out>/findings/mutation.json`: id `mutation-<n>`, title, severity S1–S4, the promise it breaks, `realistic`, a reproducer path, `run`, `observed` and `expected`. If the `redteam` plugin is installed, give it to its `verifier`, then one `fixer` per confirmed S1–S3 finding, as `/redteam:attack` steps 3–4 describe, with a one-paragraph contract naming the promise if the repo has none. Without `redteam`, report the bug to the user, and fix it only if they ask. Don't fix it in the tests PR.
+- **Mark the test so CI stays green while the bug is there.** `@pytest.mark.xfail(strict=True, reason="<one line>: <finding id>")` works only when the tests PR has merged before the fix's PR opens. **When both are open at once,** make the mark conditional: `@pytest.mark.xfail(<the bug is still there>, strict=True, reason=...)`, with the condition a small function that runs the failing input once when the tests load. The test is then expected to fail while the bug is there and is an ordinary test once the fix is in, whichever of the two PRs merges first. A plain strict mark turns the base branch red at the second merge; on campy one had to be redone for that. Outside pytest, use the repo's own way to list a known failure, with the finding id.
+- **Leave marked tests out of the mutant runs** (`-m "not xfail"` in `--tests`): a mutant that happened to fix the bug would count as caught. The gap that led you here still needs a test that passes on the real code and kills its mutant.
+
+Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.
 
 ## 8. Record the outcome
 

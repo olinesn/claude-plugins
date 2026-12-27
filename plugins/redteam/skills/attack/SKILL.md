@@ -22,6 +22,7 @@ The aim is to find the ways an area of software breaks its promises **under cond
 Read the target code, its docstrings, the repo's docs and its `CLAUDE.md`. Write `<out>/contract.md` with:
 - **Promises:** what the area guarantees, numbered C1, C2 and so on, each with its source (file:line, or a doc). Take most care with promises about data: what is written, kept, deleted and reported.
 - **Entry points:** how real use drives the area, such as CLI commands and public functions.
+- **Agreed areas:** what the user agreed to have attacked, in their words, with every file each area covers. Step 5 checks the report against this list.
 - **Out of scope:** for example, real hardware, or other modules.
 
 Show the user the promises. They are what the red team will try to break.
@@ -69,6 +70,8 @@ Test command: <command>
 
 Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Say how many were duplicates, and look at any two that share a root cause in `claims.py` (`python3 "${CLAUDE_SKILL_DIR}/scripts/claims.py" "<out>/claims" list`): it shows whether the second attacker claimed it as something different, or never claimed it. Rejections are useful too; they show the attackers' ideas that didn't hold.
 
+**Then keep the findings somewhere lasting,** after every round: copy `contract.md`, `findings/`, `repro/`, `verified.json` and any `verified-<round>.json` to a lasting folder: the session's shared notes folder if it has one, otherwise `~/claude-findings/redteam/<repo>-<area>-<date>/`. A scratch folder can be cleared at any time: after one campy run, 13 unfixed findings rested on files in `/private/tmp`. Never commit them to a public repo, since an unfixed finding can say how to break the software.
+
 ## 4. Fix (one PR per confirmed finding)
 
 Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the user, and list them in the final report. Whenever you ask about one, say what the last round found and cost (below).
@@ -80,8 +83,10 @@ Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the us
 **A doc paragraph that several fixes would edit is left out of all of them.** When two or more fixes would change the same paragraph of a shared doc (one module's entry in a module list, a changelog section, a table of error messages), give each of those fixers a `Leave out:` line naming it, and don't let that paragraph group them. After the last of them is merged, make **one** doc commit yourself, in its own PR off the base, that describes every merged fix there. On luc3d several fixers each edited MODULES.md's entry for `file-io.js`, and every merge put the next PR in conflict over the same lines.
 
 **Before starting any fixer, ask the owner how they will merge these PRs.** The repo's settings say only what GitHub allows: `gh api repos/<owner>/<repo> --jq '{merge_commit: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'`. When exactly one method is allowed, that's the answer. Otherwise, or when the fields don't print (a token that can't read them), ask the owner in one question, with what the settings allow, before you plan any group. If you can't ask, treat the repo as squash-merging. On luc3d nobody asked: the fixes were stacked, the owner squash-merged, and every PR stacked on another one conflicted again once its base merged, about 6 extra fixer rounds, each with a full CI run.
-- **Squash or rebase merges: don't stack.** Each fixer in a group starts from the base, and the next one starts only after the owner has merged the previous PR, from the base as it is then. A squash or rebase merge writes the stacked branch's commits again as new ones, so a PR stacked on it still carries the old commits and conflicts, even when merged strictly in order: two later sessions lost time rebuilding stacks by hand after squash merges. While a group waits for a merge, other groups keep going. Tell the owner the order, and that each group's next PR comes after they merge the one before.
-- **Merge commits, confirmed by the owner: stack.** Each fixer in a group is stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Tell the owner the merge order for each stack, and that stacked PRs must be merged **strictly in order** and **with merge commits**, never squashed. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+- **Squash or rebase merges: don't stack.** Each fixer in a group starts from the base, and the next one starts only after the owner has merged the previous PR, from the base as it is then. A squash or rebase merge writes the stacked branch's commits again as new ones, so a PR stacked on it still carries the old commits and conflicts, even when merged strictly in order: two later sessions lost time rebuilding stacks by hand after squash merges. While a group waits for a merge, other groups keep going. Tell the owner which fixes are waiting and on what, as a fact: "the next fix in this group starts once #11 is in the base".
+- **Merge commits, confirmed by the owner: stack.** Each fixer in a group is stacked on the previous one: its worktree starts from the previous fixer's branch and its PR targets that branch. Tell the owner what each stacked PR rests on, as facts: "#12 is built on #11's branch and contains its commits"; merged while #11 is open, #12 goes into #11's branch and not the base; if #11 is squashed or rebased, #12 conflicts. When the PR below is merged, its branch is deleted and GitHub retargets the next PR to the base.
+
+**Never give the owner an order to merge in, and never recommend merging.** Say what each PR contains, what it's built on, whether it conflicts and what its checks say; what to merge, and when, is theirs to decide.
 
 **A stacked PR whose base was squash-merged anyway: repair it yourself.** Don't resume its fixer for this. Once that fixer has finished, note the commit its branch was stacked on: the head of the PR below as it was when merged (`gh api repos/<owner>/<repo>/pulls/<n below> --jq .head.sha`). Then, in the stacked fix's worktree, replay only its own commits onto the new base and push:
 
@@ -136,11 +141,12 @@ While fixers run and the owner merges:
 
 Give the user:
 - **if the user asked about security** (threats, attacks, whether something can be exploited), first a one-line answer before anything else: exploitable or not. If it is, say who can exploit it, with what input, and the worst outcome. If it isn't, say what the worst finding needs to happen. The severity scale measures harm to data and results, not exploitability, so a table headed "S1" doesn't answer the question. On calibrat3 the user had to ask "was there a security risk or not?" after reading one;
+- **each agreed area, beside what was done there**: go down the contract's list of agreed areas and say for each file what was attacked, by which lens, and what was not. Read this off the findings, the attackers' reports and the fix PRs' "Not checked" parts, not from memory, and carry those parts' gaps over. An area nobody attacked is reported as not tested, first. On campy a closing summary said all four agreed areas had been tested, when the file named first in one of them had not been tested at all; only an architect audit caught it.
 - a table of findings, with id, severity, promise, verdict, and PR link (with its `ready-check` verdict) or reason;
 - the doc PR for any shared paragraph left out of the fixes, or, if the series isn't all merged yet, that it comes after;
 - the ideas that held up, meaning where the code is strong;
-- what is left: S4 findings, `needs-human` items and anything out of scope.
-
+- what is left: S4 findings, `needs-human` items and anything out of scope;
+- the lasting folder that holds the findings and their reproducers (step 3), by its full path, copied once more so it has the last round. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
 - what the run cost, against its limit: run `budget stop` (step 1) and give its first line.
 
 Never merge a PR. Then remove the worktrees with `git -C <repo> worktree remove --force <path>` for each one.
