@@ -1172,6 +1172,12 @@ class EvidenceTest(Case):
         done.set()
         self.threads_end()
 
+    def test_a_path_is_known_with_either_separator(self):
+        folder = self.red_team_folder()
+        for said in (folder, folder.replace("/", "\\"), os.path.dirname(folder) + "\\" + os.path.basename(folder)):
+            told = ledger.without_folder({"title": f"{said}/findings\\inputs.json; {said}-2/x; {said}"}, [folder])
+            self.assertEqual(told, {"title": f"findings/inputs.json; {said}-2/x; ."}, said)
+
     def test_several_things_given_are_named_as_they_are_kept(self):
         folder = self.red_team_folder()
         found = [dict(VERIFIED[0], repro="~/elsewhere/test_z.py", title=f"see {folder}/findings/inputs.json and {folder}/contract.md, not {folder}")]

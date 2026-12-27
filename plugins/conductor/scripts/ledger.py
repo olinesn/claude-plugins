@@ -518,13 +518,16 @@ def without_folder(value, given):
     other test's path is left out: an entry doesn't point at a folder that will be gone."""
     given = [os.path.abspath(os.path.expanduser(p)) for p in given]
     one = len(given) == 1 and os.path.isdir(given[0])
-    names = {r: "" if one else os.path.basename(p) for p in given for r in (os.path.realpath(p), p)}
+
+    def forward(path):  # Windows takes both separators, and Git Bash there writes a path with both
+        return path.replace("\\", "/")
+    names = {forward(r): "" if one else os.path.basename(p) for p in given for r in (os.path.realpath(p), p)}
     # the folder's own path: not a part of a longer name, before it or after
     root = re.compile(r"(?<![\w.~/\\-])(%s)(?:[/\\]([^\s'\"`,;)\]]*)|(?![\w.-]))" % "|".join(
-        re.escape(r) for r in sorted(names, key=len, reverse=True))) if names else None
+        re.escape(r).replace("/", r"[/\\]") for r in sorted(names, key=len, reverse=True))) if names else None
 
     def place(m):
-        return "/".join(x for x in (names[m.group(1)], (m.group(2) or "").replace("\\", "/")) if x) or "."
+        return "/".join(x for x in (names[forward(m.group(1))], forward(m.group(2) or "")) if x) or "."
 
     def told(v):
         if isinstance(v, dict):
