@@ -15,9 +15,9 @@ import re
 import time
 
 from copies import write_whole
-from entries import PLUGINS, REPO, digest, read_stamp, stamp
+from entries import PLUGINS, REPO, digest, imported, read_stamp, stamp
 from evidence import files_of
-from importer import CODE, number
+from importer import CODE, number, paths_in
 from passes import COMPLETED, OPENED, SEVERITIES, VERDICTS
 
 LIMIT = 150_000  # characters in one file: about 50,000 tokens, which fits a prompt of any current model
@@ -271,7 +271,8 @@ def shareable(entry):
             "repo": repo if isinstance(repo, str) and REPO.match(repo) else "",
             "pr": pr if number(pr) and isinstance(pr, int) and pr > 0 else "",
             "counts": counts,
-            "files": sorted({f for f in as_list(entry.get("files")) if isinstance(f, str) and SAFE_PATH.match(f)})}
+            "files": sorted({f for f in (paths_in(entry.get("area"), sure=True) if imported(entry) else as_list(entry.get("files")))
+                             if isinstance(f, str) and SAFE_PATH.match(f)})}
 
 
 def summary_rows(ledger):

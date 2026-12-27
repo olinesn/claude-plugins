@@ -36,8 +36,11 @@ PULL = re.compile(r"https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)
 NAMED_PULL = re.compile(r"(?<![\w./-])(?:https?://github\.com/)?([A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+?)"
                         r"(/pull/| ?#|,? (?:draft )?(?:pull request|PR) #?)(\d+)(?!\w)")
 SHORT_PULL = re.compile(r"(?:([^/\s#]+/[^/\s#]+)#|#)?(\d+)\Z")  # a branch such as claude/fix-12 isn't one
-# A path outside any repository, or an address, up to what can end it: a space can be part of one
-OUTSIDE = re.compile(r"""(?:(?<=[\s(\[{,;:="'`<])|^)(?:~[\w.-]*|\$\w+|%\w+%|[A-Za-z]:|\w+:/|\.\.)?[\\/][^,;"'`()\[\]{}<>|\r\n]*""")
+# Signs of a path outside any repository, or of an address. Where one ends can't be told: its folders can have spaces,
+# brackets and quotes in their names
+OUTSIDE = re.compile(r"(?:^|[^\w.-])[/~]|\\|[A-Za-z]:/|[$%]|\.\.|://")
+# A path that nothing but a bracket, a quote, a comma or a plus stands before: not one that a space can have cut in two
+WHOLE = re.compile(PATH.pattern.replace(r"""(?<=[\s(\[{,;+"'`])""", r"""(?<=[(\[{,;+"'`])|(?<=[,;] )"""))
 
 
 def parse_repo(url):
@@ -67,10 +70,13 @@ def repo_here(cwd):
     return parse_repo(r.stdout) if r.returncode == 0 else None
 
 
-def paths_in(text):
-    """The files inside a repository that a piece of text names, in its order."""
+def paths_in(text, sure=False):
+    """The files that a piece of text names, in its order. In words, a path outside the repository can look like one
+    inside it ("Google Drive/x.md"): with sure, only what can't be part of one, for what may be shared."""
+    if sure and (not isinstance(text, str) or OUTSIDE.search(text)):
+        return []
     out = []
-    for p in PATH.findall(OUTSIDE.sub(" ; ", text) if isinstance(text, str) else ""):
+    for p in (WHOLE if sure else PATH).findall(text if isinstance(text, str) else ""):
         if ".." not in p.split("/") and p not in out:
             out.append(p)
     return out

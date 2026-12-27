@@ -1,17 +1,20 @@
 """Faults that the red team found in the ledger on 27 December 2026, before its first release: each test failed then. A
-class names the finding; its docstring says what has to hold.
+class names the finding; its docstring says what has to hold. The ones called fixes-n are from a second attack, on the
+fixes of the first.
 
 Run: python plugins/conductor/scripts/test_ledger_faults.py
 """
 import contextlib
 import datetime as dt
 import errno
+import glob
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -545,6 +548,163 @@ class TwoMarkers(Case):
         self.assertEqual(set(self.own_entries().versions), {mine, theirs},
                          "C10: the folder both computers listed is there, but one of them never reaches it again: " + said)
         self.assertIn(mine, self.own_entries(self.at("drive1", "ledger")))
+
+
+class Undo(Case):
+    """fixes-1. C1/C15/C16: a command that says "not recorded" left the entry's line behind and took its files away.
+
+    Needs nothing special. The one fault is os.fsync of this computer's entries file raising OSError once, after the line was
+    written, as a full quota, a network home folder or a failing disk does."""
+
+    def failing_once(self):
+        real, state = os.fsync, {"n": 0}
+
+        def fsync(fd):
+            info = os.fstat(fd)
+            for p in glob.glob(self.at("conductor", "ledger", "entries", "*.jsonl")):
+                with open(p, "rb") as f:
+                    held = f.read()
+                if os.path.samestat(os.stat(p), info) and not state["n"] and b'"files":{' in held:
+                    state["n"] = 1
+                    raise OSError(errno.EDQUOT, "Disc quota exceeded")
+            return real(fd)
+        return mock.patch.object(os, "fsync", fsync)
+
+    def missing(self):
+        root = self.at("conductor", "ledger")
+        return {e["id"]: evidence.wrong(root, e, deep=True) for e in self.own_entries().entries() if evidence.wrong(root, e, deep=True)}
+
+    def test_no_entry_says_it_keeps_files_that_the_failed_command_removed(self):
+        folder = self.red_team_folder()
+        self.run_ledger("update", "--offline")
+        with self.failing_once():
+            self.open_pass_expecting(0, folder)
+        self.assertIn("written, though the disk didn't confirm it", self.said)
+        self.assertEqual(self.missing(), {}, "C16: an entry is in this computer's copy, and the files it says it keeps were taken away")
+
+    def test_running_the_command_again_keeps_the_files(self):
+        folder = self.red_team_folder()
+        self.run_ledger("update", "--offline")
+        with self.failing_once():
+            first = self.open_pass_expecting(0, folder)
+        self.assertEqual(self.open_pass_expecting(0, folder), first)
+        shutil.rmtree(folder)
+        self.assertEqual(self.missing(), {}, "C15/C16: the second run exited 0 with an id, and the ledger holds none of the files")
+
+    def open_pass_expecting(self, code, folder):
+        path = self.write("verified.json", json.dumps([]))
+        return self.run_ledger("pass-open", "--offline", "--repo", "someone/thing", "--pr", "7", "--commit", A, "--size", "full",
+                               "--attacker", "inputs", "--findings", path, "--evidence", folder, expect=code)
+
+    def test_an_imported_runs_files_are_kept_at_the_next_update(self):
+        self.registry()
+        self.write("claude/projects/p/s-1.jsonl", "{}\n")
+        self.write("claude/architect/comparisons/2026-01-02-1/report.md", "what was found")
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.at("claude")):
+            self.event("compare.run", {"run": "2026-01-02-1", "repo": "someone/thing", "differences": []})
+            with self.failing_once():
+                self.run_ledger("update", "--offline", expect=1)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                ledger.main(["update", "--offline"])
+        self.assertEqual(self.missing(), {}, "C18: the run's folder is still there, and its files are never copied in again")
+
+
+class OutsidePath(Case):
+    """fixes-2. C12: SUMMARY.md holds the tail of a path outside the repository, when a folder on the way has a ( or an ' in its name."""
+
+    def areas(self, *areas):
+        self.registry()
+        for n, area in enumerate(areas):
+            self.event("redteam.finding", {"id": f"inputs-{n}", "lens": "inputs", "severity": "S2", "verdict": "confirmed",
+                                           "area": area, "pr": "someone/thing#12"})
+        self.run_ledger("update")
+        with open(self.at("conductor", "ledger", "share", "SUMMARY.md"), encoding="utf-8") as f:
+            rows = [ln for ln in f if "redteam.finding" in ln]
+        self.assertTrue(rows)
+        return "".join(rows)
+
+    def test_a_dropbox_folder(self):
+        rows = self.areas("the reader of /Users/jane/Dropbox (Personal)/Case files/zebra9quill/plan.md")
+        self.assertNotIn("zebra9quill", rows, "C12: SUMMARY.md never holds a path outside the repository")
+
+    def test_an_apostrophe_or_a_comma(self):
+        rows = self.areas("the reader of /Volumes/Jane's Drive/zebra9quill/plan.md", "~/Notes, old/My files/zebra8quill/state.json")
+        self.assertNotRegex(rows, "zebra[89]quill", "C12: SUMMARY.md never holds a path outside the repository")
+
+    def test_a_home_folder_written_with_braces(self):
+        rows = self.areas("the reader of ${HOME}/Case files/zebra9quill/plan.md")
+        self.assertNotIn("zebra9quill", rows, "C12: SUMMARY.md never holds a path outside the repository")
+
+
+class FindingsText(Case):
+    """fixes-3. C1/C16: pass-open rewrites the findings' text wrongly, and drops where a finding's test is.
+
+    without_folder() replaces the evidence folder's name wherever its letters stand, inside a longer path too. The first test
+    needs macOS, where /tmp and /var are links into /private; the second runs anywhere."""
+
+    def opened(self, folder, finding):
+        path = self.write("verified.json", json.dumps([dict({"id": "inputs-1", "verdict": "confirmed", "severity": "S2"}, **finding)]))
+        made = self.run_ledger("pass-open", "--offline", "--repo", "someone/thing", "--pr", "7", "--commit", A, "--size", "full",
+                               "--attacker", "inputs", "--findings", path, "--evidence", folder).strip()
+        return self.own_entries().get(made)["findings"][0]
+
+    @unittest.skipUnless(os.path.realpath("/tmp") == "/private/tmp", "macOS: /tmp is a link to /private/tmp")
+    def test_a_folder_given_by_its_short_name_and_written_by_its_real_one(self):
+        real = os.path.realpath(tempfile.mkdtemp(dir="/tmp", prefix="rt-r3-"))
+        try:
+            os.makedirs(os.path.join(real, "repro"))
+            with open(os.path.join(real, "repro", "test_x.py"), "w") as f:
+                f.write("assert False\n")
+            found = self.opened(real[len("/private"):], {"repro": real + "/repro/test_x.py", "run": f"python3 {real}/repro/test_x.py"})
+        finally:
+            os.remove(os.path.join(real, "repro", "test_x.py"))
+            os.rmdir(os.path.join(real, "repro"))
+            os.rmdir(real)
+        self.assertEqual((found.get("repro"), found["run"]), ("repro/test_x.py", "python3 repro/test_x.py"),
+                         "a path into the evidence is written as the place it has in the ledger")
+
+    def test_another_folder_whose_name_starts_the_same(self):
+        folder = self.red_team_folder()  # .../run
+        said = f"the copy in {folder}-2/out.json is cut short"
+        self.assertEqual(self.opened(folder, {"title": said})["title"], said, "C1: what was recorded isn't what the finding says")
+
+
+class LostVersion(Case):
+    """fixes-4. C2/C9: verify says that every copy has every entry when the only line that kept a run's files was cut off."""
+
+    def test_a_lost_version_that_keeps_files_is_named(self):
+        self.registry()
+        self.write("claude/projects/p/s-1.jsonl", "{}\n")
+        self.write("claude/architect/comparisons/2026-01-02-1/report.md", "what was found")
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.at("claude")):
+            self.event("compare.run", {"run": "2026-01-02-1", "repo": "someone/thing", "differences": []})
+            self.run_ledger("update", "--offline")
+            shutil.rmtree(self.at("claude", "architect"))  # the ledger holds the files now
+            [path] = glob.glob(self.at("conductor", "ledger", "entries", "*.jsonl"))
+            with open(path, "rb") as f:
+                lines = f.read().splitlines()
+            self.assertIn(b'"files":{', lines[-1])
+            with open(path, "wb") as f:  # the last write reached the disk in part
+                f.write(b"\n".join(lines[:-1]) + b"\n" + lines[-1][:-40])
+            told = self.run_ledger("verify", expect=1)
+            self.assertIn("LACKS the line that names the files of agentops:", told)
+            self.run_ledger("update", "--offline")  # the files say whose they are: the line is written again
+            self.run_ledger("verify")
+        [entry] = self.own_entries().entries()
+        self.assertEqual(sorted(evidence.files_of(entry)), ["report.md"])
+
+
+class AfterSlash(Case):
+    """fixes-5. C4/C14: a file named after a lone / ("src/copy.py / src/move.py") isn't in the entry's files, so find --file leaves the entry out."""
+
+    def found(self, area, wanted):
+        self.registry()
+        self.event("mutation.run", {"target": area, "repo": "someone/thing", "scored": 10, "caught": 9})
+        self.run_ledger("update", "--offline")
+        return [json.loads(ln)["area"] for ln in self.run_ledger("find", "--file", wanted, "--json").splitlines()]
+
+    def test_two_files_with_a_slash_between_them(self):
+        self.assertEqual(len(self.found("src/copy.py / src/move.py", "src/move.py")), 1, "C14: the entry names src/move.py")
 
 
 if __name__ == "__main__":

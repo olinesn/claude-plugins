@@ -157,8 +157,7 @@ def folder_name(entry_id, files):
     """The store's folder for an entry's files. The list is part of the name, so two versions of an entry with different
     files never share a folder."""
     text = json.dumps(files, sort_keys=True)
-    readable = re.sub(r"[^A-Za-z0-9_-]+", "-", entry_id)[:80].strip("-")
-    return f"{readable}-{hashlib.sha256((entry_id + text).encode('utf-8', 'backslashreplace')).hexdigest()[:12]}"
+    return f"{readable(entry_id)}-{hashlib.sha256((entry_id + text).encode('utf-8', 'backslashreplace')).hexdigest()[:12]}"
 
 
 def files_of(entry):
@@ -292,6 +291,31 @@ def bring(root, entry, rel, sources, beat=lambda: None):
             with contextlib.suppress(OSError):
                 os.remove(tmp)
     return False
+
+
+def readable(entry_id):
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", entry_id)[:80].strip("-")
+
+
+def left_behind(root, entry):
+    """The list of an entry's files, read back from the store, when the line that named them is lost: the folder's name
+    holds a digest of the list, so it can only be the right one. None when there is no such folder."""
+    store = os.path.join(root, STORE)
+    try:
+        names = [n for n in os.listdir(store) if n.startswith(readable(entry["id"]) + "-")]
+    except FileNotFoundError:
+        return None
+    for name in sorted(names):
+        files = {}
+        for folder, _, found in os.walk(os.path.join(store, name)):
+            for f in found:
+                path = os.path.join(folder, f)
+                rel = os.path.relpath(path, os.path.join(store, name)).replace(os.sep, "/")
+                if not ASIDE.search(rel) and os.path.isfile(path) and not os.path.islink(path):
+                    files[rel] = {"sha256": digest_of(path), "bytes": os.path.getsize(path)}
+        if files and folder_name(entry["id"], files) == name:
+            return {"folder": f"{STORE}/{name}", "files": files}
+    return None
 
 
 def tidy(root):

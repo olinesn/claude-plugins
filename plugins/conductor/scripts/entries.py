@@ -339,16 +339,21 @@ def lost(damaged, ledger):
     """What is wrong with those of a copy's damaged lines whose entry isn't in the copy as well, each with the line's
     digest. A write that was cut off is done again the next time, and a line changed by hand is added again from another
     copy: then the bad line, which stays, has cost nothing. A line cut before its id ended says nothing about whose it
-    was, so it counts as lost until an entry accepts that."""
+    was, so it counts as lost until an entry accepts that. An import can have several versions: the bad line has to be one
+    that is here, by how it starts or by the checksum it still carries."""
     accepted = {d for e in ledger.entries() if e.get("kind") == ACCEPTED and e["id"] in ledger.standing()
                 and isinstance(e.get("lines"), list) for d in e["lines"] if isinstance(d, str)}
+
+    def here(text):
+        m, sums = WHOSE.match(text), re.findall(r'"sum":"([0-9a-f]{16})"', text)
+        try:
+            held = ledger.versions.get(json.loads(m.group(1)), {}) if m else {}
+        except ValueError:
+            held = {}
+        return any(not imported(e) or line.startswith(text) or e["sum"] in sums for line, e in held.items())
+
     out = []
     for raw, why in damaged:
-        m = WHOSE.match(raw.decode("utf-8", "replace"))
-        try:
-            known = bool(m) and json.loads(m.group(1)) in ledger
-        except ValueError:
-            known = False
-        if not known and digest_of_line(raw) not in accepted:
+        if not here(raw.decode("utf-8", "replace")) and digest_of_line(raw) not in accepted:
             out.append(f"{why} [{digest_of_line(raw)}]")
     return out

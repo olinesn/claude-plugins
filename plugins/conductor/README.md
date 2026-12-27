@@ -82,7 +82,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 
 ## The copies
 
-`~/.conductor/config.json` lists them. The first command makes it, with a random writer id and this computer's own copy (`~/.conductor/ledger`). `add-copy "cloud drive" "<folder>"` adds a folder; to stop using one, take it out of the file (what it holds stays).
+`~/.conductor/config.json` lists them. The first command makes it, with a random writer id and this computer's own copy (`~/.conductor/ledger`). `add-copy "cloud drive" "<folder>"` adds a folder; to stop using one, take it out of the file (what it holds stays). Adding the same folder again gives it back a marker that was lost.
 
 - **Merging is a union of lines:** any order, any number of times, gives the same ledger.
 - **Two computers meet in a folder they both list,** such as a cloud drive's. In it, each writes a file of its own in `entries/`, so a drive that syncs has nothing to choose between.
@@ -93,7 +93,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 Both are made again from the entries at every `update`, in every folder.
 
 - **`LEDGER.md`: the full record, private.** It starts with what it is, how to answer from it and what each column means, so one sentence is enough for any model: "Read LEDGER.md and tell me what was found in `src/copy.py`".
-- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; where that file doesn't exist, names aren't checked. **Share the `share` folder, never the one above it.**
+- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; where that file doesn't exist, names aren't checked. **Share the `share` folder, never the one above it.**
 
 A file that would pass 150,000 characters is split by year, then month, and `LEDGER.md` then holds the newest rows and a list of the parts.
 

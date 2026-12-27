@@ -24,7 +24,7 @@ import time
 import uuid
 
 import evidence
-from entries import Ledger, digest, line_of, lost, read
+from entries import Ledger, digest, imported, line_of, lost, read
 
 try:
     import fcntl  # macOS, Linux
@@ -249,15 +249,22 @@ class FolderCopy:
         return self.in_time(run)
 
     def strays(self, everything):
-        """The folders of kept files that no entry names: a command stopped after it copied them and before it wrote the
-        entry."""
+        """({import's id: folder}, [folders]) of the kept files that no entry names. A command stopped after it copied them
+        and before it wrote the entry, or the line that named them is lost: an import's can be written again from them."""
         named = {evidence.folder_name(e["id"], e["evidence"]["files"]) for e in everything.lines.values() if evidence.files_of(e)}
 
         def run(beat):
             try:
-                return sorted(n for n in os.listdir(os.path.join(self.path, evidence.STORE)) if not n.startswith(".") and n not in named)
+                left = sorted(n for n in os.listdir(os.path.join(self.path, evidence.STORE)) if not n.startswith(".") and n not in named)
             except FileNotFoundError:
-                return []
+                left = []
+            again = {}
+            for e in everything.entries() if left else []:
+                beat()
+                found = evidence.left_behind(self.path, e) if imported(e) and not evidence.files_of(e) else None
+                if found:
+                    again[e["id"]] = found["folder"].split("/")[-1]
+            return again, [n for n in left if n not in again.values()]
         return self.in_time(run)
 
     def bring_evidence(self, everything, others, deep=False):
@@ -302,6 +309,15 @@ class FolderCopy:
 
     def lost(self):
         return lost(self.damaged, self.ledger)
+
+    def wrote(self, entry):
+        """Whether an entry is in the copy after adding it failed: a disk can take the line and then not confirm it. None
+        when that can't be told."""
+        try:
+            self.ledger, self.damaged = self.read()
+        except (NotReached, OSError):
+            return None
+        return line_of(entry) in self.ledger.lines
 
     def behind(self):
         """Which of the two files made from the entries is missing, or was made from other entries than this copy holds."""

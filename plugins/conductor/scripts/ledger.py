@@ -94,30 +94,47 @@ def take(own, given):
         raise evidence.Refused(f"{type(e).__name__}: {e.strerror or e}") from None
 
 
+def write_with_files(own, entry, taken):
+    """Gives the files their place and writes the entry, with the lock held. When the write fails, what is in the copy
+    decides: a disk can take the line and then not confirm it, and then the files stay. Returns a word about that."""
+    taken.settle(entry)  # the files first: an entry never says it keeps what isn't there
+    try:
+        own.add([entry])
+    except OSError as e:
+        there = own.wrote(entry)
+        if there:
+            return f"written, though the disk didn't confirm it: {e.strerror or e}"
+        if there is False:
+            taken.drop(undo=True)
+        raise
+    return None
+
+
 def keep_run_files(own, everything, not_done):
-    """Gives the imported entries whose runs left their files on this computer a version that keeps those files. Returns
-    how many it gave. One run whose files can't be kept doesn't stop the others."""
+    """Gives the imported entries whose runs left their files on this computer a version that keeps those files: from the
+    run's folder, or from this copy, when only the line that named them was lost. Returns how many it gave. One run whose
+    files can't be kept doesn't stop the others."""
     n = 0
     for e in everything.entries():
-        folder = importer.here_on_disk(e) if imported(e) and not evidence.files_of(e) else None
-        if not folder:
+        if not imported(e) or evidence.files_of(e):
             continue
-        taken = None
+        folder, taken = importer.here_on_disk(e), None
         try:
-            taken = take(own, [folder])
+            found = evidence.left_behind(own.path, e)
+            taken = take(own, [folder]) if folder and not found else None
+            if not found and not taken:
+                continue
             with locked():
                 own.ledger, own.damaged = own.read()
                 now = own.ledger.get(e["id"]) or e
                 if not evidence.files_of(now):  # else another command kept them meanwhile
-                    now = sealed(dict(now, evidence=taken.field(e["id"])))
-                    taken.settle(now)
-                    own.add([now])
+                    now = sealed(dict(now, evidence=found or taken.field(e["id"])))
+                    word = own.add([now]) and None if found else write_with_files(own, now, taken)
+                    not_done.extend([f"{e['id']}: {word}"] if word else [])
                     n += 1
                 everything.add(now)
         except (evidence.Refused, NotReached, Trouble, OSError) as why:
             not_done.append(f"{e['id']}: its run's files aren't kept: {why}")
-            if taken:
-                taken.drop(undo=True)
         finally:
             if taken:
                 taken.drop()
@@ -162,7 +179,6 @@ def level(offline=False, deep=False):
                 return
             done.append(f"{c.name}: {added} added, {len(c.ledger)} entries")
             not_done.extend([f"{c.name}: SUMMARY.md not written: {why}"] if why else [])
-            not_done.extend(f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost())
         except (NotReached, Trouble) as e:
             not_done.append(f"{c.name}: {e}")
 
@@ -198,6 +214,7 @@ def level(offline=False, deep=False):
         if c in reached:
             fill(c)
     for c in reached:  # the files that entries keep, each way
+        not_done.extend(f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost())  # now that all it lacked is back
         try:
             came, still = c.bring_evidence(everything, [o for o in reached if o is not c], deep)
             done.extend([f"{c.name}: {came} evidence files copied in"] if came else [])
@@ -220,6 +237,7 @@ def record(make, offline=False, files=None):
         taken = take(own, files) if files else None
     except (evidence.Refused, NotReached) as e:
         raise Trouble(f"not recorded: the evidence can't be kept: {e}") from None
+    word = None
     try:
         with locked():
             cfg = copies.config()
@@ -229,17 +247,23 @@ def record(make, offline=False, files=None):
                 say("already on record")
             else:
                 own.reach()
-                if taken:  # the files first: an entry never says it keeps what isn't there
-                    taken.settle(entry)
-                own.add([entry])
+                if taken:
+                    word = write_with_files(own, entry, taken)
+                else:
+                    try:
+                        own.add([entry])
+                    except OSError as e:
+                        if not own.wrote(entry):
+                            raise
+                        word = f"written, though the disk didn't confirm it: {e.strerror or e}"
     except (NotReached, OSError) as e:
-        if taken:
-            taken.drop(undo=True)
         raise Trouble(f"not recorded: this computer's copy can't be written: {e}") from None
     finally:
         if taken:
             taken.drop()
     print(entry if isinstance(entry, str) else entry["id"], flush=True)
+    if word:
+        say(word)
     if os.environ.get("CLAUDE_CODE_REMOTE"):
         say("this is a cloud session: what is recorded here is gone when it ends, and nothing else keeps it")
     try:
@@ -364,11 +388,12 @@ def cmd_verify(a):
             files = [f"{e['id']}: {rel}: {why}" for e, bad in c.evidence_wrong(everything, deep=True) for rel, why in bad.items()]
             behind = c.in_time(lambda beat, c=c: c.behind())
             out[c.name] = {"reached": True, "behind": behind, "entries": len(c.ledger), "lacks": sorted({e["id"] for e in c.ledger.missing(everything)}),
-                           "damaged": c.lost(), "evidence": files, "strays": c.strays(everything)}
+                           "damaged": c.lost(), "evidence": files}
+            out[c.name]["unnamed"], out[c.name]["strays"] = c.strays(everything)
         except NotReached as e:
             out[c.name] = {"reached": False, "why": str(e)}
     level_now = not conflicts and all(o["reached"] and not o["lacks"] and not o["damaged"] and not o["evidence"]
-                                      and not o["behind"] for o in out.values())
+                                      and not o["behind"] and not o["unnamed"] for o in out.values())
     if a.json:
         print(json.dumps({"copies": out, "entries": len(everything), "conflicts": conflicts}, indent=2))
         return 0 if level_now else 1
@@ -387,6 +412,8 @@ def cmd_verify(a):
             print(f"  and {len(o['evidence']) - 20} more (--json names all)")
         for d in o["damaged"]:
             print(f"  damaged: {d}")
+        for i, name in o["unnamed"].items():
+            print(f"  LACKS the line that names the files of {i}, which are in {evidence.STORE}/{name}")
         for name in o["strays"]:
             print(f"  note: no entry names the files in {evidence.STORE}/{name}: a command stopped before it wrote one")
         for name in o["behind"]:
@@ -487,7 +514,13 @@ def without_folder(value, given):
     other test's path is left out: an entry doesn't point at a folder that will be gone."""
     given = [os.path.abspath(os.path.expanduser(p)) for p in given]
     one = len(given) == 1 and os.path.isdir(given[0])
-    roots = sorted({(r, "" if one else os.path.basename(p)) for p in given for r in (p, os.path.realpath(p))}, reverse=True)
+    names = {r: "" if one else os.path.basename(p) for p in given for r in (os.path.realpath(p), p)}
+    # the folder's own path: not a part of a longer name, before it or after
+    root = re.compile(r"(?<![\w.~/\\-])(%s)(?:[/\\]([^\s'\"`,;)\]]*)|(?![\w.-]))" % "|".join(
+        re.escape(r) for r in sorted(names, key=len, reverse=True))) if names else None
+
+    def place(m):
+        return "/".join(x for x in (names[m.group(1)], (m.group(2) or "").replace("\\", "/")) if x) or "."
 
     def told(v):
         if isinstance(v, dict):
@@ -495,9 +528,7 @@ def without_folder(value, given):
             return {k: x for k, x in v.items() if not (k == "repro" and isinstance(x, str) and os.path.isabs(os.path.expanduser(x)))}
         if isinstance(v, list):
             return [told(x) for x in v]
-        for root, name in roots if isinstance(v, str) else []:
-            v = v.replace(root + os.sep, name + "/" if name else "").replace(root, name or ".")
-        return v
+        return root.sub(place, v) if root and isinstance(v, str) else v
     return told(value)
 
 
@@ -594,6 +625,8 @@ def cmd_correct(a):
     if change is not None and (not isinstance(change, dict) or any(k in change for k in fixed)):
         raise Trouble("--set-file should hold a JSON object of the fields to change, none of " + ", ".join(fixed))
 
+    change = without_folder(change, [])
+
     def make(everything, writer, _):
         wrong = everything.get(a.id)
         if not wrong:
@@ -668,10 +701,13 @@ def cmd_add_copy(a):
     path = os.path.abspath(os.path.expanduser(a.path))
     with locked():
         cfg = copies.config()
-        if any(c["name"] == a.name for c in cfg["copies"]):
+        known = next((c for c in cfg["copies"] if c["name"] == a.name), None)
+        if known and os.path.realpath(os.path.expanduser(known["path"])) != os.path.realpath(path):
             raise Trouble(f"there is a copy called {a.name} already")
         for c in cfg["copies"]:
             there = os.path.expanduser(c["path"])
+            if c is known:  # added again: its marker was lost
+                continue
             if os.path.realpath(there) == os.path.realpath(path) or os.path.exists(there) and os.path.exists(path) and os.path.samefile(there, path):
                 raise Trouble(f"{path} is a copy already")
         item = {"name": a.name, "path": path}
@@ -681,7 +717,7 @@ def cmd_add_copy(a):
             raise Trouble(str(e)) from None
         except OSError as e:
             raise Trouble(f"{path} can't be made ({e.strerror or e}): the folder above it has to be there already") from None
-        cfg["copies"].append(item)
+        cfg["copies"] += [] if known else [item]
         copies.write_whole(copies.config_path(), json.dumps(cfg, indent=2) + "\n")
     print(f"{a.name}: {path}")
     return cmd_update(a)

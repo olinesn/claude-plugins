@@ -74,6 +74,12 @@ class Case(unittest.TestCase):
             function(path)
         shutil.rmtree(self.tmp, onerror=writable)
 
+    def threads_end(self):
+        """Before the folder goes: Windows can't remove a file that a thread left behind still holds."""
+        for t in threading.enumerate():
+            if t is not threading.current_thread():
+                t.join(10)
+
     def at(self, *parts):
         return os.path.join(self.tmp, *parts)
 
@@ -417,10 +423,8 @@ class FolderTest(Case):
                 mock.patch.dict(os.environ, CONDUCTOR_FOLDER_WAIT="0.1", CONDUCTOR_LOCK_WAIT="0.2"):
             ids = {self.add(1), self.add(2)}  # the second finds the first's hold on the drive, and records all the same
             self.assertIn("drive: ", self.said)
-            done.set()  # before the folder goes: Windows can't remove a lock that a thread still holds
-            for t in threading.enumerate():
-                if t is not threading.current_thread():
-                    t.join(10)
+            done.set()
+            self.threads_end()
         self.assertEqual(set(self.own_entries().versions), ids)
 
     def test_one_folder_is_one_copy_however_its_name_is_written(self):
@@ -435,6 +439,12 @@ class FolderTest(Case):
         self.assertFalse(os.path.exists(self.at("nowhere")))
         self.drive()
         self.run_ledger("add-copy", "drive", self.at("drive", "other"), expect=2)
+        shutil.rmtree(self.at("drive", "ledger", copies.MARKERS))
+        self.run_ledger("update", expect=1)
+        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))  # added again, its marker is back
+        self.run_ledger("verify")
+        with open(self.at("conductor", "config.json"), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["copies"]), 2)
         self.run_ledger("add-copy", "again", self.at("drive", "ledger"), expect=2)
 
 
@@ -954,6 +964,7 @@ class EvidenceTest(Case):
         self.assertIn("didn't answer", self.said)
         self.assertEqual(hung[0].returncode, 0, hung[0].stderr)
         done.set()
+        self.threads_end()
 
     def test_a_correction_points_to_the_entry_that_keeps_the_files(self):
         name = self.open_pass("--evidence", self.red_team_folder())
@@ -1323,10 +1334,14 @@ class ReadingTest(unittest.TestCase):
         for text, want in (("src/a.py", ["src/a.py"]), ("a.py+b/c.js", ["a.py", "b/c.js"]), ("the step (src/a.py, b.sh).", ["src/a.py", "b.sh"]),
                            ("`x/y.mjs`: z", ["x/y.mjs"]), ("/home/me/a.py ~/b.py ../c.py x/../d.py", []), ("rig2.local, v0.1.2", []),
                            ("https://github.com/a/b/blob/main/c.py", []), ("café.py", []), ("syncmatch.FrameRule", []), (None, []),
-                           ("/Users/jane/Google Drive/x/plan.md, src/a.py", ["src/a.py"]), ("~/Library/Application Support/x/y.md", []),
-                           ("C:\\My Files\\x y/z.py", []), ("$HOME/My Files/z.py", []), ("%USERPROFILE%\\a b/z.py", []), ("'/a b/c.py' and d.py", ["d.py"]),
-                           ("file:///Users/jane/My Files/z.py", []), ("and/or src/a.py", ["src/a.py"])):
+                           ("src/a.py / src/b.py", ["src/a.py", "src/b.py"]), ("what /architect:review reads in x.py", ["x.py"])):
             self.assertEqual(importer.paths_in(text), want, text)
+        for text in ("src/a.py", "the step (src/a.py)", "x, src/a.py", "`src/a.py`"):  # what may be shared
+            self.assertEqual(importer.paths_in(text, sure=True), ["src/a.py"], text)
+        for text in ("/Users/jane/Google Drive/x/plan.md, src/a.py", "~/Library/Application Support/x/y.md", "C:\\My Files\\x y/z.py",
+                     "$HOME/My Files/z.py", "${HOME}/a (b)/z.py", "%USERPROFILE%\\a b/z.py", "'/a b/c.py' and d.py", "in Google Drive/x/plan.md",
+                     "file:///Users/jane/My Files/z.py", "x/../y.py", "/Volumes/Jane's Drive/(x)/z.py", None):
+            self.assertEqual(importer.paths_in(text, sure=True), [], text)
 
     def test_a_pull_request_named_in_words(self):
         for text, want in (("pull request a/b#12: x", ("a/b", 12)), ("https://github.com/a/b/pull/12 (branch x)", ("a/b", 12)),
