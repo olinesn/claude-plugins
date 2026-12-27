@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "conductor",
+  "version": "0.1.0",
+  "description": "Back-end for the other plugins: a ledger of what each of them did and the files it produced, only ever added to, kept in several folders and never on GitHub, with a check of whether a completed pass covers a commit, a private record any model can read, and a summary with nothing private in it.",
+  "author": {
+    "name": "olinesn"
+  },
+  "license": "BSD-3-Clause",
+  "keywords": ["ledger", "record", "red team", "mutation testing", "pull requests"]
+}

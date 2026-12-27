@@ -1,0 +1,108 @@
+# conductor
+
+Back-end infrastructure for the other plugins. There is nothing to type and no hook: it is scripts and file formats that sessions and other plugins call. This version holds one thing, the **ledger**: a backup of what each plugin did and of what it produced, kept in several folders. It is enough to see and run again what was found, with no GitHub and no Claude.
+
+**The ledger never goes to GitHub.** Nothing of it is committed, pushed, or written to agentops' registry. A folder inside a git working tree is refused each time, a folder that became one later included.
+
+It doesn't decide which checks a change needs. That part comes later.
+
+## Install
+
+```
+/plugin install conductor@olinesn-tools
+```
+
+It needs Python 3.9 and git. Where the agentops plugin has a registry, it imports what every plugin records there.
+
+## Commands
+
+`python3 plugins/conductor/scripts/ledger.py <command>` (`-h` after any of them for its options):
+
+| Command | What it does | Exit code |
+|---|---|---|
+| `update` | Imports what is new, adds to every copy what it lacks, writes the two files. `--deep` also reads every kept file in full and replaces one that changed | 0, or 1 when something wasn't reached, read or kept |
+| `verify` | Says which copy lacks which entries, and which of the files they keep, each checked by its sha256; also damaged lines, and a `LEDGER.md` or `SUMMARY.md` that is behind | 0 only when every copy was reached and has everything |
+| `check --repo o/n --pr N --commit C` | Whether a completed pass covers a commit. Waits for no network. The repository can be left out inside a checkout | 0 only when one does; 1 when none does, with why; 2 when it can't tell, as when this computer's copy can't be read, or has a damaged line that could be a correction |
+| `find` | Entries by `--repo`, `--pr`, `--plugin`, `--kind`, `--file`, `--since` and `--until` (days, this computer's own unless `--utc`); `--json` for whole entries | 0, or 1 when something couldn't be read, which it names |
+| `pass-open`, `pass-complete` | The two entries of a pass, below | 0 once this computer's copy holds it |
+| `add` | Anything else a plugin did | the same |
+| `correct <id>` | Says that an entry is wrong: `--void`, or what it should have said | the same |
+| `accept-damage <line>` | Says that a damaged line, which no copy can restore, is lost for good, so that `verify` and `check` stop waiting for it | the same |
+| `copies`, `add-copy <name> <folder>` | Where the copies are; one more folder | |
+
+**Nothing is recorded or copied by itself.** No other plugin calls the ledger yet, and it has no hook: a run's files are kept when a session gives them to `pass-open`, `pass-complete` or `add`. What keeps it current is the commands: every one that records something runs `update` afterwards, and `find` reads new events from the registry's clone as it is asked. So a cloud-drive copy is as new as the last `update`, and until such a folder is added there is one copy, on this computer.
+
+**A cloud session has no lasting folder:** what is recorded there is gone when it ends, and nothing else keeps it. The command says so. Record such a pass from one of your own computers.
+
+## An entry
+
+One JSON object on one line, always written the same way (its id first, so that a line that was cut off still says whose it was), with a checksum of itself (`sum`). Fields that hold nothing are left out.
+
+| Field | What |
+|---|---|
+| `id`, `at` | its own id; when it happened, UTC |
+| `writer` | the computer that wrote it: a random id from its config, never its name. `registry` for an imported event |
+| `plugin`, `kind` | which plugin, and what it did: an agentops event's type, or `hold`, `pass.opened`, `pass.completed`, `correction` |
+| `repo`, `pr`, `commit` | `owner/name`, the number, the full commit id |
+| `area`, `files` | what it was about, in words; the paths in it |
+| `counts`, `verdict`, `severity`, `cost_usd` | what came out |
+| `evidence` | the files it keeps: their folder in the ledger, and each one's size and sha256. Or `none`, and why |
+| `corrects`, `void`, `note` | the entry this one corrects, `void` when it only says that the other is wrong, and why |
+| `recorded` | in a correction that takes another entry's place, when it was made; its `at` stays the day of what it describes |
+| `source`, `data` | for an imported event: its file in the registry, and everything it holds |
+
+**Entries are only ever added.** A line that was cut off or changed by hand no longer matches its checksum: it stays, it isn't read as an entry, the entry is added again from another copy, and `verify` names it when no copy has it.
+
+**Corrections:** voiding an entry that took another's place brings the other back; voiding the first of a line takes all of it away. Voiding a void undoes it.
+
+**Imported, and only read:** every event in agentops' registry (`review.*`, `redteam.finding`, `mutation.run`, `fuzz.run`, `loop.*`, `cost.run`, `pr.*`, `compare.run` and any new type), once each, however often and on however many computers. An event that names no repository gets the one its session worked in, from the session's trace. From pr-standards' own log: calls held for a private name or for going to another repository. A pull request held for its description leaves no line in that log, so those aren't here.
+
+## Evidence
+
+What a run produced: a red team's contract, findings, failing tests and verdicts; a mutation or fuzz run's planted bugs, results and report. `--evidence <path>`, with `pass-open`, `pass-complete` or `add`, copies one folder, or several files and folders, into `evidence/` in the ledger, under the entry's id. The entry points at that copy, never at the folder it came from.
+
+- **Copied to every folder the ledger is copied to,** and compared by `verify`. A file that no longer matches is set aside as `<name>.damaged-…` and a good one from another copy takes its place.
+- **Tied to its code:** such an entry has to name the repository and the commit, so its tests can be run again from any clone.
+- **At most 25 MB and 1,000 files for one entry.** A red team's files are usually well under 1 MB. Past the limit nothing is recorded, and the command says so: give only what the run produced. A file is never cut short. `CONDUCTOR_EVIDENCE_MB` sets another limit.
+- **Refused as well:** a folder with a git checkout in it, links, and names that macOS, Windows or a cloud drive can't hold.
+- **From imported events:** when an event names its run's folder (`evidence`, `folder` or `kept`, or a comparison's name) and its session ran on this computer, the files are copied in. Otherwise the entry says why it keeps none. Today only `compare.run` events do.
+
+## A pass
+
+An attack on one pull request's code, with bugs planted in it, before it is marked ready.
+
+```bash
+ledger.py pass-open --pr 12 --commit HEAD --size full --attacker inputs --attacker contract --findings verified.json --evidence <the run's folder>
+ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/18 --after 18/18 --fresh 9/10 --evidence <the planted bugs' folder>
+```
+
+- **`pass-open`** when the attack is back, before anything else: the commit attacked, who attacked what, each finding with its severity and verdict (redteam's `verified.json` as it is).
+- **`pass-complete`** when it is done: the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
+- **`check`** says yes for the commit attacked, a commit listed as a fix, and the final commit, of that repository and pull request, and no other. It answers from what this computer knows: a pass, or a correction, recorded elsewhere counts once `update` has brought it in. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
+
+## The copies
+
+`~/.conductor/config.json` lists them. The first command makes it, with a random writer id and this computer's own copy (`~/.conductor/ledger`). `add-copy "cloud drive" "<folder>"` adds a folder; to stop using one, take it out of the file (what it holds stays). Adding the same folder again gives it back a marker that was lost.
+
+- **Merging is a union of lines:** any order, any number of times, gives the same ledger.
+- **Two computers meet in a folder they both list,** such as a cloud drive's. In it, each writes a file of its own in `entries/`, so a drive that syncs has nothing to choose between.
+- **A copy that can't be reached is skipped** and gets what it lacks the next time. A folder is known by a marker that each computer writes there for itself, so an unmounted drive's empty mount point is never written to. A drive that hangs is given up after 30 seconds, and keeps nobody from recording.
+
+## The two files
+
+Both are made again from the entries at every `update`: `LEDGER.md` in every folder, `SUMMARY.md` in a folder that others share only by a computer that has the list of private names.
+
+- **`LEDGER.md`: the full record, private.** It starts with what it is, how to answer from it and what each column means, so one sentence is enough for any model: "Read LEDGER.md and tell me what was found in `src/copy.py`".
+- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; a computer where that file doesn't exist can't check, so it writes one only in its own folder, and never in one that others share. **A summary is checked against the list of the computer that wrote it last, whatever that list holds:** give every computer that uses a shared folder the same list, and don't make an empty one to turn writing on unless there is nothing to hide. **Share the `share` folder, never the one above it.**
+
+A file that would pass 150,000 characters is split by year, then month, and `LEDGER.md` then holds the newest rows and a list of the parts.
+
+## Tests
+
+```bash
+python3 plugins/conductor/scripts/test_ledger.py
+python3 plugins/conductor/scripts/test_ledger_faults.py   # the faults its red team found before the first release
+python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py   # needs pytest and hypothesis
+```
+
+The first two run this repository's agentops and pr-standards for real, against a throwaway registry with a local remote. If you change how an event is read (`event_entry` in `importer.py`), raise `MAPPING`: a test holds the lines the present version gives.
