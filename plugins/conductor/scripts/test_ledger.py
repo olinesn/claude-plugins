@@ -374,6 +374,17 @@ class FolderTest(Case):
                 mock.patch.dict(os.environ, CONDUCTOR_FOLDER_WAIT="0.1"):
             self.assertIn("didn't answer", self.run_ledger("verify", expect=1))
 
+    def test_a_drive_that_hangs_while_written_to_keeps_nobody_from_recording(self):
+        os.mkdir(self.at("drive"))
+        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        done, real = threading.Event(), copies.FolderCopy.add
+        self.addCleanup(done.set)
+        with mock.patch.object(copies.FolderCopy, "add", lambda c, e: done.wait(60) and 0 if "drive" in c.path else real(c, e)), \
+                mock.patch.dict(os.environ, CONDUCTOR_FOLDER_WAIT="0.1", CONDUCTOR_LOCK_WAIT="0.2"):
+            ids = {self.add(1), self.add(2)}  # the second finds the first's hold on the drive, and records all the same
+            self.assertIn("drive: ", self.said)
+        self.assertEqual(set(self.own_entries().versions), ids)
+
     def test_a_copy_needs_a_folder_above_it(self):
         self.run_ledger("add-copy", "drive", self.at("nowhere", "ledger"), expect=2)
         self.assertFalse(os.path.exists(self.at("nowhere")))
@@ -400,7 +411,7 @@ class RegistryTest(Case):
         ids = {
             "exclude": self.event("review.exclude", {"review": test_review, "reason": "a test"}),
             "finding": self.event("redteam.finding", {"id": "inputs-1", "lens": "inputs", "severity": "S1", "verdict": "confirmed",
-                                                      "area": "the copy step (src/copy.py)", "pr": "someone/thing#12"}),
+                                                      "area": "the copy step (src/copy.py)", "pr": "someone/thing#12", "commit": A}),
             "mutation": self.event("mutation.run", {"target": "src/copy.py", "score": 0.9, "caught": 9, "scored": 10, "survived": 1,
                                                     "pr": "https://github.com/someone/thing/pull/12"}),
             "fuzz": self.event("fuzz.run", {"target": "src/a.py+src/b.py", "properties": 3, "examples": 900, "failures": 1, "bugs": 1,
@@ -423,8 +434,8 @@ class RegistryTest(Case):
         self.assertEqual(got["review"]["counts"], {"findings": 2, "critical": 1, "minor": 1, "adopt": 1, "decline": 1})
         self.assertEqual(fields("exclude", "corrects", "void", "note"), (got["test_review"]["id"], True, "a test"))
         self.assertNotIn(got["test_review"]["id"], found.standing())
-        self.assertEqual(fields("finding", "plugin", "verdict", "severity", "repo", "pr", "files"),
-                         ("redteam", "confirmed", "S1", "someone/thing", 12, ["src/copy.py"]))
+        self.assertEqual(fields("finding", "plugin", "verdict", "severity", "repo", "pr", "files", "commit"),
+                         ("redteam", "confirmed", "S1", "someone/thing", 12, ["src/copy.py"], A))
         self.assertEqual(fields("mutation", "plugin", "repo", "pr", "files", "counts"),
                          ("mutation", "someone/thing", 12, ["src/copy.py"], {"caught": 9, "scored": 10, "survived": 1}))
         self.assertEqual(fields("fuzz", "plugin", "files"), ("fuzz", ["src/a.py", "src/b.py"]))
@@ -551,6 +562,28 @@ class RegistryTest(Case):
         self.run_ledger("verify")
         self.assertIn("registry: 0 added", self.run_ledger("update"))
         self.assertEqual(self.own_entries().get("agentops:" + event)["counts"], {"bugs": 1})
+
+    def test_a_clone_in_the_middle_of_a_rebase_is_read_when_it_is_over(self):
+        self.event("fuzz.run", {"target": "a.py", "bugs": 1})
+        self.run_ledger("update")
+        [name] = self.registry_events()
+        event, busy = self.at("agentops", "registry", *name.split("/")), self.at("agentops", "registry", ".git", "rebase-merge")
+
+        def over():
+            os.rename(self.at("held.json"), event)
+            os.rmdir(busy)
+        os.mkdir(busy)
+        os.rename(event, self.at("held.json"))
+        timer = threading.Timer(0.3, over)
+        timer.start()
+        said = self.run_ledger("update", "--offline", expect=1)
+        timer.join()
+        self.assertIn("registry: 0 added", said)
+        os.mkdir(busy)
+        with mock.patch.dict(os.environ, CONDUCTOR_REBASE_WAIT="0.1"):
+            self.run_ledger("update", "--offline", expect=1)
+        self.assertIn("rebasing its clone", self.said)
+        os.rmdir(busy)
 
     def test_without_agentops_or_a_registry_the_other_copies_go_on(self):
         for env, why in ((dict(CONDUCTOR_AGENTOPS=self.at("none.py")), "isn't installed"),

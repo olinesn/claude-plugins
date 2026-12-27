@@ -65,34 +65,50 @@ def level(offline=False):
         cfg = copies.config()
     places = copies.copies(cfg)
     registries = [c for c in places if isinstance(c, copies.RegistryCopy)]
+    folders = [c for c in places if isinstance(c, copies.FolderCopy)]
+    others = [c for c in folders if not c.own]
     for c in [] if offline else registries:  # takes in what other computers recorded
         try:
             c.sync()
             c.away = None
         except NotReached as e:
             c.away = str(e)
+    everything, reached = Ledger(), []
+
+    def look(c):
+        try:
+            everything.merge(c.reach())
+            reached.append(c)
+        except NotReached as e:
+            not_done.append(f"{c.name}: not reached, so skipped: {e}")
+
+    def fill(c):
+        def files(c):
+            why = render.write(everything, c.path)
+            if why:
+                not_done.append(f"{c.name}: SUMMARY.md not written: {why}")
+        try:
+            c.added = c.fill(everything, files)[0] if isinstance(c, copies.FolderCopy) else c.add(c.lacks(everything))
+            done.append(f"{c.name}: {c.added} added, {len(c.ledger)} entries")
+            not_done.extend(f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost())
+        except (NotReached, Trouble) as e:
+            not_done.append(f"{c.name}: {e}")
+
+    for c in others:
+        look(c)
     with locked():
-        everything, reached = Ledger(), []
-        for c in places:
-            try:
-                everything.merge(c.reach())
-                reached.append(c)
-            except NotReached as e:
-                not_done.append(f"{c.name}: not reached, so skipped: {e}")
+        mine = [c for c in folders if c.own]
+        for c in mine + registries:
+            look(c)
         for e in importer.log_entries(pr_standards_log(), cfg["writer"]):
             if e["id"] not in everything:
                 everything.add(e)
-        for c in sorted(reached, key=lambda c: not c.own):  # this computer's first
-            try:
-                n = c.added = c.add(c.lacks(everything))
-                done.append(f"{c.name}: {n} added, {len(c.ledger)} entries")
-                not_done += [f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost()]
-                if isinstance(c, copies.FolderCopy):
-                    why = render.write(everything, c.path)
-                    if why:
-                        not_done.append(f"{c.name}: SUMMARY.md not written: {why}")
-            except (OSError, NotReached) as e:
-                not_done.append(f"{c.name}: {e if isinstance(e, NotReached) else f'{type(e).__name__}: {e}'}")
+        for c in mine + registries:  # this computer's first
+            if c in reached:
+                fill(c)
+    for c in others:
+        if c in reached:
+            fill(c)
     for c in registries:
         if offline:
             not_done.append(f"{c.name}: not sent to GitHub (--offline)")

@@ -16,6 +16,7 @@ nothing mounted, or another folder, and nothing is written there.
 """
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
@@ -74,13 +75,33 @@ def write_whole(path, text):
         raise
 
 
+def in_time(what, wait):
+    """what(), given up after wait seconds: a drive that hangs can't be interrupted, only left behind."""
+    got = {}
+
+    def run():
+        try:
+            got["value"] = what()
+        except BaseException as e:
+            got["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(wait)
+    if t.is_alive():
+        raise NotReached(f"it didn't answer in {wait:g} s")
+    if "error" in got:
+        raise got["error"]
+    return got["value"]
+
+
 @contextlib.contextmanager
-def locked(wait=None):
+def locked(name="lock", wait=None):
     """One ledger command at a time writes on this computer. The system lets go of the lock when its process ends,
-    however it ends."""
+    however it ends. Each folder besides this computer's own has a lock of its own, so that a drive that hangs keeps
+    nobody from recording."""
     wait = seconds("CONDUCTOR_LOCK_WAIT", 60) if wait is None else wait
     os.makedirs(home(), mode=0o700, exist_ok=True)
-    f = open(os.path.join(home(), "lock"), "a")
+    f = open(os.path.join(home(), name), "a")
     try:
         end = time.monotonic() + wait
         while True:
@@ -175,25 +196,23 @@ class FolderCopy:
 
     def reach(self):
         """Reads the copy. A drive that doesn't answer in time counts as not reached."""
-        found = {}
-
-        def look():
-            try:
-                found["ledger"], found["damaged"] = self.read()
-            except NotReached as e:
-                found["why"] = str(e)
-            except OSError as e:
-                found["why"] = f"{type(e).__name__}: {e.strerror or e}"
-        wait = seconds("CONDUCTOR_FOLDER_WAIT", 30)
-        t = threading.Thread(target=look, daemon=True)
-        t.start()
-        t.join(wait)
-        if t.is_alive():
-            raise NotReached(f"it didn't answer in {wait:g} s")
-        if "why" in found:
-            raise NotReached(found["why"])
-        self.ledger, self.damaged = found["ledger"], found["damaged"]
+        try:
+            self.ledger, self.damaged = in_time(self.read, seconds("CONDUCTOR_FOLDER_WAIT", 30))
+        except OSError as e:
+            raise NotReached(f"{type(e).__name__}: {e.strerror or e}") from None
         return self.ledger
+
+    def fill(self, everything, then=lambda c: None):
+        """Adds what the copy lacks, then does the rest (its two files). Returns (how many it added, what then gave).
+        It reads the copy again first: another command here may have filled it since."""
+        def run():
+            with contextlib.nullcontext() if self.own else locked("lock-" + hashlib.sha256(self.path.encode()).hexdigest()[:16]):
+                self.ledger, self.damaged = self.read()
+                return self.add(self.lacks(everything)), then(self)
+        try:
+            return in_time(run, seconds("CONDUCTOR_FOLDER_WAIT", 30) * 2)
+        except OSError as e:
+            raise NotReached(f"{type(e).__name__}: {e.strerror or e}") from None
 
     def read(self):
         if self.own:
@@ -323,8 +342,26 @@ class RegistryCopy:
         return r.stdout.strip()
 
     def reach(self):
-        """Reads this computer's clone, which agentops brings up to date at each session's start and at sync()."""
-        entries, unread = importer.registry_entries(importer.Folder(self.folder()))
+        """Reads this computer's clone, which agentops brings up to date at each session's start and at sync(). While
+        agentops rebases it, files that aren't on GitHub yet are gone from it for a moment: then it is read again."""
+        reg = self.folder()
+
+        def rebasing():
+            return any(os.path.isdir(os.path.join(reg, ".git", d)) for d in ("rebase-merge", "rebase-apply"))
+
+        def head():
+            return subprocess.run(["git", "-C", reg, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+
+        end = time.monotonic() + seconds("CONDUCTOR_REBASE_WAIT", 10)
+        while True:
+            before, busy = head(), rebasing()
+            if not busy:
+                entries, unread = importer.registry_entries(importer.Folder(reg))
+                if not rebasing() and head() == before:
+                    break
+            if time.monotonic() >= end:
+                raise NotReached("agentops has been rebasing its clone all the while")
+            time.sleep(0.1)
         self.ledger, self.damaged = Ledger(entries), [f"{n} can't be read" for n in unread]
         return self.ledger
 

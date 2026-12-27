@@ -124,8 +124,10 @@
    "entry": {
     "area": "the copy step (src/copy.py)",
     "at": "2026-01-02T03:04:05.123456Z",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "data": {
      "area": "the copy step (src/copy.py)",
+     "commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "id": "inputs-1",
      "lens": "inputs",
      "pr": "someone/thing#12",
@@ -145,7 +147,7 @@
     "repo": "someone/thing",
     "session": "s-1",
     "severity": "S1",
-    "sum": "5fe836aeac1e113b",
+    "sum": "24cfa7ee92c47786",
     "v": 1,
     "verdict": "confirmed",
     "writer": "registry"
@@ -154,6 +156,7 @@
     "at": "2026-01-02T03:04:05.123456Z",
     "data": {
      "area": "the copy step (src/copy.py)",
+     "commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "id": "inputs-1",
      "lens": "inputs",
      "pr": "someone/thing#12",

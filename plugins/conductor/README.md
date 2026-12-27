@@ -60,7 +60,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 
 - **`pass-open`** when the attack is back, before anything else: the commit attacked, who attacked what, each finding with its severity and verdict (redteam's `verified.json` as it is).
 - **`pass-complete`** when it is done: the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
-- **`check`** says yes for the commit attacked, a commit listed as a fix, and the final commit, of that repository and pull request, and no other. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
+- **`check`** says yes for the commit attacked, a commit listed as a fix, and the final commit, of that repository and pull request, and no other. It answers from what this computer knows: a pass, or a correction, recorded elsewhere counts once `update` has brought it in. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
 
 ## The copies
 

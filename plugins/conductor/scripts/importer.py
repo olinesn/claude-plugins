@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 
-from entries import PLUGINS, REPO, plain, read_stamp, sealed, stamp
+from entries import COMMIT, PLUGINS, REPO, plain, read_stamp, sealed, stamp
 
 # The version of the reading below. Raise it when an event should give different fields: the new reading is then added
 # beside the old one, and readers use the newer (entries.chosen).
@@ -124,6 +124,8 @@ def event_entry(event, path, session_repo=None):
     if isinstance(area, str) and area.strip():
         entry["area"] = area
         entry["files"] = paths_in(area) if kind.split(".")[0] in ("mutation", "fuzz", "redteam") else []
+    if isinstance(data.get("commit"), str) and COMMIT.match(data["commit"].lower()):
+        entry["commit"] = data["commit"].lower()
     if kind == "redteam.finding":
         entry.update({k: data[k] for k in ("verdict", "severity") if isinstance(data.get(k), str)})
     elif kind == "review.run":
