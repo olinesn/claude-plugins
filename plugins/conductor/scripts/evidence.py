@@ -16,6 +16,7 @@ import stat
 import tempfile
 import time
 import unicodedata
+import uuid
 
 STORE = "evidence"
 MEGABYTES = 25  # for one entry. A red team's contract, findings, tests and verdicts are well under 1
@@ -72,6 +73,8 @@ def survey(given):
     out, roots = [], []
     given = [os.path.abspath(os.path.expanduser(p)) for p in given]
     for path in given:
+        if os.path.islink(path):
+            raise Refused(f"{path} is a link: give what it leads to")
         if not os.path.exists(path):
             raise Refused(f"{path} isn't there")
         roots.append((path, "" if len(given) == 1 and os.path.isdir(path) else os.path.basename(path)))
@@ -175,7 +178,7 @@ def place(root, entry):
 class Taken:
     """Evidence copied into the store's waiting room, before its entry has an id."""
 
-    def __init__(self, root, given):
+    def __init__(self, root, given, beat=lambda: None):
         """Copies the files given. Raises Refused, and leaves nothing, when they can't all be kept whole."""
         self.root, found = root, survey(given)
         os.makedirs(os.path.join(root, STORE), mode=0o700, exist_ok=True)
@@ -185,7 +188,7 @@ class Taken:
                 target = os.path.join(self.waiting, *rel.split("/"))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 try:
-                    sha, size = copy(path, target, left)
+                    sha, size = copy(path, target, left, beat)
                 except Unreadable as e:
                     raise Refused(str(e)) from None
                 except OSError as e:
@@ -200,14 +203,41 @@ class Taken:
         return {"folder": f"{STORE}/{folder_name(entry_id, self.files)}", "files": self.files}
 
     def settle(self, entry):
-        """Gives the files their place under the entry's id."""
-        os.rename(self.waiting, place(self.root, entry))
+        """Gives the files their place under the entry's id. The place can be there already, left by a command that stopped
+        before it wrote the entry's line: then it gets what it lacks."""
+        self.placed = place(self.root, entry)
+        if not os.path.lexists(self.placed):
+            os.rename(self.waiting, self.placed)
+            self.waiting = None
+            return
+        self.placed = None
+        for rel in wrong(self.root, entry, deep=True):
+            target = os.path.join(place(self.root, entry), *rel.split("/"))
+            set_aside(target)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.replace(os.path.join(self.waiting, *rel.split("/")), target)
+
+    placed = None
+
+    def drop(self, undo=False):
+        """Takes away what is still waiting; with undo, the place these files were given as well, when it was new."""
+        for folder in [self.waiting] + ([self.placed] if undo else []):
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
         self.waiting = None
 
-    def drop(self):
-        if self.waiting:
-            shutil.rmtree(self.waiting, ignore_errors=True)
-            self.waiting = None
+
+def set_aside(path):
+    """Gives a file that isn't what its entry says another name beside it, one made from what it holds. It is moved
+    first and looked at then, so that a good file another computer just put there is seen for what it is."""
+    if not os.path.lexists(path):
+        return
+    tmp = f"{path}.damaged-{uuid.uuid4().hex[:12]}"
+    os.rename(path, tmp)
+    with contextlib.suppress(OSError):  # one that can't be read keeps the name it has now
+        name = f"{path}.damaged-{digest_of(tmp)[:12]}"
+        if os.path.isfile(tmp) and not os.path.lexists(name):
+            os.rename(tmp, name)
 
 
 def wrong(root, entry, deep=False, beat=lambda: None):
@@ -253,8 +283,9 @@ def bring(root, entry, rel, sources, beat=lambda: None):
                 continue
             if got != (want["sha256"], want["bytes"]):
                 continue
-            if os.path.lexists(target):
-                os.replace(target, f"{target}.damaged-{digest_of(target)[:12] if os.path.isfile(target) else '0' * 12}")
+            if os.path.isfile(target) and not os.path.islink(target) and digest_of(target) == want["sha256"]:
+                return True  # another computer has just mended it
+            set_aside(target)
             os.replace(tmp, target)
             return True
         finally:

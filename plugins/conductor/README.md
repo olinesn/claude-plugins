@@ -21,12 +21,13 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 | Command | What it does | Exit code |
 |---|---|---|
 | `update` | Imports what is new, adds to every copy what it lacks, writes the two files. `--deep` also reads every kept file in full and replaces one that changed | 0, or 1 when something wasn't reached, read or kept |
-| `verify` | Says which copy lacks which entries, and which of the files they keep, each checked by its sha256 | 0 only when every copy was reached and has everything |
-| `check --repo o/n --pr N --commit C` | Whether a completed pass covers a commit. Waits for no network. The repository can be left out inside a checkout | 0 only when one does; 1 when none does, with why; 2 when it can't tell |
-| `find` | Entries by `--repo`, `--pr`, `--plugin`, `--kind`, `--file`, `--since` and `--until` (days, this computer's own unless `--utc`); `--json` for whole entries | 0 |
+| `verify` | Says which copy lacks which entries, and which of the files they keep, each checked by its sha256; also damaged lines, and a `LEDGER.md` or `SUMMARY.md` that is behind | 0 only when every copy was reached and has everything |
+| `check --repo o/n --pr N --commit C` | Whether a completed pass covers a commit. Waits for no network. The repository can be left out inside a checkout | 0 only when one does; 1 when none does, with why; 2 when it can't tell, as when this computer's copy can't be read, or has a damaged line that could be a correction |
+| `find` | Entries by `--repo`, `--pr`, `--plugin`, `--kind`, `--file`, `--since` and `--until` (days, this computer's own unless `--utc`); `--json` for whole entries | 0, or 1 when something couldn't be read, which it names |
 | `pass-open`, `pass-complete` | The two entries of a pass, below | 0 once this computer's copy holds it |
 | `add` | Anything else a plugin did | the same |
 | `correct <id>` | Says that an entry is wrong: `--void`, or what it should have said | the same |
+| `accept-damage <line>` | Says that a damaged line, which no copy can restore, is lost for good, so that `verify` and `check` stop waiting for it | the same |
 | `copies`, `add-copy <name> <folder>` | Where the copies are; one more folder | |
 
 **What keeps it current:** the commands themselves. `check` and `find` read new events from the registry's clone as they are asked, and every command that records something runs `update` afterwards. Between those, nothing runs by itself, so a cloud-drive copy is as new as the last `update`.
@@ -35,7 +36,7 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 
 ## An entry
 
-One JSON object on one line, always written the same way, with a checksum of itself (`sum`). Fields that hold nothing are left out.
+One JSON object on one line, always written the same way (its id first, so that a line that was cut off still says whose it was), with a checksum of itself (`sum`). Fields that hold nothing are left out.
 
 | Field | What |
 |---|---|
@@ -47,9 +48,12 @@ One JSON object on one line, always written the same way, with a checksum of its
 | `counts`, `verdict`, `severity`, `cost_usd` | what came out |
 | `evidence` | the files it keeps: their folder in the ledger, and each one's size and sha256. Or `none`, and why |
 | `corrects`, `void`, `note` | the entry this one corrects, `void` when it only says that the other is wrong, and why |
+| `recorded` | in a correction that takes another entry's place, when it was made; its `at` stays the day of what it describes |
 | `source`, `data` | for an imported event: its file in the registry, and everything it holds |
 
 **Entries are only ever added.** A line that was cut off or changed by hand no longer matches its checksum: it stays, it isn't read as an entry, the entry is added again from another copy, and `verify` names it when no copy has it.
+
+**Corrections:** voiding an entry that took another's place brings the other back; voiding the first of a line takes all of it away. Voiding a void undoes it.
 
 **Imported, and only read:** every event in agentops' registry (`review.*`, `redteam.finding`, `mutation.run`, `fuzz.run`, `loop.*`, `cost.run`, `pr.*`, `compare.run` and any new type), once each, however often and on however many computers. An event that names no repository gets the one its session worked in, from the session's trace. From pr-standards' own log: calls held for a private name or for going to another repository. A pull request held for its description leaves no line in that log, so those aren't here.
 
@@ -82,7 +86,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 
 - **Merging is a union of lines:** any order, any number of times, gives the same ledger.
 - **Two computers meet in a folder they both list,** such as a cloud drive's. In it, each writes a file of its own in `entries/`, so a drive that syncs has nothing to choose between.
-- **A copy that can't be reached is skipped** and gets what it lacks the next time. A folder is known by a marker file, so an unmounted drive's empty mount point is never written to.
+- **A copy that can't be reached is skipped** and gets what it lacks the next time. A folder is known by a marker that each computer writes there for itself, so an unmounted drive's empty mount point is never written to. A drive that hangs is given up after 30 seconds, and keeps nobody from recording.
 
 ## The two files
 
@@ -97,7 +101,8 @@ A file that would pass 150,000 characters is split by year, then month, and `LED
 
 ```bash
 python3 plugins/conductor/scripts/test_ledger.py
+python3 plugins/conductor/scripts/test_ledger_faults.py   # the faults its red team found before the first release
 python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py   # needs pytest and hypothesis
 ```
 
-The first runs this repository's agentops and pr-standards for real, against a throwaway registry with a local remote. If you change how an event is read (`event_entry` in `importer.py`), raise `MAPPING`: a test holds the lines the present version gives.
+The first two run this repository's agentops and pr-standards for real, against a throwaway registry with a local remote. If you change how an event is read (`event_entry` in `importer.py`), raise `MAPPING`: a test holds the lines the present version gives.

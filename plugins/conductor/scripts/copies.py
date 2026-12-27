@@ -8,11 +8,12 @@ all of its files together. The files that entries keep are in evidence/ (evidenc
 The ledger never goes to GitHub, or to any git remote: a folder inside a git working tree is refused, each time.
 
 Bringing the copies level only ever adds. A place that can't be reached is skipped, and gets what it lacks the next
-time. A folder is known by a marker file made when it was added: without it, the folder is a mount point with nothing
-mounted, or another folder, and nothing is written there.
+time. A folder is known by a marker file that this computer made when it was added (each computer has its own, so that a
+drive never has to choose between two): without it, the folder is a mount point with nothing mounted, or another folder,
+and nothing is written there.
 """
 import contextlib
-import glob
+import errno
 import hashlib
 import json
 import os
@@ -23,7 +24,7 @@ import time
 import uuid
 
 import evidence
-from entries import Ledger, dumps, lost, read
+from entries import Ledger, digest, line_of, lost, read
 
 try:
     import fcntl  # macOS, Linux
@@ -31,7 +32,7 @@ except ImportError:  # Windows
     fcntl = None
     import msvcrt
 
-MARKER = "conductor-ledger.json"
+MARKERS = "computers"
 OWN = "this computer"
 
 
@@ -112,6 +113,10 @@ def locked(name="lock", wait=None):
     however it ends. Each folder besides this computer's own has a lock of its own, so that a drive that hangs keeps
     nobody from recording."""
     wait = seconds("CONDUCTOR_LOCK_WAIT", 60) if wait is None else wait
+    tree = in_git(home())
+    if tree:
+        raise Trouble(f"{home()} is inside a git working tree ({tree}), and nothing of the ledger may ever be committed or "
+                      "pushed: nothing was recorded or read. Set $CONDUCTOR_HOME to a folder outside")
     os.makedirs(home(), mode=0o700, exist_ok=True)
     f = open(os.path.join(home(), name), "a")
     try:
@@ -124,7 +129,9 @@ def locked(name="lock", wait=None):
                     f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                 break
-            except OSError:
+            except OSError as e:
+                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EDEADLK):
+                    raise Trouble(f"{os.path.join(home(), name)} can't be locked: {e.strerror or e}") from None
                 if time.monotonic() >= end:
                     raise Trouble(f"another ledger command has been at work for over {wait:g} s; nothing was done: "
                                   "try again") from None
@@ -180,34 +187,32 @@ def config():
 
 class FolderCopy:
     def __init__(self, item, writer):
-        self.name, self.writer, self.mark = item["name"], writer, item.get("marker")
+        self.name, self.writer = item["name"], writer
         self.path = os.path.abspath(os.path.expanduser(item["path"]))
         self.own = os.path.realpath(self.path) == os.path.realpath(os.path.join(home(), "ledger"))
         self.damaged, self.ledger = [], None
 
     def refuse_git(self):
-        tree = in_git(self.path)
+        inside = [self.path] + [os.path.join(self.path, d) for d in ("entries", "share", MARKERS, evidence.STORE)]
+        tree = next(filter(None, map(in_git, inside)), None)
+        with contextlib.suppress(OSError):
+            tree = tree or next((e.path for e in os.scandir(inside[-1]) if os.path.lexists(os.path.join(e.path, ".git"))), None)
         if tree:
             raise NotReached(f"{self.path} is inside a git working tree ({tree}), and the ledger must never be committed or "
                              "pushed: keep it in a folder outside" + (" ($CONDUCTOR_HOME sets one)" if self.own else ""))
 
     def marker(self):
-        with open(os.path.join(self.path, MARKER), encoding="utf-8") as f:
-            return json.load(f).get("copy")
+        return os.path.join(self.path, MARKERS, self.writer + ".json")
 
     def create(self):
-        """Makes the folder and its marker, and returns the marker. The folder above it has to be there."""
+        """Makes the folder and this computer's marker in it. The folder above it has to be there."""
         self.refuse_git()
         with contextlib.suppress(FileExistsError):
             os.mkdir(self.path, 0o700)
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            if isinstance(self.marker(), str):  # another computer added this folder before
-                return self.marker()
-        mark = uuid.uuid4().hex
-        write_whole(os.path.join(self.path, MARKER), json.dumps(
-            {"copy": mark, "about": "A copy of the conductor plugin's ledger. Start with LEDGER.md. Entries are only ever "
-                                    "added to entries/: don't change or remove a line there."}) + "\n")
-        return mark
+        os.makedirs(os.path.dirname(self.marker()), mode=0o700, exist_ok=True)
+        write_whole(self.marker(), json.dumps({
+            "computer": self.writer, "about": "This folder is a copy of the conductor plugin's ledger, and this computer writes to "
+            "it. Start with LEDGER.md. Entries are only ever added to entries/: don't change or remove a line there."}) + "\n")
 
     def in_time(self, what):
         """what(beat) on this copy's files. A drive that doesn't answer counts as not reached."""
@@ -220,12 +225,17 @@ class FolderCopy:
         self.ledger, self.damaged = self.in_time(lambda beat: self.read())
         return self.ledger
 
+    def held(self, what="lock-"):
+        """This copy's own lock: one command here at a time changes it."""
+        name = what + hashlib.sha256(self.path.encode("utf-8", "backslashreplace")).hexdigest()[:16]
+        return locked(name, seconds("CONDUCTOR_FOLDER_WAIT", 30) * 0.8)
+
     def fill(self, everything, then):
-        """Adds what the copy lacks, then does the rest. Returns (how many it added, what then gave). It reads the copy
-        again first: another command here may have filled it since. For this computer's own copy, hold the lock."""
+        """Adds what the copy lacks, then does the rest with what it holds now. Returns (how many it added, what then
+        gave). It reads the copy again first: another command here may have filled it since. For this computer's own copy,
+        hold the lock."""
         def run(beat):
-            name = "lock-" + hashlib.sha256(self.path.encode("utf-8", "backslashreplace")).hexdigest()[:16]
-            with contextlib.nullcontext() if self.own else locked(name, seconds("CONDUCTOR_FOLDER_WAIT", 30) * 0.8):
+            with contextlib.nullcontext() if self.own else self.held():
                 self.ledger, self.damaged = self.read()
                 beat()
                 return self.add(self.ledger.missing(everything)), then(self, beat)
@@ -238,18 +248,34 @@ class FolderCopy:
             return [(e, bad) for e, bad in found if bad]
         return self.in_time(run)
 
+    def strays(self, everything):
+        """The folders of kept files that no entry names: a command stopped after it copied them and before it wrote the
+        entry."""
+        named = {evidence.folder_name(e["id"], e["evidence"]["files"]) for e in everything.lines.values() if evidence.files_of(e)}
+
+        def run(beat):
+            try:
+                return sorted(n for n in os.listdir(os.path.join(self.path, evidence.STORE)) if not n.startswith(".") and n not in named)
+            except FileNotFoundError:
+                return []
+        return self.in_time(run)
+
     def bring_evidence(self, everything, others, deep=False):
         """Copies in the evidence this copy lacks, from others that have it. Returns (how many files came, what is still
         lacking, one line each)."""
         def run(beat):
             came, still = 0, []
-            evidence.tidy(self.path)
-            for e in everything.entries():
-                for rel, why in evidence.wrong(self.path, e, deep, beat).items():
-                    if evidence.bring(self.path, e, rel, [c.path for c in others], beat):
-                        came += 1
-                    else:
-                        still.append(f"{e['id']}: {rel}: {why}")
+            with self.held("lock-files-"):
+                evidence.tidy(self.path)
+                for e in everything.entries():
+                    for rel, why in evidence.wrong(self.path, e, deep, beat).items():
+                        try:
+                            there = evidence.bring(self.path, e, rel, [c.path for c in others], beat)
+                        except OSError as err:  # this file alone: the next may well go in
+                            there, why = False, f"{why}, and can't be put back: {err.strerror or err}"
+                        came += there
+                        if not there:
+                            still.append(f"{e['id']}: {rel}: {why}")
             return came, still
         return self.in_time(run)
 
@@ -258,17 +284,15 @@ class FolderCopy:
         if self.own:
             os.makedirs(os.path.join(self.path, "entries"), mode=0o700, exist_ok=True)
         else:
-            try:
-                mark = self.marker()
-            except FileNotFoundError:
-                raise NotReached("the folder, or the marker that says it is this ledger's, isn't there: is the drive "
-                                 "mounted?") from None
-            except (ValueError, AttributeError):
-                raise NotReached(f"its {MARKER} can't be read") from None
-            if self.mark and mark != self.mark:
-                raise NotReached("the folder there belongs to another ledger")
+            if not os.path.isfile(self.marker()):
+                raise NotReached("the folder, or this computer's marker in it, isn't there: is the drive mounted? (add-copy "
+                               "adds a folder)")
         ledger, damaged = Ledger(), []
-        for path in sorted(glob.glob(os.path.join(glob.escape(self.path), "entries", "*.jsonl"))):
+        try:
+            names = os.listdir(os.path.join(self.path, "entries"))
+        except FileNotFoundError:  # nothing was ever written here
+            names = []
+        for path in sorted(os.path.join(self.path, "entries", n) for n in names if n.endswith(".jsonl")):
             with open(path, "rb") as f:
                 entries, wrong = read(f.read())
             for e in entries:
@@ -279,9 +303,23 @@ class FolderCopy:
     def lost(self):
         return lost(self.damaged, self.ledger)
 
+    def behind(self):
+        """Which of the two files made from the entries is missing, or was made from other entries than this copy holds."""
+        want, out = f"digest {digest(self.ledger)}", []
+        for name, needed in (("LEDGER.md", True), (os.path.join("share", "SUMMARY.md"), False)):
+            try:
+                with open(os.path.join(self.path, name), encoding="utf-8") as f:
+                    f.readline()
+                    if want not in f.readline():
+                        out.append(name)
+            except FileNotFoundError:
+                if needed:
+                    out.append(name)
+        return out
+
     def add(self, entries):
         """Adds these entries' lines to this computer's file in the folder, all or, if the disk fills, as many as fit."""
-        lines = [dumps(e) for e in entries]
+        lines = [line_of(e) for e in entries]
         if not lines:
             return 0
         os.makedirs(os.path.join(self.path, "entries"), mode=0o700, exist_ok=True)

@@ -150,21 +150,22 @@ class Case(unittest.TestCase):
 
 class EntryTest(Case):
     def test_a_line_that_was_changed_or_cut_is_not_an_entry(self):
-        line = en.dumps(made_up(1, note="caught 9 of 10")).encode()
+        line = en.line_of(made_up(1, note="caught 9 of 10")).encode()
         self.assertEqual(en.read(line + b"\n")[0], [made_up(1, note="caught 9 of 10")])
+        self.assertTrue(line.startswith(b'{"id":"'))
         for bad in (line.replace(b"9 of", b"8 of"), line[:-20], line[20:], b"[]", b'"x"', b"{}", b"\xff\xfe"):
-            found, damaged = en.read(bad + b"\n" + en.dumps(made_up(2)).encode())
+            found, damaged = en.read(bad + b"\n" + en.line_of(made_up(2)).encode())
             self.assertEqual((found, len(damaged)), ([made_up(2)], 1), bad)
 
     def test_only_a_line_feed_ends_a_line(self):
         e = made_up(1, note="one\u2028two\x85three\x0bfour\r\nfive")
-        text = en.dumps(e)
-        self.assertEqual(en.read(("\ufeff" + text + "\r\n\r\n" + en.dumps(made_up(2))).encode("utf-8"))[0], [e, made_up(2)])
+        text = en.line_of(e)
+        self.assertEqual(en.read(("\ufeff" + text + "\r\n\r\n" + en.line_of(made_up(2))).encode("utf-8"))[0], [e, made_up(2)])
 
     def test_what_json_cannot_hold_everywhere_becomes_text(self):
         e = made_up(1, data={"a": float("nan"), "b": [float("-inf"), 2 ** 80], "c": True, 3: "x"})
         self.assertEqual(e["data"], {"a": "nan", "b": ["-inf", str(2 ** 80)], "c": True, "3": "x"})
-        self.assertEqual(en.parse(en.dumps(e)), e)
+        self.assertEqual(en.parse(en.line_of(e)), e)
 
     def test_times_are_written_one_way(self):
         for given in ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000Z", "2026-01-01T22:04:05-05:00", "2026-01-02T08:34:05+0530"):
@@ -293,9 +294,9 @@ class FolderTest(Case):
 
     def test_another_ledgers_folder_is_left_alone(self):
         self.drive()
-        self.write("drive/ledger/" + copies.MARKER, '{"copy": "somebody else\'s"}')
+        os.rename(self.at("drive", "ledger", copies.MARKERS, self.writer() + ".json"), self.at("drive", "ledger", copies.MARKERS, "w-other.json"))
         self.add(1)
-        self.assertIn("belongs to another ledger", self.said)
+        self.assertIn("this computer's marker in it, isn't there", self.said)
         self.assertEqual(len(self.own_entries(self.at("drive", "ledger"))) if os.path.isdir(self.at("drive", "ledger", "entries")) else 0, 0)
 
     def test_two_computers_share_a_folder_and_never_a_file(self):
@@ -344,9 +345,46 @@ class FolderTest(Case):
         folder = self.at("conductor", "ledger", "entries")
         with open(os.path.join(folder, "w-other.jsonl"), "w", encoding="ascii") as f:
             f.write('{"at":"2026-01-01T0\n')
-        self.assertIn("w-other.jsonl, line 1", self.run_ledger("verify", expect=1))
+        told = self.run_ledger("verify", expect=1)
+        self.assertIn("w-other.jsonl, line 1", told)
         self.run_ledger("update", expect=1)
         self.assertIn("damaged", self.said)
+        self.run_ledger("accept-damage", "0123456789abcdef", "--note", "x", expect=2)
+        self.assertIn("no damaged line is called 0123456789abcdef", self.said)
+        [name] = re.findall(r"\[([0-9a-f]{16})\]", told)
+        accepted = self.run_ledger("accept-damage", name, "--note", "an entry of January, lost with the disk").strip()
+        self.run_ledger("update")
+        self.run_ledger("verify")
+        self.run_ledger("correct", accepted, "--void", "--note", "it may still be found")
+        self.run_ledger("verify", expect=1)
+
+    def test_a_line_cut_after_its_id_is_no_news_once_its_entry_is_back(self):
+        """However alike the entries' lines are: a line says whose it is before anything else."""
+        self.drive()
+        ids = [self.add(1), self.add(1)]
+        folder = self.at("conductor", "ledger", "entries")
+        [name] = os.listdir(folder)
+        with open(os.path.join(folder, name), "rb+") as f:
+            f.truncate(f.read().rstrip(b"\n").rfind(b"\n") + 60)
+        self.assertNotIn(ids[1], self.own_entries())
+        self.run_ledger("verify", expect=1)
+        self.run_ledger("update")
+        self.assertIn(ids[1], self.own_entries())
+        self.run_ledger("verify")
+
+    def test_verify_names_a_file_that_is_behind_its_entries(self):
+        self.add(1)
+        path = self.at("conductor", "ledger", "LEDGER.md")
+        with open(path, encoding="utf-8") as f:
+            old = f.read()
+        self.add(2)
+        self.run_ledger("verify")
+        self.write("conductor/ledger/LEDGER.md", old)
+        self.assertIn("LEDGER.md doesn't say what the entries do", self.run_ledger("verify", expect=1))
+        self.run_ledger("update")
+        self.run_ledger("verify")
+        os.remove(path)
+        self.run_ledger("verify", expect=1)
 
     def test_a_full_disk_is_reported_and_leaves_what_was_there(self):
         first = self.add(1)
@@ -384,6 +422,13 @@ class FolderTest(Case):
                 if t is not threading.current_thread():
                     t.join(10)
         self.assertEqual(set(self.own_entries().versions), ids)
+
+    def test_one_folder_is_one_copy_however_its_name_is_written(self):
+        self.drive()
+        if not os.path.isdir(self.at("DRIVE")):
+            self.skipTest("this disk tells upper from lower case")
+        self.run_ledger("add-copy", "again", self.at("DRIVE", "Ledger"), expect=2)
+        self.assertIn("is a copy already", self.said)
 
     def test_a_copy_needs_a_folder_above_it(self):
         self.run_ledger("add-copy", "drive", self.at("nowhere", "ledger"), expect=2)
@@ -523,7 +568,7 @@ class RegistryTest(Case):
         here = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1})
         os.rename(self.at("remote.git"), self.at("away.git"))
         self.run_ledger("update", expect=1)
-        self.assertIn("only this computer's clone was read", self.said)
+        self.assertIn("only its clone here was read", self.said)
         self.assertIn(here, self.own_entries())
         self.run_ledger("verify")
 
@@ -591,6 +636,15 @@ class RegistryTest(Case):
             self.assertIn("nothing to import", self.run_ledger("update"))
         self.run_ledger("verify")
 
+    def test_a_registry_that_is_configured_and_not_there_is_not_no_registry(self):
+        os.rename(self.at("agentops", "registry"), self.at("away"))
+        self.run_ledger("update", expect=1)
+        self.assertIn("isn't there now", self.said)
+        self.run_ledger("find", expect=1)
+        self.write("agentops/config.json", "{")
+        self.run_ledger("update", expect=1)
+        self.assertIn("config can't be read", self.said)
+
     def test_the_registry_is_the_one_agentops_uses(self):
         sys.path.insert(0, os.path.dirname(AGENTOPS))
         self.addCleanup(sys.path.remove, os.path.dirname(AGENTOPS))
@@ -617,12 +671,10 @@ class GitTest(Case):
                 self.run_ledger("add-copy", "x", path, expect=2)
                 self.assertIn("git working tree", self.said)
             with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("tree", "deep", "conductor")):
-                self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", expect=2)
-                self.assertIn("not recorded", self.said)
-                self.assertIn("git working tree", self.said)
-                self.run_ledger("update", expect=1)
-                self.run_ledger("verify", expect=1)
-                self.assertFalse(os.path.exists(self.at("tree", "deep", "conductor", "ledger")))
+                for args in (["add", "--plugin", "fuzz", "--kind", "fuzz.run"], ["update"], ["verify"], ["find"], ["copies"]):
+                    self.run_ledger(*args, expect=2)
+                    self.assertIn("git working tree", self.said)
+                self.assertFalse(os.path.exists(self.at("tree", "deep", "conductor")))  # no config or lock either
             if os.path.isdir(self.at("tree", ".git")):
                 os.rmdir(self.at("tree", ".git"))
         self.assertFalse(os.path.exists(self.at("tree", "ledger")))
@@ -735,6 +787,7 @@ class EvidenceTest(Case):
             return self.at("odd")
         self.refused(made(lambda d: os.symlink("/etc/hosts", os.path.join(d, "link"))), why="is a link")
         self.refused(made(lambda d: os.symlink(self.tmp, os.path.join(d, "link"))), why="is a link")
+        self.refused(os.path.join(made(lambda d: os.symlink(self.red_team_folder(), os.path.join(d, "link"))), "link"), why="is a link")
         self.refused(made(lambda d: os.mkfifo(os.path.join(d, "pipe"))), why="not a file")
         for name in ("a:b", "a?", "nul.txt", "ends.", "back\\slash", "new\nline"):
             self.refused(made(lambda d, name=name: open(os.path.join(d, name), "w").close()), why="can't be kept on every system")
@@ -827,6 +880,10 @@ class EvidenceTest(Case):
         with mock.patch.object(copies.FolderCopy, "add", mock.Mock(side_effect=OSError(5, "killed"))):
             self.with_evidence(self.red_team_folder(), expect=2)
         self.run_ledger("verify")
+        self.assertEqual(os.listdir(self.store()), [])
+        self.write("conductor/ledger/evidence/left-behind/report.md", "x")  # as a kill leaves it
+        self.assertIn("no entry names the files in evidence/left-behind", self.run_ledger("verify"))
+        shutil.rmtree(self.at("conductor", "ledger", "evidence", "left-behind"))
         with mock.patch.object(evidence.Taken, "settle", mock.Mock(side_effect=OSError(5, "killed"))):
             self.with_evidence(self.red_team_folder(), expect=2)
         self.assertEqual(len(self.own_entries()), 1)
@@ -868,6 +925,36 @@ class EvidenceTest(Case):
         self.assertEqual((got["repo"], len(self.kept(got))), ("someone/thing", 4))
         self.run_ledger("verify")
 
+    def test_findings_never_point_at_the_folder_that_will_be_gone(self):
+        folder = self.red_team_folder()
+        found = [dict(VERIFIED[0], repro=os.path.join(folder, "repro", "inputs-1", "test_x.py"), run=f"python {folder}/repro/inputs-1/test_x.py"),
+                 dict(VERIFIED[1], repro="/somewhere/else/test_y.py")]
+        name = self.open_pass("--evidence", folder, findings=found)
+        kept = self.own_entries().get(name)
+        self.assertEqual(kept["findings"][0]["repro"], "repro/inputs-1/test_x.py")
+        self.assertIn(kept["findings"][0]["repro"], kept["evidence"]["files"])
+        self.assertEqual(kept["findings"][0]["run"], "python repro/inputs-1/test_x.py")
+        self.assertNotIn("repro", kept["findings"][1])
+
+    def test_a_runs_folder_that_hangs_keeps_nobody_from_recording(self):
+        self.registry()
+        self.event("redteam.run", {"evidence": self.red_team_folder()}, session="s-9")
+        self.write(".claude/projects/p/s-9.jsonl", "{}\n")
+        done, hung, real, script = threading.Event(), [], evidence.survey, os.path.join(HERE, "ledger.py")
+        self.addCleanup(done.set)
+
+        def hang(given):  # while the folder doesn't answer, another session records
+            if not hung:
+                hung.append(subprocess.run([sys.executable, script, "add", "--plugin", "fuzz", "--kind", "fuzz.run", "--offline"], text=True,
+                                           capture_output=True, env=dict(os.environ, CONDUCTOR_LOCK_WAIT="0.5", CLAUDE_CONFIG_DIR=self.at("none"))))
+                done.wait(60)
+            return real(given)
+        with mock.patch.object(evidence, "survey", hang), mock.patch.dict(os.environ, CONDUCTOR_FOLDER_WAIT="2"):
+            self.run_ledger("update", expect=1)
+        self.assertIn("didn't answer", self.said)
+        self.assertEqual(hung[0].returncode, 0, hung[0].stderr)
+        done.set()
+
     def test_a_correction_points_to_the_entry_that_keeps_the_files(self):
         name = self.open_pass("--evidence", self.red_team_folder())
         fixed = self.run_ledger("correct", name, "--set-file", self.write("fixed.json", '{"area": "x"}'), "--note", "n").strip()
@@ -878,7 +965,7 @@ class EvidenceTest(Case):
         self.write("secret.txt", "x")
         sha = evidence.digest_of(self.at("secret.txt"))
         entry = made_up(1, evidence={"files": {rel: {"sha256": sha, "bytes": 1} for rel in ("../../../secret.txt", "/etc/hosts", "a//b", "C:/x")}})
-        self.write("conductor/ledger/entries/w-x.jsonl", en.dumps(entry) + "\n")
+        self.write("conductor/ledger/entries/w-x.jsonl", en.line_of(entry) + "\n")
         self.assertEqual(evidence.files_of(entry), {})
         self.run_ledger("update", expect=1)
         self.assertIn("not a file the ledger can keep", self.run_ledger("verify", expect=1))
@@ -907,6 +994,9 @@ class PrStandardsLogTest(Case):
                          [("a private name", None)] * 2 + [("another repository", "someone/thing")])
         self.assertEqual(len({e["id"] for e in found}), 3)
         self.assertEqual(importer.log_entries(self.at("no such log"), "w"), [])
+        os.makedirs(self.at("pr-standards", "hook.log"))  # there, and not a file that can be read
+        self.run_ledger("update", expect=1)
+        self.assertIn("log can't be read", self.said)
 
 
 class PassTest(Case):
@@ -969,18 +1059,30 @@ class PassTest(Case):
         self.run_ledger("correct", done, "--set-file", fixed, "--note", "the final commit was mistyped")
         self.check(D, 0)
         self.assertIn("corrected by a later one", self.check(C, 1))
-        for which, more in ((name, "its opening entry was voided: it was another branch"), (done, "it was voided")):
-            saved = self.at("saved")
-            shutil.copytree(self.at("conductor"), saved)
-            standing = [e for e in self.own_entries().entries() if e["id"] in self.own_entries().standing()]
-            target = name if which == name else next(e["id"] for e in standing if e["kind"] == passes.COMPLETED)
+        redone = next(e["id"] for e in self.own_entries().entries() if e.get("corrects") == done)
+        void = self.run_ledger("correct", redone, "--void", "--note", "it was right the first time").strip()
+        self.assertIn(f"{done}, which it replaced, stands again", self.said)
+        self.check(C, 0)
+        self.assertIn("completed entry was voided: it was right the first time", self.check(D, 1))
+        self.run_ledger("correct", void, "--void", "--note", "no, it was mistyped")
+        self.check(D, 0)
+        for target in (done, name):  # the first of a line takes all of it away, however often it was replaced
             void = self.run_ledger("correct", target, "--void", "--note", "it was another branch").strip()
-            self.assertIn(more, self.check(D, 1))
-            self.check(A, 1)
+            for commit in (A, B, C, D):
+                self.check(commit, 1)
+            self.run_ledger("correct", target, "--void", "--note", "again", expect=2)
+            self.assertIn("void already", self.said)
             self.run_ledger("correct", void, "--void", "--note", "no, it was right")
             self.check(D, 0)
-            shutil.rmtree(self.at("conductor"))
-            os.rename(saved, self.at("conductor"))
+
+    def test_voiding_a_mistaken_correction_of_an_opening_brings_the_pass_back(self):
+        name = self.open_pass()
+        self.run_ledger("pass-complete", name, *DONE)
+        wrong = self.write("wrong.json", json.dumps({"commit": D}))
+        mistake = self.run_ledger("correct", name, "--set-file", wrong, "--note", "x").strip()
+        self.check(C, 1)
+        self.run_ledger("correct", mistake, "--void", "--note", "it was right")
+        self.check(C, 0)
 
     def test_a_finding_found_real_after_all_uncovers_the_pass(self):
         name = self.open_pass()
@@ -1016,6 +1118,10 @@ class PassTest(Case):
             covered, why = passes.check(en.Ledger([en.sealed(e) for e in held]), "someone/thing", 7, C)
             self.assertFalse(covered, what)
             self.assertTrue(why and all(why), what)
+
+    def test_check_on_a_computer_with_no_ledger_makes_none(self):
+        self.assertIn("no pass is on record", self.check(A, 1))
+        self.assertFalse(os.path.exists(self.at("conductor")))
 
     def test_check_says_it_cannot_tell(self):
         for args in (["--repo", "nonsense", "--pr", "7", "--commit", A], ["--repo", "a/b", "--pr", "x", "--commit", A],
@@ -1060,7 +1166,7 @@ class FindTest(Case):
             made_up(3, repo="a/c", pr=1, files=["lib/src/copy.py"], at="2026-03-02T00:00:00Z"),
             made_up(4, corrects=made_up(3)["id"], void=True, plugin="conductor", kind="correction", at="2026-03-03T00:00:00Z"),
         ]
-        self.write("conductor/ledger/entries/w-x.jsonl", "".join(en.dumps(r) + "\n" for r in rows))
+        self.write("conductor/ledger/entries/w-x.jsonl", "".join(en.line_of(r) + "\n" for r in rows))
 
     def found(self, *args):
         return [int(json.loads(line)["id"][-4:-2]) for line in self.run_ledger("find", "--json", *args).splitlines()]
@@ -1121,6 +1227,11 @@ class FilesTest(Case):
         self.assertGreater(len([n for n in os.listdir(self.at("out")) if re.match(r"LEDGER-20\d\d", n)]), 1)
         render.write(self.ledger(3), self.at("out"))
         self.assertEqual(set(os.listdir(self.at("out"))), {"LEDGER.md", "LEDGER-notes.md", "share"})
+
+    def test_a_row_with_very_many_files_stays_short(self):
+        files = render.summary_files(self.ledger(1, files=[f"src/f{n}.py" for n in range(4000)]))
+        self.assertIn("and 3960 more", files["SUMMARY.md"])
+        self.assertLess(len(files["SUMMARY.md"]), 10_000)
 
     def test_an_empty_ledger_still_explains_itself(self):
         files = render.ledger_files(en.Ledger())
@@ -1211,15 +1322,20 @@ class ReadingTest(unittest.TestCase):
     def test_paths_in_text(self):
         for text, want in (("src/a.py", ["src/a.py"]), ("a.py+b/c.js", ["a.py", "b/c.js"]), ("the step (src/a.py, b.sh).", ["src/a.py", "b.sh"]),
                            ("`x/y.mjs`: z", ["x/y.mjs"]), ("/home/me/a.py ~/b.py ../c.py x/../d.py", []), ("rig2.local, v0.1.2", []),
-                           ("https://github.com/a/b/blob/main/c.py", []), ("café.py", []), ("syncmatch.FrameRule", []), (None, [])):
+                           ("https://github.com/a/b/blob/main/c.py", []), ("café.py", []), ("syncmatch.FrameRule", []), (None, []),
+                           ("/Users/jane/Google Drive/x/plan.md, src/a.py", ["src/a.py"]), ("~/Library/Application Support/x/y.md", []),
+                           ("C:\\My Files\\x y/z.py", []), ("$HOME/My Files/z.py", []), ("%USERPROFILE%\\a b/z.py", []), ("'/a b/c.py' and d.py", ["d.py"]),
+                           ("file:///Users/jane/My Files/z.py", []), ("and/or src/a.py", ["src/a.py"])):
             self.assertEqual(importer.paths_in(text), want, text)
 
     def test_a_pull_request_named_in_words(self):
         for text, want in (("pull request a/b#12: x", ("a/b", 12)), ("https://github.com/a/b/pull/12 (branch x)", ("a/b", 12)),
-                           ("the pull request a/b #12", ("a/b", 12)), ("a/b pull request 12 (x)", ("a/b", 12)), ("a/b#12, then a/b#12", ("a/b", 12)),
+                           ("a/b#12, then a/b#12", ("a/b", 12)), ("plugins/architect PR #89", (None, None)), ("the fuzz/mutation PR #115", (None, None)),
                            ("a/b#12 and a/b#13", (None, None)), ("pull request #12", (None, None)), ("a/b", (None, None)), ("a/b#0", (None, None)),
                            ("x/a/b#12", (None, None))):
             self.assertEqual(importer.pull_request_in(text), want, text)
+        for text in ("the pull request A/b #12", "A/b pull request 12 (x)", "A/b PR 12, not plugins/architect PR #89"):
+            self.assertEqual(importer.pull_request_in(text, "a/B"), ("A/b", 12), text)
 
     def test_the_pull_request_an_event_names(self):
         for data, want in (({"url": "https://github.com/a/b/pull/3"}, ("a/b", 3)), ({"pr": 3, "repo": "a/b"}, ("a/b", 3)), ({"pr": "#3"}, (None, 3)),
@@ -1237,7 +1353,7 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(importer.MAPPING, golden["mapping"])
         for case in golden["events"]:
             got = importer.event_entry(case["event"], "events/2026/01/" + case["event"]["id"] + ".json", case.get("session_repo"))
-            self.assertEqual(en.dumps(got), en.dumps(case["entry"]))
+            self.assertEqual(en.line_of(got), en.line_of(case["entry"]))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@
   pass-complete  record that a pass is done
   add            record anything else a plugin did
   correct        record that an entry is wrong: void, or what it should have said
+  accept-damage  record that a damaged line, which nothing can restore, is lost
   copies         where the copies are;  add-copy  one more folder
 
 Nothing here changes or removes an entry, or a file that one keeps. A command that records something writes it to this
@@ -32,7 +33,8 @@ import importer
 import passes
 import render
 from copies import NotReached, Trouble, locked
-from entries import COMMIT, REPO, Ledger, dumps, imported, new, problems, read_stamp, sealed
+from entries import (ACCEPTED, COMMIT, REPO, Ledger, chosen, digest_of_line, imported, line_of, new, now, problems,
+                     read_stamp, sealed, stamp)
 
 
 def say(*text):
@@ -41,25 +43,30 @@ def say(*text):
 
 # ---------------------------------------------------------------- reading, and bringing the copies level
 
+def own_copy(cfg):
+    own = next((c for c in copies.copies(cfg) if c.own), None)
+    if own is None:
+        raise Trouble(f"{copies.config_path()} doesn't list this computer's own copy ({os.path.join(copies.home(), 'ledger')}): "
+                      "nothing was read or recorded")
+    return own
+
+
 def here(cfg):
     """(what this computer knows, what couldn't be read): its own copy, and the registry's clone. Reads local files
     only, writes nothing, and waits for no network."""
-    everything, notes = Ledger(), []
-    for c in copies.copies(cfg):
-        if c.own:
-            try:
-                everything.merge(c.reach())
-                notes += [f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost()[:1]]
-            except NotReached as e:
-                notes.append(f"{c.name} not read: {e}")
-    reg = importer.registry_path()
-    if reg:
-        try:
-            found, unread = importer.from_clone(reg, copies.seconds("CONDUCTOR_REBASE_WAIT", 10))
-            everything.merge(carried(everything, found))
-            notes += [f"the registry: {n} can't be read" for n in unread[:1]]
-        except importer.NoRegistry as e:
-            notes.append(f"the registry not read: {e}")
+    everything, notes, own = Ledger(), [], own_copy(cfg)
+    try:
+        everything.merge(own.reach())
+        notes += [f"{own.name}: damaged, not read as an entry: {d}" for d in own.lost()]
+    except NotReached as e:
+        notes.append(f"{own.name} not read: {e}")
+    try:
+        reg = importer.registry_path()
+        found, unread = importer.from_clone(reg, copies.seconds("CONDUCTOR_REBASE_WAIT", 10)) if reg else ([], [])
+        everything.merge(carried(everything, found))
+        notes += [f"the registry: {n} can't be read" for n in unread]
+    except importer.NoRegistry as e:
+        notes.append(f"the registry not read: {e}")
     return everything, notes
 
 
@@ -67,9 +74,9 @@ def carried(everything, found):
     """Imported entries, each with the run's files that an earlier version of it already keeps."""
     out = Ledger()
     for e in found:
-        held = everything.get(e["id"])
-        if held and evidence.files_of(held) and not evidence.files_of(e):
-            e = sealed(dict(e, evidence=held["evidence"]))
+        held = [v for v in everything.versions.get(e["id"], {}).values() if evidence.files_of(v)]
+        if held and not evidence.files_of(e):
+            e = sealed(dict(e, evidence=chosen(held)["evidence"]))
         out.add(e)
     return out
 
@@ -78,25 +85,43 @@ def pr_standards_log():
     return os.path.join(os.environ.get("PR_STANDARDS_HOME") or os.path.join(os.path.expanduser("~"), ".pr-standards"), "hook.log")
 
 
-def run_files(own, everything, not_done):
-    """New versions of the imported entries whose runs left their files on this computer, with those files copied in."""
-    out = []
+def take(own, given):
+    """Copies a run's files into this computer's own store, to wait there for their entry. Without the lock, and given up
+    when the folder they are in stops answering: nobody else has to wait for it."""
+    try:
+        return copies.in_time(lambda beat: evidence.Taken(own.path, given, beat), copies.seconds("CONDUCTOR_FOLDER_WAIT", 30))
+    except OSError as e:
+        raise evidence.Refused(f"{type(e).__name__}: {e.strerror or e}") from None
+
+
+def keep_run_files(own, everything, not_done):
+    """Gives the imported entries whose runs left their files on this computer a version that keeps those files. Returns
+    how many it gave. One run whose files can't be kept doesn't stop the others."""
+    n = 0
     for e in everything.entries():
         folder = importer.here_on_disk(e) if imported(e) and not evidence.files_of(e) else None
         if not folder:
             continue
+        taken = None
         try:
-            taken = evidence.Taken(own.path, [folder])
-        except evidence.Refused as why:
+            taken = take(own, [folder])
+            with locked():
+                own.ledger, own.damaged = own.read()
+                now = own.ledger.get(e["id"]) or e
+                if not evidence.files_of(now):  # else another command kept them meanwhile
+                    now = sealed(dict(now, evidence=taken.field(e["id"])))
+                    taken.settle(now)
+                    own.add([now])
+                    n += 1
+                everything.add(now)
+        except (evidence.Refused, NotReached, Trouble, OSError) as why:
             not_done.append(f"{e['id']}: its run's files aren't kept: {why}")
-            continue
-        try:
-            new_version = sealed(dict(e, evidence=taken.field(e["id"])))
-            taken.settle(new_version)
-            out.append(new_version)
+            if taken:
+                taken.drop(undo=True)
         finally:
-            taken.drop()
-    return out
+            if taken:
+                taken.drop()
+    return n
 
 
 def level(offline=False, deep=False):
@@ -106,17 +131,17 @@ def level(offline=False, deep=False):
     with locked():
         cfg = copies.config()
     places = copies.copies(cfg)
-    everything, reached, imports = Ledger(), [], []
-    reg = importer.registry_path()
-    if not reg:
-        done.append("no agentops registry on this computer: nothing to import from one")
-    elif not offline:
-        try:
+    everything, reached, imports, reg = Ledger(), [], [], None
+    try:
+        reg = importer.registry_path()
+        if not reg:
+            done.append("no agentops registry on this computer: nothing to import from one")
+        elif not offline:
             found, unread = importer.from_github(reg, copies.seconds("CONDUCTOR_FETCH_WAIT", 60))
             imports += found
             not_done += [f"the registry on GitHub: {n} can't be read" for n in unread]
-        except importer.NoRegistry as e:
-            not_done.append(f"the registry: only this computer's clone was read: {e}")
+    except importer.NoRegistry as e:
+        not_done.append(f"the registry: {'only its clone here was read: ' if reg else 'not read: '}{e}")
 
     def look(c):
         try:
@@ -125,15 +150,18 @@ def level(offline=False, deep=False):
         except NotReached as e:
             not_done.append(f"{c.name}: not reached, so skipped: {e}")
 
-    def fill(c):
-        def files(c, beat):
-            why = render.write(everything, c.path)
-            beat()
-            if why:
-                not_done.append(f"{c.name}: SUMMARY.md not written: {why}")
+    def files(c, beat):  # from what the folder holds now, which can be more than this command read at its start
+        why = render.write(c.ledger, c.path)
+        beat()
+        return why
+
+    def fill(c, again=False):
         try:
-            added, _ = c.fill(everything, files)
+            added, why = c.fill(everything, files)
+            if again:
+                return
             done.append(f"{c.name}: {added} added, {len(c.ledger)} entries")
+            not_done.extend([f"{c.name}: SUMMARY.md not written: {why}"] if why else [])
             not_done.extend(f"{c.name}: damaged, not read as an entry: {d}" for d in c.lost())
         except (NotReached, Trouble) as e:
             not_done.append(f"{c.name}: {e}")
@@ -153,17 +181,19 @@ def level(offline=False, deep=False):
             except importer.NoRegistry as e:
                 not_done.append(f"the registry's clone: {e}")
         everything.merge(carried(everything, imports))
-        for e in importer.log_entries(pr_standards_log(), cfg["writer"]):
-            if e["id"] not in everything:
-                everything.add(e)
+        try:
+            for e in importer.log_entries(pr_standards_log(), cfg["writer"]):
+                if e["id"] not in everything:
+                    everything.add(e)
+        except OSError as e:
+            not_done.append(f"pr-standards' log can't be read: {e.strerror or e}")
         for c in reached:
             if c.own:
-                try:
-                    for e in run_files(c, everything, not_done):
-                        everything.add(e)
-                except OSError as e:
-                    not_done.append(f"{c.name}: a run's files can't be kept: {e}")
                 fill(c)
+    for c in reached:
+        if c.own and keep_run_files(c, everything, not_done):
+            with locked():
+                fill(c, again=True)
     for c in others:
         if c in reached:
             fill(c)
@@ -172,7 +202,7 @@ def level(offline=False, deep=False):
             came, still = c.bring_evidence(everything, [o for o in reached if o is not c], deep)
             done.extend([f"{c.name}: {came} evidence files copied in"] if came else [])
             not_done.extend(f"{c.name}: evidence not there: {line}" for line in still)
-        except NotReached as e:
+        except (NotReached, Trouble) as e:
             not_done.append(f"{c.name}: evidence: {e}")
     return done, not_done
 
@@ -181,34 +211,34 @@ def record(make, offline=False, files=None):
     """Writes one entry, and the files it keeps, to this computer's own copy, then brings the others level. make gets
     everything this computer knows, and gives the entry, or the id of one that already says it."""
     with locked():
-        cfg = copies.config()
-        own = next((c for c in copies.copies(cfg) if c.own), None)
-        if own is None:
-            raise Trouble(f"{copies.config_path()} doesn't list this computer's own copy "
-                          f"({os.path.join(copies.home(), 'ledger')}): nothing was recorded")
+        own = own_copy(copies.config())
         try:
             own.reach()
         except NotReached as e:
             raise Trouble(f"not recorded: this computer's copy can't be used: {e}") from None
-        everything, _ = here(cfg)
-        try:
-            taken = evidence.Taken(own.path, files) if files else None
-        except (evidence.Refused, OSError) as e:
-            raise Trouble(f"not recorded: the evidence can't be kept: {e}") from None
-        try:
+    try:
+        taken = take(own, files) if files else None
+    except (evidence.Refused, NotReached) as e:
+        raise Trouble(f"not recorded: the evidence can't be kept: {e}") from None
+    try:
+        with locked():
+            cfg = copies.config()
+            everything, _ = here(cfg)
             entry = make(everything, cfg["writer"], taken)
             if isinstance(entry, str):
                 say("already on record")
             else:
-                try:
-                    if taken:  # the files first: an entry never says it keeps what isn't there
-                        taken.settle(entry)
-                    own.add([entry])
-                except (NotReached, OSError) as e:
-                    raise Trouble(f"not recorded: this computer's copy can't be written: {e}") from None
-        finally:
-            if taken:
-                taken.drop()
+                own.reach()
+                if taken:  # the files first: an entry never says it keeps what isn't there
+                    taken.settle(entry)
+                own.add([entry])
+    except (NotReached, OSError) as e:
+        if taken:
+            taken.drop(undo=True)
+        raise Trouble(f"not recorded: this computer's copy can't be written: {e}") from None
+    finally:
+        if taken:
+            taken.drop()
     print(entry if isinstance(entry, str) else entry["id"], flush=True)
     if os.environ.get("CLAUDE_CODE_REMOTE"):
         say("this is a cloud session: what is recorded here is gone when it ends, and nothing else keeps it")
@@ -235,7 +265,7 @@ def full_commit(text, cwd):
         return text.lower()
     try:
         r = subprocess.run(["git", "-C", cwd, "rev-parse", "--verify", "-q", "--end-of-options", text + "^{commit}"],
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, env=importer.git_env())
         found = r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         found = ""
@@ -332,11 +362,13 @@ def cmd_verify(a):
             continue
         try:
             files = [f"{e['id']}: {rel}: {why}" for e, bad in c.evidence_wrong(everything, deep=True) for rel, why in bad.items()]
-            out[c.name] = {"reached": True, "entries": len(c.ledger), "lacks": sorted({e["id"] for e in c.ledger.missing(everything)}),
-                           "damaged": c.lost(), "evidence": files}
+            behind = c.in_time(lambda beat, c=c: c.behind())
+            out[c.name] = {"reached": True, "behind": behind, "entries": len(c.ledger), "lacks": sorted({e["id"] for e in c.ledger.missing(everything)}),
+                           "damaged": c.lost(), "evidence": files, "strays": c.strays(everything)}
         except NotReached as e:
             out[c.name] = {"reached": False, "why": str(e)}
-    level_now = not conflicts and all(o["reached"] and not o["lacks"] and not o["damaged"] and not o["evidence"] for o in out.values())
+    level_now = not conflicts and all(o["reached"] and not o["lacks"] and not o["damaged"] and not o["evidence"]
+                                      and not o["behind"] for o in out.values())
     if a.json:
         print(json.dumps({"copies": out, "entries": len(everything), "conflicts": conflicts}, indent=2))
         return 0 if level_now else 1
@@ -355,29 +387,40 @@ def cmd_verify(a):
             print(f"  and {len(o['evidence']) - 20} more (--json names all)")
         for d in o["damaged"]:
             print(f"  damaged: {d}")
+        for name in o["strays"]:
+            print(f"  note: no entry names the files in {evidence.STORE}/{name}: a command stopped before it wrote one")
+        for name in o["behind"]:
+            print(f"  {name} doesn't say what the entries do")
     for i in conflicts:
         print(f"two different versions of {i}")
     print("every copy has every entry, and its evidence" if level_now else
-          "not level: `ledger.py update --deep` adds what another copy has")
+          "not level: `ledger.py update --deep` adds what another copy has, and writes the files again")
     return 0 if level_now else 1
 
 
 def cmd_check(a):
+    """Only this computer's own copy: a pass, and what corrects one, is never in the registry."""
     repo, pr = pull(a)
     commit = full_commit(a.commit, os.getcwd())
     cfg = copies.read_config()
-    if cfg is None:
-        with locked():
-            cfg = copies.config()
-    everything, notes = here(cfg)
-    covered, why = passes.check(everything, repo, pr, commit)
-    if covered:
+    own = own_copy(cfg) if cfg else None
+    try:
+        known = own.reach() if own else Ledger()
+    except NotReached as e:
+        raise Trouble(f"can't tell: this computer's copy can't be read: {e}") from None
+    covered, why = passes.check(known, repo, pr, commit)
+    lost = own.lost() if own else []
+    if covered and not lost:
         print("covered: " + why[0])
         return 0
-    print(f"not covered: {repo} #{pr} at {commit[:12]}")
-    for w in why + notes:
+    if covered:
+        print(f"can't tell: {why[0]}, but there are damaged lines, and one could be a correction of it. `ledger.py update` "
+              "restores what another copy has; `accept-damage` says that a line is lost for good")
+    else:
+        print(f"not covered: {repo} #{pr} at {commit[:12]}")
+    for w in ([] if covered else why) + [f"damaged, not read as an entry: {d}" for d in lost]:
         print("- " + w)
-    return 1
+    return 2 if covered else 1
 
 
 def day(text, end, utc):
@@ -391,13 +434,16 @@ def day(text, end, utc):
 
 def about_file(entry, wanted):
     """Whether an entry is about a file: its whole path, its last parts, or a folder it is in (campy/)."""
-    wanted = wanted.strip().replace("\\", "/")
+    def forward(path):  # a path recorded on Windows has \\ between its parts
+        return path.replace("\\", "/")
+    wanted = forward(wanted.strip())
     wanted = wanted[2:] if wanted.startswith("./") else wanted
     for f in [*render.as_list(entry.get("files")), *(x.get("file") for x in render.as_list(entry.get("findings"))
                                                      if isinstance(x, dict))]:
-        if isinstance(f, str) and (f == wanted or f.endswith("/" + wanted) or wanted.endswith("/") and
-                                   (f.startswith(wanted) or "/" + wanted in f)):
-            return True
+        if isinstance(f, str):
+            f = forward(f)
+            if f == wanted or f.endswith("/" + wanted) or wanted.endswith("/") and (f.startswith(wanted) or "/" + wanted in f):
+                return True
     return False
 
 
@@ -422,7 +468,7 @@ def cmd_find(a):
                 continue
         n += 1
         if a.json:
-            print(dumps(dict(e, standing=e["id"] in stands)))
+            print(line_of(dict(e, standing=e["id"] in stands)))
             continue
         t = read_stamp(e.get("at"))
         shown = (t if a.utc else t.astimezone()).strftime("%Y-%m-%d %H:%M") if t else "unknown"
@@ -433,7 +479,26 @@ def cmd_find(a):
     say(f"{n} entries" + ("" if a.json else f"; times are {'UTC' if a.utc else 'this computer’s own'}"))
     for note in notes:
         say(note)
-    return 0
+    return 1 if notes else 0
+
+
+def without_folder(value, given):
+    """A finding's fields, where a path into the evidence given is written as the place it has in the ledger, and any
+    other test's path is left out: an entry doesn't point at a folder that will be gone."""
+    given = [os.path.abspath(os.path.expanduser(p)) for p in given]
+    one = len(given) == 1 and os.path.isdir(given[0])
+    roots = sorted({(r, "" if one else os.path.basename(p)) for p in given for r in (p, os.path.realpath(p))}, reverse=True)
+
+    def told(v):
+        if isinstance(v, dict):
+            v = {k: told(x) for k, x in v.items()}
+            return {k: x for k, x in v.items() if not (k == "repro" and isinstance(x, str) and os.path.isabs(os.path.expanduser(x)))}
+        if isinstance(v, list):
+            return [told(x) for x in v]
+        for root, name in roots if isinstance(v, str) else []:
+            v = v.replace(root + os.sep, name + "/" if name else "").replace(root, name or ".")
+        return v
+    return told(value)
 
 
 def cmd_pass_open(a):
@@ -442,6 +507,7 @@ def cmd_pass_open(a):
     findings = given.get("findings") if isinstance(given, dict) else given
     if not isinstance(findings, list):
         raise Trouble(f"{a.findings} should hold a list of findings: an empty list, [], when the attack found nothing")
+    findings = without_folder(findings, a.evidence or [])
     attackers = []
     for text in a.attacker:
         lens, _, model = text.partition(":")
@@ -477,10 +543,10 @@ def cmd_pass_complete(a):
         found = everything.get(a.id)
         if not found or found.get("kind") != passes.OPENED:
             raise Trouble(f"{a.id} isn't a pass this computer knows: `ledger.py update` brings in what others recorded")
-        members, void = passes.family(everything, a.id)
-        opening = next((e for e in reversed(members) if e["id"] in everything.standing()), None)
-        if void or opening is None:
-            raise Trouble(f"pass {a.id} was voided")
+        openings = passes.standing_openings(everything, a.id)
+        if not openings:
+            raise Trouble(f"pass {a.id} {passes.fallen(everything, a.id)}")
+        opening = openings[-1]
         wrong = passes.opening_problems(opening)
         refuse([f"its opening entry: {w}" for w in wrong])
         entry = new_entry(writer, taken, "conductor", passes.COMPLETED, **{
@@ -488,7 +554,7 @@ def cmd_pass_complete(a):
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
             "follow_up": passes.follow_ups(opening, fixes)})
-        refuse(passes.completion_problems(entry, opening))
+        refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)])
         already = same(everything, entry)
         if already:
             return already
@@ -501,8 +567,8 @@ def cmd_pass_complete(a):
 
 
 def cmd_add(a):
-    if a.kind in (passes.OPENED, passes.COMPLETED):
-        raise Trouble(f"{a.kind} is recorded with pass-open and pass-complete, which check it")
+    if a.kind in (passes.OPENED, passes.COMPLETED, ACCEPTED, "correction"):
+        raise Trouble(f"{a.kind} is recorded with a command of its own, which checks it")
     repo, pr = repo_and_pr(a)
     fields = {"repo": repo, "pr": pr, "commit": full_commit(a.commit, os.getcwd()) if a.commit else None, "area": a.area,
               "files": a.file, "counts": dict(a.count or []), "verdict": a.verdict, "severity": a.severity,
@@ -524,7 +590,7 @@ def cmd_correct(a):
     change = read_json(a.set_file) if a.set_file else None
     if bool(change) == a.void:
         raise Trouble("say either --void, or what it should have said with --set-file")
-    fixed = ("id", "at", "writer", "sum", "v", "mapping", "corrects", "void", "kind", "evidence", "source")
+    fixed = ("id", "writer", "recorded", "sum", "v", "mapping", "corrects", "void", "kind", "evidence", "source")
     if change is not None and (not isinstance(change, dict) or any(k in change for k in fixed)):
         raise Trouble("--set-file should hold a JSON object of the fields to change, none of " + ", ".join(fixed))
 
@@ -534,26 +600,52 @@ def cmd_correct(a):
             raise Trouble(f"{a.id} isn't an entry this computer knows")
         if wrong.get("void") and not a.void:
             raise Trouble(f"{a.id} only says that another entry is wrong: void it to take that back")
-        if a.id not in everything.standing():
+        against = [c for c in everything.corrected_by().get(a.id, []) if everything.in_effect(c["id"])]
+        if a.void and any(c.get("void") for c in against):
+            raise Trouble(f"{a.id} is void already")
+        if not a.void and a.id not in everything.standing():
             raise Trouble(f"{a.id} no longer stands: correct the entry that took its place")
         if a.void:
             entry = new(writer, "conductor", "correction", corrects=a.id, void=True, note=a.note, repo=wrong.get("repo"),
                         pr=wrong.get("pr"))
+            if isinstance(wrong.get("corrects"), str) and not wrong.get("void"):
+                say(f"{wrong['corrects']}, which it replaced, stands again. If the thing itself didn't happen, void that one too")
         else:
-            kept = {k: v for k, v in wrong.items() if k not in fixed and k != "plugin"}
-            entry = new(writer, wrong["plugin"], wrong["kind"], **dict(kept, **dict(
-                change, corrects=a.id, note=a.note, evidence={"none": f"see the entry it corrects, {a.id}"})))
+            said = {k: v for k, v in dict(wrong, **change).items() if k not in (*fixed, "plugin")}
+            # it keeps the day of what it describes; "recorded" is when it was put right
+            said.update(at=said.get("at") or stamp(now()), recorded=stamp(now()), corrects=a.id, note=a.note,
+                        evidence={"none": f"see the entry it corrects, {a.id}"})
+            entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))
             entry = sealed(dict(entry, counts=passes.opening_counts(dict(entry, findings=entry.get("findings", [])))))
         elif wrong.get("kind") == passes.COMPLETED and not a.void:
             name = entry.get("pass")
-            openings = [e for e in passes.family(everything, name)[0] if e["id"] in everything.standing()] if name in everything else []
+            openings = passes.standing_openings(everything, name) if name in everything else []
             refuse(["its pass isn't on record"] if not openings else
                    [w for o in openings for w in passes.completion_problems(entry, o)])
             entry = sealed(dict(entry, follow_up=passes.follow_ups(openings[-1], entry.get("fixes", []))))
         else:
             refuse(problems(entry))
+        return entry
+    return record(make, a.offline)
+
+
+def cmd_accept_damage(a):
+    with locked():
+        cfg = copies.config()
+    found = set()
+    for c in copies.copies(cfg):
+        with contextlib.suppress(NotReached):
+            c.reach()
+            found |= {digest_of_line(raw) for raw, _ in c.damaged}
+    unknown = [d for d in a.line if d not in found]
+    if unknown:
+        raise Trouble(f"no damaged line is called {', '.join(unknown)}: `ledger.py verify` gives each one's name in brackets")
+
+    def make(everything, writer, _):
+        entry = new(writer, "conductor", ACCEPTED, lines=sorted(set(a.line)), note=a.note)
+        refuse(problems(entry))
         return entry
     return record(make, a.offline)
 
@@ -564,7 +656,11 @@ def cmd_copies(a):
     print(f"writer {cfg['writer']} ({copies.config_path()})")
     for c in cfg["copies"]:
         print(f"{c['name']}: {c['path']}")
-    print(f"read for the import, never written to: agentops' registry, {importer.registry_path() or 'none on this computer'}")
+    try:
+        reg = importer.registry_path() or "none on this computer"
+    except importer.NoRegistry as e:
+        reg = str(e)
+    print(f"read for the import, never written to: agentops' registry, {reg}")
     return 0
 
 
@@ -574,11 +670,13 @@ def cmd_add_copy(a):
         cfg = copies.config()
         if any(c["name"] == a.name for c in cfg["copies"]):
             raise Trouble(f"there is a copy called {a.name} already")
-        if any(os.path.realpath(os.path.expanduser(c["path"])) == os.path.realpath(path) for c in cfg["copies"]):
-            raise Trouble(f"{path} is a copy already")
+        for c in cfg["copies"]:
+            there = os.path.expanduser(c["path"])
+            if os.path.realpath(there) == os.path.realpath(path) or os.path.exists(there) and os.path.exists(path) and os.path.samefile(there, path):
+                raise Trouble(f"{path} is a copy already")
         item = {"name": a.name, "path": path}
         try:
-            item["marker"] = copies.FolderCopy(item, cfg["writer"]).create()
+            copies.FolderCopy(item, cfg["writer"]).create()
         except NotReached as e:
             raise Trouble(str(e)) from None
         except OSError as e:
@@ -668,6 +766,9 @@ def parser():
     c.add_argument("--note", required=True, help="what was wrong with it")
     c.add_argument("--void", action="store_true", help="it didn't happen, or doesn't count")
     c.add_argument("--set-file", help="JSON: the fields that should have been different")
+    c = command("accept-damage", cmd_accept_damage, "record that a damaged line is lost for good, so that it is no longer reported")
+    c.add_argument("line", nargs="+", help="its name, which verify gives in brackets")
+    c.add_argument("--note", required=True, help="what is known about it")
     command("copies", cmd_copies, "where the copies are", network=False)
     c = command("add-copy", cmd_add_copy, "keep a copy in one more folder, such as a cloud drive's")
     c.add_argument("name")

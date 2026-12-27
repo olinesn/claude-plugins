@@ -111,13 +111,22 @@ def follow_ups(opening, fixes):
     return [f["id"] for f in opening.get("findings", []) if f["verdict"] == "confirmed" and f["id"] not in fixed]
 
 
-def family(ledger, entry_id):
-    """The entries that an entry and its replacements are, and whether a standing correction says one of them is void."""
-    root, stands = ledger.root(entry_id), ledger.standing()
-    members = [e for e in ledger.entries() if not e.get("void") and ledger.root(e["id"]) == root]
-    ids = {e["id"] for e in members}
-    void = [e for e in ledger.entries() if e.get("void") and e.get("corrects") in ids and e["id"] in stands]
-    return members, void
+def standing_openings(ledger, pass_id):
+    """The entries that open this pass and still stand, oldest first: the opening, or what took its place. Two corrections
+    made on two computers can both stand."""
+    root, stands = ledger.root(pass_id), ledger.standing()
+    return sorted((e for e in ledger.entries() if e["id"] in stands and e.get("kind") == OPENED and ledger.root(e["id"]) == root),
+                  key=lambda e: e["id"])
+
+
+def fallen(ledger, entry_id):
+    """Why an entry no longer stands, in a few words."""
+    at = ledger.get(entry_id)
+    against = [c for c in ledger.corrected_by().get(entry_id, []) if ledger.in_effect(c["id"])]
+    for c in against:
+        if c.get("void"):
+            return "was voided: " + str(c.get("note") or "no reason given")
+    return "was corrected by a later one" if against or not at.get("corrects") else "replaced one that was voided"
 
 
 def covered_commits(done):
@@ -128,27 +137,22 @@ def covered_commits(done):
 
 def why_not(ledger, done):
     """Why a completed entry can't be relied on, one line each; nothing when it can."""
-    stands, conflicts = ledger.standing(), set(ledger.conflicts())
+    conflicts = set(ledger.conflicts())
     if done["id"] in conflicts:
         return ["there are two different versions of its completed entry"]
-    members, void = family(ledger, done["id"])
-    if void:
-        return ["it was voided: " + str(void[0].get("note") or "no reason given")]
-    if done["id"] not in stands:
-        return ["its completed entry was corrected by a later one"]
+    if done["id"] not in ledger.standing():
+        return ["its completed entry " + fallen(ledger, done["id"])]
     name = done.get("pass")
     if not isinstance(name, str) or name not in ledger:
         return [f"its opening entry {name} isn't in this copy of the ledger: run `ledger.py update`"]
-    members, void = family(ledger, name)
-    if void:
-        return ["its opening entry was voided: " + str(void[0].get("note") or "no reason given")]
-    if any(e["id"] in conflicts for e in members):
+    root = ledger.root(name)
+    if any(i in conflicts for i in ledger.versions if ledger.root(i) == root):
         return ["there are two different versions of its opening entry"]
-    openings = [e for e in members if e["id"] in stands and e.get("kind") == OPENED]
+    openings = standing_openings(ledger, name)
     if not openings:
-        return ["its opening entry no longer stands"]
+        return ["its opening entry " + fallen(ledger, name) if ledger.get(name).get("kind") == OPENED else "it names no pass"]
     out = []
-    for opening in openings:  # two corrections made on two computers can both stand: it has to agree with each
+    for opening in openings:  # it has to agree with each
         wrong = opening_problems(opening)
         out += wrong if wrong else completion_problems(done, opening)
     return out

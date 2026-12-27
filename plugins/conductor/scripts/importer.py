@@ -34,8 +34,10 @@ PATH = re.compile(r"""(?:^|(?<=[\s(\[{,;+"'`]))((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_
                   % "|".join(CODE))
 PULL = re.compile(r"https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)?\Z")
 NAMED_PULL = re.compile(r"(?<![\w./-])(?:https?://github\.com/)?([A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+?)"
-                        r"(?:/pull/| ?#|,? (?:draft )?(?:pull request|PR) #?)(\d+)(?!\w)")
-SHORT_PULL = re.compile(r"([^/\s#]+/[^/\s#]+)?#?(\d+)\Z")
+                        r"(/pull/| ?#|,? (?:draft )?(?:pull request|PR) #?)(\d+)(?!\w)")
+SHORT_PULL = re.compile(r"(?:([^/\s#]+/[^/\s#]+)#|#)?(\d+)\Z")  # a branch such as claude/fix-12 isn't one
+# A path outside any repository, or an address, up to what can end it: a space can be part of one
+OUTSIDE = re.compile(r"""(?:(?<=[\s(\[{,;:="'`<])|^)(?:~[\w.-]*|\$\w+|%\w+%|[A-Za-z]:|\w+:/|\.\.)?[\\/][^,;"'`()\[\]{}<>|\r\n]*""")
 
 
 def parse_repo(url):
@@ -48,10 +50,18 @@ def parse_repo(url):
     return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
+def git_env():
+    """The environment for git on a repository named by its folder: without the variables that name another one. git sets
+    them for the hooks it runs, and they win over -C."""
+    return {k: v for k, v in dict(os.environ, GIT_TERMINAL_PROMPT="0").items() if k not in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE", "GIT_PREFIX", "GIT_QUARANTINE_PATH", "GIT_CEILING_DIRECTORIES")}
+
+
 def repo_here(cwd):
     """owner/name of the GitHub repository a folder is in, or None."""
     try:
-        r = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10, env=git_env())
     except (OSError, subprocess.SubprocessError):
         return None
     return parse_repo(r.stdout) if r.returncode == 0 else None
@@ -60,7 +70,7 @@ def repo_here(cwd):
 def paths_in(text):
     """The files inside a repository that a piece of text names, in its order."""
     out = []
-    for p in PATH.findall(text if isinstance(text, str) else ""):
+    for p in PATH.findall(OUTSIDE.sub(" ; ", text) if isinstance(text, str) else ""):
         if ".." not in p.split("/") and p not in out:
             out.append(p)
     return out
@@ -95,10 +105,15 @@ def pull_request(data, kind=""):
     return repo, None
 
 
-def pull_request_in(text):
-    """The one pull request a piece of text names in full (owner/name#12, its address, "owner/name pull request 12"), or
-    (None, None) when it names none, or more than one."""
-    found = {(repo.lower(), int(n)): repo for repo, n in NAMED_PULL.findall(text) if REPO.match(repo) and int(n) > 0}
+def pull_request_in(text, session_repo=None):
+    """The one pull request a piece of text names in full, or (None, None) when it names none, or more than one. Its
+    address, or owner/name#12, names one by itself. "owner/name pull request 12" or "owner/name #12" does only for the
+    repository the session worked in: "plugins/architect PR #89" and "the fuzz/mutation PR" look the same."""
+    found = {}
+    for repo, how, n in NAMED_PULL.findall(text):
+        sure = how in ("/pull/", "#") or session_repo and repo.lower() == session_repo.lower()
+        if REPO.match(repo) and int(n) > 0 and sure:
+            found[(repo.lower(), int(n))] = repo
     if len(found) != 1:
         return None, None
     [((_, n), repo)] = found.items()
@@ -173,7 +188,7 @@ def event_entry(event, path, session_repo=None):
         if isinstance(data.get("focus"), str):
             entry["area"] = data["focus"]
             if pr is None:  # a review says what it looked at in words
-                named, n = pull_request_in(data["focus"])
+                named, n = pull_request_in(data["focus"], repo or session_repo)
                 if n and (repo is None or repo.lower() == named.lower()):
                     entry.update(repo=named, pr=n)
     elif kind == "review.exclude":  # that review was a test: it says so by voiding it
@@ -194,6 +209,10 @@ def event_entry(event, path, session_repo=None):
 
 # ---------------------------------------------------------------- the registry's files
 
+class NoRegistry(Exception):
+    """The registry can't be read now."""
+
+
 class Folder:
     """The registry as it is in a clone's files."""
 
@@ -201,10 +220,12 @@ class Folder:
         self.reg = reg
 
     def names(self, top):
-        out = []
-        for folder, _, files in os.walk(os.path.join(self.reg, top)):
+        out, unread = [], []
+        for folder, _, files in os.walk(os.path.join(self.reg, top), onerror=unread.append):
             rel = os.path.relpath(folder, self.reg).replace(os.sep, "/")
             out += [f"{rel}/{f}" for f in files if f.endswith(".json")]
+        if any(not isinstance(e, FileNotFoundError) for e in unread):  # a folder that can't be listed isn't an empty one
+            raise NoRegistry(f"{unread[0].filename} can't be listed: {unread[0].strerror}")
         return sorted(out)
 
     def read(self, names):
@@ -223,7 +244,7 @@ class Commit:
         self.reg, self.ref = reg, ref
 
     def git(self, *args, **kw):
-        r = subprocess.run(["git", "-C", self.reg, *args], capture_output=True, timeout=60, **kw)
+        r = subprocess.run(["git", "-C", self.reg, *args], capture_output=True, timeout=60, env=git_env(), **kw)
         if r.returncode:
             raise OSError(r.stderr.decode("utf-8", "replace").strip()[:200] or f"git {args[0]} failed")
         return r.stdout
@@ -252,24 +273,26 @@ class Commit:
 
 def registry_path():
     """The registry's clone, as agentops finds it; None when there is none. A cloud session works in agentops' own clone
-    of the configured registry, once agentops has made it."""
+    of the configured registry, once agentops has made it. Raises NoRegistry when one is configured and isn't there."""
+    def there(p):
+        if not os.path.isdir(p):
+            raise NoRegistry(f"{p} isn't there now")
+        return p
     p = os.environ.get("AGENTOPS_REGISTRY")
     if p:
-        return p if os.path.isdir(p) else None
+        return there(p)
     ahome = os.environ.get("AGENTOPS_HOME") or os.path.join(os.path.expanduser("~"), ".agentops")
     try:
         with open(os.path.join(ahome, "config.json"), encoding="utf-8") as f:
             p = json.load(f).get("registry")
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError, AttributeError) as e:
+        raise NoRegistry(f"agentops' config can't be read ({type(e).__name__})") from None
     clone = os.path.join(ahome, "registry")
     if os.environ.get("CLAUDE_CODE_REMOTE") and os.path.isdir(os.path.join(clone, ".git")):
         return clone
-    return p if isinstance(p, str) and os.path.isdir(p) else None
-
-
-class NoRegistry(Exception):
-    """The registry can't be read now."""
+    return there(p) if isinstance(p, str) and p else None
 
 
 def from_clone(reg, wait=10):
@@ -279,7 +302,7 @@ def from_clone(reg, wait=10):
         return any(os.path.isdir(os.path.join(reg, ".git", d)) for d in ("rebase-merge", "rebase-apply"))
 
     def head():
-        return subprocess.run(["git", "-C", reg, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+        return subprocess.run(["git", "-C", reg, "rev-parse", "HEAD"], capture_output=True, text=True, env=git_env()).stdout
 
     end = time.monotonic() + wait
     while True:
@@ -298,10 +321,10 @@ def from_github(reg, wait=60):
     1,439 commits behind. The fetch goes to a ref of this plugin's own (refs/conductor/latest), as loopguard's does, and
     touches nothing agentops works with. It only reads: nothing is ever pushed."""
     try:
-        if not subprocess.run(["git", "-C", reg, "remote"], capture_output=True, text=True, timeout=10).stdout.strip():
+        if not subprocess.run(["git", "-C", reg, "remote"], capture_output=True, text=True, timeout=10, env=git_env()).stdout.strip():
             return [], []  # a registry that is on this computer only
         r = subprocess.run(["git", "-C", reg, "fetch", "-q", "--no-write-fetch-head", "origin", "+HEAD:" + REF],
-                           capture_output=True, text=True, timeout=wait, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                           capture_output=True, text=True, timeout=wait, env=git_env())
         if r.returncode:
             raise NoRegistry("GitHub: " + (r.stderr.strip().splitlines() or ["git fetch failed"])[-1][:200])
         return registry_entries(Commit(reg, REF))
@@ -362,7 +385,7 @@ def log_entries(path, writer):
     try:
         with open(path, "rb") as f:
             lines = f.read().decode("utf-8", "replace").split("\n")
-    except OSError:
+    except FileNotFoundError:
         return []
     out, seen = [], {}
     for line in lines:

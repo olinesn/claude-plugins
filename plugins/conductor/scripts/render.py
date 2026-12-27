@@ -15,7 +15,7 @@ import re
 import time
 
 from copies import write_whole
-from entries import PLUGINS, REPO, read_stamp, stamp
+from entries import PLUGINS, REPO, digest, read_stamp, stamp
 from evidence import files_of
 from importer import CODE, number
 from passes import COMPLETED, OPENED, SEVERITIES, VERDICTS
@@ -178,23 +178,23 @@ def parts(rows, room):
     return out
 
 
-def pages(name, about, head, rows, limit, extra=""):
+def pages(name, about, head, rows, limit, mark, extra=""):
     """{file name: text} for a table that may need several files. The first file explains itself and holds every row
     when they fit; otherwise the newest that fit, and a list of the files that hold them all."""
-    body = "".join(t for _, t in rows)
-    whole = f"{MADE}\n\n{about}\n{extra}\n## Rows, newest first\n\n{head}{body}"
+    body, made = "".join(t for _, t in rows), f"{MADE}\n<!-- {mark} -->"
+    whole = f"{made}\n\n{about}\n{extra}\n## Rows, newest first\n\n{head}{body}"
     if len(whole) <= limit:
         return {f"{name}.md": whole}
-    room = limit - len(MADE) - len(head) - 600
+    room = limit - len(made) - len(head) - 600
     files = parts(rows, room)
     index = "## Files\n\nThe rows don't fit in one file. Each of these holds its days in full:\n\n| File | Days | Rows |\n|---|---|---|\n"
     index += "".join(f"| `{name}-{part}.md` | {held[-1][0]} to {held[0][0]} | {len(held)} |\n" for part, held in files)
     out = {}
     for part, held in files:
-        out[f"{name}-{part}.md"] = (f"{MADE}\n\n# {name}, {held[-1][0]} to {held[0][0]}\n\nOne part of the ledger. "
+        out[f"{name}-{part}.md"] = (f"{made}\n\n# {name}, {held[-1][0]} to {held[0][0]}\n\nOne part of the ledger. "
                                     f"`{name}.md` beside it says what this is, what the columns mean and which other parts "
                                     f"there are.\n\n{head}" + "".join(t for _, t in held))
-    first = f"{MADE}\n\n{about}\n{index}\n{extra}\n"
+    first = f"{made}\n\n{about}\n{index}\n{extra}\n"
     newest, size = [], limit - len(first) - len(head) - 200
     for _, text in rows:
         size -= len(text)
@@ -216,7 +216,12 @@ def ledger_files(ledger, limit=LIMIT):
     extra += "| Plugin | What | Entries |\n|---|---|---|\n"
     extra += "".join(f"| {cell(p)} | {cell(k)} | {n} |\n" for (p, k), n in sorted(totals.items())[:200])
     rows = [(when(e)[:10], ledger_row(e, ledger, by)) for e in entries]
-    return pages("LEDGER", ABOUT, HEAD, rows, limit, extra)
+    return pages("LEDGER", ABOUT, HEAD, rows, limit, made_from(ledger), extra)
+
+
+def made_from(ledger):
+    """What a file says it was made from, so that `verify` can tell one that is behind."""
+    return f"{len(ledger)} entries, digest {digest(ledger)}"
 
 
 # ---------------------------------------------------------------- SUMMARY.md
@@ -240,6 +245,7 @@ KINDS = ("redteam.finding", "mutation.run", "fuzz.run", "review.run", "review.re
 SHARED_COUNTS = ("scored", "caught", "survived", "equivalent", "invalid", "properties", "examples", "failures", "bugs",
                  "pinned", "attackers", "findings", "reviews", "differences", "critical", "important", "minor", "adopt",
                  "decline", "needs-your-call", *VERDICTS, *(f"confirmed {s}" for s in SEVERITIES))
+MOST_SHOWN = 40  # files in one row
 ALONE = ("mutation.run", "fuzz.run", OPENED, COMPLETED)  # scores of different runs don't add up
 SAFE_PATH = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:%s)\Z" % "|".join(CODE))
 
@@ -283,12 +289,13 @@ def summary_rows(ledger):
     out = []
     for (day, plugin, kind, repo, pr, files, _), g in sorted(groups.items(), key=lambda kv: tuple(map(str, kv[0])), reverse=True):
         counts = ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}" for k, v in sorted(g["counts"].items()))
-        out.append((day, f"| {day} | {plugin} | {kind} | {repo} | {pr} | {g['records']} | {counts} | {', '.join(files)} |\n"))
+        out.append((day, f"| {day} | {plugin} | {kind} | {repo} | {pr} | {g['records']} | {counts} | "
+                         f"{', '.join(files[:MOST_SHOWN])}{f' and {len(files) - MOST_SHOWN} more' if len(files) > MOST_SHOWN else ''} |\n"))
     return out
 
 
 def summary_files(ledger, limit=LIMIT):
-    return pages("SUMMARY", SUMMARY_ABOUT, SUMMARY_HEAD, summary_rows(ledger), limit)
+    return pages("SUMMARY", SUMMARY_ABOUT, SUMMARY_HEAD, summary_rows(ledger), limit, made_from(ledger))
 
 
 # What may stand between two characters of a name, as pr-standards' pr_check.py has it, and . / as well: a path can
@@ -305,9 +312,11 @@ def private_names():
     `name => what to write instead`, # for a comment. [] when there is no list on this computer."""
     path = os.environ.get("PR_STANDARDS_PRIVATE_NAMES") or os.path.join(os.path.expanduser("~"), ".claude", "private-names.txt")
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:  # -sig: an editor's byte-order mark isn't part of the first name
             lines = f.read().splitlines()
     except FileNotFoundError:
+        if os.path.lexists(path):
+            raise NoList("it is a link to a file that isn't there now") from None
         return []
     except (OSError, ValueError) as e:
         raise NoList(f"{type(e).__name__}") from None
@@ -351,7 +360,6 @@ def put(folder, name, files):
 
 def write(ledger, folder, limit=LIMIT):
     """Writes both files into a copy's folder. Returns why SUMMARY.md wasn't written, or None."""
-    put(folder, "LEDGER", ledger_files(ledger, limit))
     share, files, why = os.path.join(folder, SHARE), summary_files(ledger, limit), None
     try:
         found = names_in(files, private_names())
@@ -359,5 +367,6 @@ def write(ledger, folder, limit=LIMIT):
             why = "a name on line " + ", ".join(map(str, found)) + " of the owner's private list is in it"
     except NoList as e:
         why = f"the owner's private list can't be read ({e})"
-    put(share, "SUMMARY", {} if why else files)
+    put(share, "SUMMARY", {} if why else files)  # first, so that an old one with a name in it goes whatever comes next
+    put(folder, "LEDGER", ledger_files(ledger, limit))
     return why

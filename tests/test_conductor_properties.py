@@ -57,16 +57,16 @@ def what_it_says(ledger):
 
 @given(any_entries())
 def test_what_is_written_reads_back_the_same(e):
-    line = en.dumps(e)
+    line = en.line_of(e)
     assert "\n" not in line and line.isascii()
     assert en.parse(line) == e and en.parse(line.encode()) == e
-    assert en.dumps(en.parse(line)) == line
+    assert en.line_of(en.parse(line)) == line
 
 
 @given(any_entries(), st.data())
 def test_a_line_that_is_not_whole_and_unchanged_is_never_an_entry(e, data):
     """Cut anywhere, or one character replaced by another: it is refused, or it still says exactly the same."""
-    line = en.dumps(e)
+    line = en.line_of(e)
     at = data.draw(st.integers(0, len(line) - 1))
     for bad in (line[:at], line[at + 1:], line[:at] + data.draw(st.characters(min_codepoint=32, max_codepoint=126)) + line[at + 1:]):
         try:
@@ -78,7 +78,7 @@ def test_a_line_that_is_not_whole_and_unchanged_is_never_an_entry(e, data):
 @given(st.binary(max_size=60) | TEXT.map(lambda t: t.encode("utf-8", "surrogatepass")) | JSON.map(lambda v: json.dumps(v).encode()))
 def test_no_bytes_break_the_reader(data):
     good = en.sealed({"id": "good", "kind": "x"})
-    found, damaged = en.read(data + b"\n" + en.dumps(good).encode())
+    found, damaged = en.read(data + b"\n" + en.line_of(good).encode())
     assert found[-1:] == [good]
     assert len(found) + len(damaged) == len([ln for ln in data.split(b"\n") if ln.strip(b"\r \t")]) + 1 or data.startswith(b"\xef\xbb\xbf")
 
@@ -131,7 +131,8 @@ def test_copies_in_folders_come_level_whatever_order_they_are_visited_in(held, j
             places = []
             for n, entries in enumerate(held):
                 item = {"name": str(n), "path": os.path.join(tmp, str(n))}
-                item["marker"] = copies.FolderCopy(item, "w-1").create()
+                for writer in ("w-1", f"w-{n}"):
+                    copies.FolderCopy(item, writer).create()
                 c = copies.FolderCopy(item, f"w-{n}")
                 c.reach()
                 c.add(entries)
@@ -139,7 +140,7 @@ def test_copies_in_folders_come_level_whatever_order_they_are_visited_in(held, j
             path = os.path.join(places[0][0]["path"], "entries", "w-0.jsonl")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "ab") as f:
-                f.write(junk + (en.dumps(en.sealed({"id": "cut"}))[:-9].encode() if cut_off else b""))
+                f.write(junk + (en.line_of(en.sealed({"id": "cut"}))[:-9].encode() if cut_off else b""))
             want = en.Ledger(e for entries in held for e in entries)
             for _ in range(2):
                 again = [copies.FolderCopy(item, "w-1") for item, _ in places]
@@ -203,16 +204,15 @@ def passes_on_record(draw):
 def plainly_covered(held, pr, commit):
     """The rule as the README says it, the slow way."""
     ledger = en.Ledger(held)
-    void = {e["corrects"] for e in held if e.get("void") and e.get("corrects") and e["id"] in ledger.standing()}
-    line = lambda i: {j for j in ledger.versions if ledger.root(j) == ledger.root(i) and not ledger.get(j).get("void")}  # noqa: E731
+    stands = ledger.standing()
     for done in held:
-        if done["kind"] != passes.COMPLETED or done["pr"] != pr or done["id"] not in ledger.standing() or line(done["id"]) & void:
+        if done["kind"] != passes.COMPLETED or done["pr"] != pr or done["id"] not in stands:
             continue
         if commit not in [done["attacked"], done["commit"], *(f["commit"] for f in done.get("fixes", []))]:
             continue
         name = done["pass"]
-        openings = [e for e in held if e["kind"] == passes.OPENED and name in ledger and e["id"] in line(name) and e["id"] in ledger.standing()]
-        if not openings or line(name) & void or not done.get("planted") or "fresh" not in done["planted"]:
+        openings = [e for e in held if e["kind"] == passes.OPENED and name in ledger and e["id"] in stands and ledger.root(e["id"]) == ledger.root(name)]
+        if not openings or not done.get("planted") or "fresh" not in done["planted"]:
             continue
         fixed = {f["finding"] for f in done.get("fixes", [])}
         ok = True
@@ -261,7 +261,7 @@ EVENTS = st.fixed_dictionaries({}, optional={
 @example({"type": "cost.run", "data": {"usd": float("nan"), "pr": float("inf")}}, None)
 def test_any_event_becomes_one_sound_entry(event, repo):
     e = importer.event_entry(event, "events/2026/01/20260102T030405000000-cd.json", repo)
-    assert en.parse(en.dumps(e)) == e == importer.event_entry(json.loads(json.dumps(event)), "events/2026/01/20260102T030405000000-cd.json", repo)
+    assert en.parse(en.line_of(e)) == e == importer.event_entry(json.loads(json.dumps(event)), "events/2026/01/20260102T030405000000-cd.json", repo)
     assert [w for w in en.problems(e) if not w.startswith("at ") and "names the entry itself" not in w] == []
     if event.get("data"):
         assert e["data"] == en.plain(event["data"])  # nothing of the record is dropped
@@ -320,7 +320,7 @@ def test_a_runs_files_are_kept_whole_and_any_damage_is_named_and_mended(tree, da
         taken = evidence.Taken(one, [os.path.join(tmp, "run")])
         entry = en.sealed({"id": "agentops:x", "evidence": taken.field("agentops:x")})
         taken.settle(entry)
-        assert en.parse(en.dumps(entry)) == entry and set(evidence.files_of(entry)) == set(tree)
+        assert en.parse(en.line_of(entry)) == entry and set(evidence.files_of(entry)) == set(tree)
         assert not evidence.wrong(one, entry, deep=True)
         assert evidence.wrong(two, entry) == {rel: "missing" for rel in tree}
         os.makedirs(os.path.join(two, evidence.STORE))

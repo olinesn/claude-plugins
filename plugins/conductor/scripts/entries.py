@@ -1,9 +1,10 @@
 """One ledger entry, and what a set of them says together.
 
-An entry is a JSON object, kept as one line of text. The line is always written the same way (keys sorted, no spaces,
-ASCII), so the same entry is the same line on every computer, and merging two copies of the ledger is a union of
-lines: any order, any number of times, gives the same set. Each line carries a checksum of itself. A line that was cut
-off, or changed by hand, no longer matches it: it stays in its file, is not read as an entry, and `verify` names it.
+An entry is a JSON object, kept as one line of text. The line is always written the same way (its id first, then the
+other keys sorted, no spaces, ASCII), so the same entry is the same line on every computer, and merging two copies of
+the ledger is a union of lines: any order, any number of times, gives the same set. Each line carries a checksum of
+itself. A line that was cut off, or changed by hand, no longer matches it: it stays in its file, is not read as an
+entry, and `verify` names it until its entry is back, or an entry says that it is lost for good.
 
 Entries are never changed or removed. Three things decide what a set of entries says:
   - An imported entry (one with "mapping") can have several versions under one id, when a later version of this plugin
@@ -48,6 +49,12 @@ def plain(value):
 
 def dumps(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def line_of(entry):
+    """The line an entry is kept as. Its id comes first, so that a line that was cut off still says whose it was."""
+    rest = dumps({k: v for k, v in entry.items() if k != "id"})
+    return '{"id":' + dumps(entry["id"]) + ("," + rest[1:] if rest != "{}" else "}")
 
 
 def checksum(entry):
@@ -179,7 +186,7 @@ def chosen(versions):
     def rank(entry):
         m = entry.get("mapping")
         held = entry.get("evidence")
-        return (m if isinstance(m, int) else 0, isinstance(held, dict) and "files" in held, "repo" in entry, dumps(entry))
+        return (m if isinstance(m, int) else 0, isinstance(held, dict) and "files" in held, "repo" in entry, line_of(entry))
     return max(versions, key=rank)
 
 
@@ -195,7 +202,7 @@ class Ledger:
 
     def add(self, entry):
         """Adds an entry as parse() or sealed() gives it. True when it is new here."""
-        line = dumps(entry)
+        line = line_of(entry)
         if line in self.lines:
             return False
         self.lines[line] = entry
@@ -225,7 +232,7 @@ class Ledger:
             mine = self.versions.get(i, {})
             if len(found) > 1 and all(imported(e) for e in found.values()):
                 best = chosen(found.values())
-                found = {dumps(best): best}
+                found = {line_of(best): best}
             out += [e for line, e in found.items() if line not in mine]
         return out
 
@@ -304,28 +311,44 @@ class Ledger:
         return entry_id
 
 
+ACCEPTED = "damage.accepted"  # an entry that says a damaged line is lost for good: "lines" holds the lines' digests
+WHOSE = re.compile(r'\{"id":("(?:[^"\\]|\\.)*")')
+
+
+def digest_of_line(raw):
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def digest(ledger):
+    """What a set of entries is known by: the same for every copy that says the same."""
+    return hashlib.sha256("\n".join(sorted(line_of(e) for e in ledger.entries())).encode("ascii")).hexdigest()[:16]
+
+
 def read(data):
-    """(the entries in a file's bytes, [(the text, what is wrong)] for the lines that hold none)."""
+    """(the entries in a file's bytes, [(the line's bytes, what is wrong)] for the lines that hold none)."""
     found, damaged = [], []
     for n, raw in enumerate(lines_of(data), 1):
         try:
             found.append(parse(raw))
         except Damaged as e:
-            damaged.append((raw.decode("utf-8", "replace"), f"line {n}: {e}"))
+            damaged.append((raw, f"line {n}: {e}"))
     return found, damaged
 
 
 def lost(damaged, ledger):
-    """Those of a copy's damaged lines whose entry isn't in the copy as well. A write that was cut off is done again the
-    next time, and a line changed by hand is added again from another copy: then the bad line, which stays, has cost
-    nothing."""
+    """What is wrong with those of a copy's damaged lines whose entry isn't in the copy as well, each with the line's
+    digest. A write that was cut off is done again the next time, and a line changed by hand is added again from another
+    copy: then the bad line, which stays, has cost nothing. A line cut before its id ended says nothing about whose it
+    was, so it counts as lost until an entry accepts that."""
+    accepted = {d for e in ledger.entries() if e.get("kind") == ACCEPTED and e["id"] in ledger.standing()
+                and isinstance(e.get("lines"), list) for d in e["lines"] if isinstance(d, str)}
     out = []
     for raw, why in damaged:
-        cut = [1 for line in ledger.lines if line.startswith(raw)]
+        m = WHOSE.match(raw.decode("utf-8", "replace"))
         try:
-            changed = json.loads(raw).get("id") in ledger
-        except (ValueError, RecursionError, AttributeError, TypeError):
-            changed = False
-        if not changed and len(cut) != 1:
-            out.append(why)
+            known = bool(m) and json.loads(m.group(1)) in ledger
+        except ValueError:
+            known = False
+        if not known and digest_of_line(raw) not in accepted:
+            out.append(f"{why} [{digest_of_line(raw)}]")
     return out
