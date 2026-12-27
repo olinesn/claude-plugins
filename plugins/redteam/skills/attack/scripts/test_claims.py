@@ -126,5 +126,36 @@ class Claims(unittest.TestCase):
             self.assertIn(command, agent)
 
 
+class SkillText(unittest.TestCase):
+    def read(self, *parts):
+        with open(os.path.join(HERE, "..", "..", "..", *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_each_attacker_gets_its_own_folders(self):
+        skill = self.read("skills", "attack", "SKILL.md")
+        lines = "\nRepro: <out>/repro/<lens>-r<round>\nTMPDIR: <out>/tmp/<lens>-r<round>\n"
+        self.assertIn(lines, skill)
+        attack = json.loads(self.read("workflows", "attack.json"))["steps"][0]
+        for folder in ("{{inputs.out}}/repro/{{lens}}-r1", "{{inputs.out}}/tmp/{{lens}}-r1"):
+            self.assertIn(folder, attack["setup"])
+        self.assertIn("\nRepro: {{inputs.out}}/repro/{{lens}}-r1\nTMPDIR: {{inputs.out}}/tmp/{{lens}}-r1\n",
+                      attack["prompt"])
+        agent = self.read("agents", "red-team.md")
+        self.assertIn("- **Repro:**", agent)
+        self.assertIn("- **TMPDIR:**", agent)
+        self.assertIn("`<Repro>/<n>/`", agent)
+        self.assertNotIn("<out>/repro/<lens>-<n>", agent)
+        for name in ("red-team.md", "verifier.md", "fixer.md"):
+            self.assertIn("elete only paths you made yourself, each by its exact path", self.read("agents", name), name)
+
+    def test_results_are_saved_and_posted_before_the_owner_is_asked(self):
+        skill = self.read("skills", "attack", "SKILL.md")
+        steps = ["## 3. Verify", "before you ask the owner anything", "1. **Save.**", "2. **Post the confirmed faults,**",
+                 "3. **In a cloud session nothing on disk is lasting:**", "Show the user its verdict table", "## 4. Fix", "ask the owner how they will merge",
+                 "**If you come back to the run and `<out>` is gone**"]
+        where = [skill.index(s) for s in steps]
+        self.assertEqual(where, sorted(where))
+
+
 if __name__ == "__main__":
     unittest.main()

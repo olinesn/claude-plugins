@@ -17,9 +17,9 @@
       "as": "lens",
       "max_parallel": 4,
       "timeout_s": 3600,
-      "setup": "mkdir -p {{inputs.out}}/findings {{inputs.out}}/repro && git -C {{inputs.repo}} worktree add --detach {{inputs.out}}/wt/{{lens}} {{inputs.base}}",
+      "setup": "mkdir -p {{inputs.out}}/findings {{inputs.out}}/repro/{{lens}}-r1 {{inputs.out}}/tmp/{{lens}}-r1 && git -C {{inputs.repo}} worktree add --detach {{inputs.out}}/wt/{{lens}} {{inputs.base}}",
       "cwd": "{{inputs.out}}/wt/{{lens}}",
-      "prompt": "Worktree: {{inputs.out}}/wt/{{lens}}\nContract: {{inputs.contract}}\nLens: {{lens}}\nOut: {{inputs.out}}\nTest command: {{inputs.tests}}\nBudget: 5 findings"
+      "prompt": "Worktree: {{inputs.out}}/wt/{{lens}}\nContract: {{inputs.contract}}\nLens: {{lens}}\nOut: {{inputs.out}}\nRepro: {{inputs.out}}/repro/{{lens}}-r1\nTMPDIR: {{inputs.out}}/tmp/{{lens}}-r1\nTest command: {{inputs.tests}}\nBudget: 5 findings"
     },
     {
       "id": "verify",

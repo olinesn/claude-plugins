@@ -35,7 +35,8 @@ Severity: **S1** silent data loss or corruption · **S2** a wrong result, or a f
 - **One PR per finding.** Each fix is small and can be reviewed on its own, and you merge.
 - **Drafts until final.** Fixers often push diagnostic commits while chasing a CI failure. They revert them (no force-pushes), and the PR stays a draft until its final diff holds only the fix and its test and CI passes. A squash merge keeps the reverted commits out of your base branch; a merge commit or a rebase brings them in. A fixer says so in the PR when the repo allows more than squash merges, and the choice is yours.
 - **Asked, not guessed: how you merge.** Before any fixer starts, the orchestrator asks how you'll merge the PRs (unless the repo allows only one way). Fixes to the same file are stacked only if you merge with merge commits; where you squash, each starts from the base after the one before is merged.
-- **Findings are kept.** After each round, the contract, findings and reproducers are copied from the scratch folder to a lasting one, which the final report names.
+- **Own folders.** Each attacker has its own reproducer folder and `TMPDIR`, and every agent deletes only paths it made, by exact path.
+- **Findings are kept and shared first.** As soon as the verifier returns, before you're asked anything, the contract, findings, reproducers and verdicts are copied from the scratch folder to a lasting one, and the confirmed faults are posted for the sessions and any open release pull request that depend on the code (on a public repo, without how to trigger them).
 - **The report is checked against what you agreed.** It lists each agreed area with what was and wasn't attacked there.
 - **Facts, not a merge order.** You're told what each PR is built on; what to merge, and when, is yours.
 - **Checked before it's called ready.** The orchestrator runs `ready_check.py` on each PR and tells you it's ready only when nothing is flagged.

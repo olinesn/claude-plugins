@@ -11,7 +11,7 @@ The aim is to find the ways an area of software breaks its promises **under cond
 
 - **Repo:** a git checkout you can push from. For a GitHub repo in a cloud session, attach it with push access.
 - **Base:** the branch PRs target. Use the repo's default branch, or what its `CLAUDE.md` says.
-- **Out directory:** a scratch directory outside the repo, `<out>`, with subfolders `wt/`, `findings/` and `repro/`.
+- **Out directory:** a scratch directory outside the repo, `<out>`, with subfolders `wt/`, `findings/`, `repro/` and `tmp/`.
 - **Test command:** the project's, from its CI config or README.
 - **PR status:** if the `agentops` plugin is installed, load its `prs` skill (`/agentops:prs`) for the full path of `prs_status.py`, and call it `prs-status` below. It prints one line per open PR with a verdict: ready, behind, checks running, failing, conflict or draft. On Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python` in its place.
 - **Ready check:** `python3 ${CLAUDE_SKILL_DIR}/scripts/ready_check.py <owner/name> <PR number> --repo-dir <repo>`, called `ready-check` below. It lists a PR's changed files and flags a symlink, a submodule or a gitignored file among them, a draft, a conflict, a base branch protection requires it to be up to date with, any check run or status that hasn't passed (required or not), and an empty description or a footer written twice; it prints the description's first and last lines. Exit 0 means nothing flagged.
@@ -39,19 +39,23 @@ From then on every start of an agent is checked, and every message that would st
 
 ## 2. Attack (in parallel)
 
-Create one worktree per lens with `git -C <repo> worktree add --detach <out>/wt/<lens> <base>`. Then start **4 `red-team` agents in a single message**, all in the background, one each for the lenses `inputs`, `environment`, `lifecycle` and `contract`. Brief each one with exactly:
+Create one worktree per lens with `git -C <repo> worktree add --detach <out>/wt/<lens> <base>`, and each attacker's own two folders, `<out>/repro/<lens>-r<round>` and `<out>/tmp/<lens>-r<round>` (`<round>` is 1 for the first). Then start **4 `red-team` agents in a single message**, all in the background, one each for the lenses `inputs`, `environment`, `lifecycle` and `contract`. Brief each one with exactly:
 
 ```
 Worktree: <out>/wt/<lens>
 Contract: <out>/contract.md
 Lens: <lens>
 Out: <out>
+Repro: <out>/repro/<lens>-r<round>
+TMPDIR: <out>/tmp/<lens>-r<round>
 Test command: <command>
 Budget: 5 findings
 Claims: python3 "${CLAUDE_SKILL_DIR}/scripts/claims.py" "<out>/claims"
 ```
 
 On Windows, write `python` for `python3` in the `Claims:` line too (step 0 says why).
+
+**Each attacker works in its own folders and deletes nothing outside them.** Keep the `Repro:` and `TMPDIR:` lines, a different pair for each attacker and each round. In one run an attacker emptied the reproducer folder all four shared, and another deleted 50 folders by pattern in the machine's shared temp folder, of which about 7 were its own.
 
 `claims.py` keeps the list the attackers share: each claims a break there before it proves it, so two of them don't prove the same one. Give every round its own folder (`<out>/claims-2` for the second). The verifier writes `<out>/verified.json` anew each round, so after each one copy it to `<out>/verified-<round>.json`. Tell the attackers of a later round what is already known: add a line `Known: <out>/verified-1.json, <out>/verified-2.json` to the brief, naming every round so far.
 
@@ -68,9 +72,15 @@ Findings: <out>/findings/
 Test command: <command>
 ```
 
-Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Say how many were duplicates, and look at any two that share a root cause in `claims.py` (`python3 "${CLAUDE_SKILL_DIR}/scripts/claims.py" "<out>/claims" list`): it shows whether the second attacker claimed it as something different, or never claimed it. Rejections are useful too; they show the attackers' ideas that didn't hold.
+**As soon as the verifier returns, save and share the results, after every round, before you ask the owner anything.** A question can wait for days, and a scratch folder can be cleared at any time: after one run the verified results stayed only there while the session waited for an answer, routine cleanup deleted them, and they had to be rebuilt from the agents' transcripts.
 
-**Then keep the findings somewhere lasting,** after every round: copy `contract.md`, `findings/`, `repro/`, `verified.json` and any `verified-<round>.json` to a lasting folder: the session's shared notes folder if it has one, otherwise `~/claude-findings/redteam/<repo>-<area>-<date>/`. A scratch folder can be cleared at any time: after one campy run, 13 unfixed findings rested on files in `/private/tmp`. Never commit them to a public repo, since an unfixed finding can say how to break the software.
+1. **Save.** Copy `contract.md`, `findings/`, `repro/` and `verified.json` into `round-<round>/` in a lasting folder: `redteam-<repo>-<area>-<date>/` in the session's shared notes folder if it has one, otherwise `~/claude-findings/redteam/<repo>-<area>-<date>/`. The paths in `verified.json` point into `<out>`; the same files are at the same places under `round-<round>/`. Never commit them to a public repo, since an unfixed finding can say how to break the software.
+2. **Post the confirmed faults,** with any `needs-human` ones, where those who depend on that code will read them. Write them to `faults.md` in the lasting folder: id, severity, broken promise, root cause, and that no fix is in yet. Send it to each session you know of that depends on the code, such as the one that started this run (SendMessage): its path, or the faults themselves when that session may be on another machine. Then look for an open release pull request (`gh pr list --repo <owner/name> --state open`) that would ship the code, and comment the faults on it. Where the repo isn't the owner's (or their organisation's), don't post: give the owner the drafted comment with the verdicts. On a public repo, or when you can't tell, the comment gives only how many faults there are, their severities and the files, never how to trigger one and never a local path. If you found nobody to tell, or couldn't post, say so to the owner.
+3. **In a cloud session nothing on disk is lasting:** it goes away with the session. Unless the lasting folder is a shared notes folder that outlives it, also give each confirmed fault in full in the chat (broken promise, root cause and the reproducer's code) before you ask anything.
+
+Only then go on.
+
+Show the user its verdict table: what was confirmed, rejected or duplicated, and why. Say how many were duplicates, and look at any two that share a root cause in `claims.py` (`python3 "${CLAUDE_SKILL_DIR}/scripts/claims.py" "<out>/claims" list`): it shows whether the second attacker claimed it as something different, or never claimed it. Rejections are useful too; they show the attackers' ideas that didn't hold.
 
 ## 4. Fix (one PR per confirmed finding)
 
@@ -97,6 +107,8 @@ git -C <out>/wt/fix-<id> push --force-with-lease origin redteam/<id>
 ```
 
 Fixers never rewrite a pushed branch, but this rewrite is the way out: it drops only the commits the squash merge already put on the base. If GitHub hasn't retargeted the PR (its old base branch still exists), set its base: `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=<base>`. Then wait for its CI, and run `ready-check` on it.
+
+**If you come back to the run and `<out>` is gone** (a question can wait for days), copy `contract.md`, `findings/`, `repro/` and `verified.json` back from the lasting folder's `round-<round>/` to the same places under `<out>`, and recreate the worktrees. Each `round-<n>/verified.json` there is that round's `verified-<n>.json`.
 
 For each finding to fix, run `git -C <repo> worktree add -b redteam/<id> <out>/wt/fix-<id> <start>`, where `<start>` is the base, or, only where the owner merges with merge commits, for a stacked fix the previous fixer's branch once that fixer has pushed it.
 
@@ -146,7 +158,7 @@ Give the user:
 - the doc PR for any shared paragraph left out of the fixes, or, if the series isn't all merged yet, that it comes after;
 - the ideas that held up, meaning where the code is strong;
 - what is left: S4 findings, `needs-human` items and anything out of scope;
-- the lasting folder that holds the findings and their reproducers (step 3), by its full path, copied once more so it has the last round. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
+- the lasting folder that holds the findings and their reproducers (step 3), by its full path, with a `round-<round>/` for every round. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
 - what the run cost, against its limit: run `budget stop` (step 1) and give its first line.
 
 Never merge a PR. Then remove the worktrees with `git -C <repo> worktree remove --force <path>` for each one.
