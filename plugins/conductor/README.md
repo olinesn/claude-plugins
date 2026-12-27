@@ -90,10 +90,10 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 
 ## The two files
 
-Both are made again from the entries at every `update`, in every folder.
+Both are made again from the entries at every `update`: `LEDGER.md` in every folder, `SUMMARY.md` in a folder that others share only by a computer that has the list of private names.
 
 - **`LEDGER.md`: the full record, private.** It starts with what it is, how to answer from it and what each column means, so one sentence is enough for any model: "Read LEDGER.md and tell me what was found in `src/copy.py`".
-- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; a computer where that file doesn't exist can't check, so it writes one only in its own folder, and never in one that others share. **Share the `share` folder, never the one above it.**
+- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; a computer where that file doesn't exist can't check, so it writes one only in its own folder, and never in one that others share. **A summary is checked against the list of the computer that wrote it last, whatever that list holds:** give every computer that uses a shared folder the same list, and don't make an empty one to turn writing on unless there is nothing to hide. **Share the `share` folder, never the one above it.**
 
 A file that would pass 150,000 characters is split by year, then month, and `LEDGER.md` then holds the newest rows and a list of the parts.
 
