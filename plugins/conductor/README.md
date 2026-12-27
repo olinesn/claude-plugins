@@ -30,7 +30,7 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 | `accept-damage <line>` | Says that a damaged line, which no copy can restore, is lost for good, so that `verify` and `check` stop waiting for it | the same |
 | `copies`, `add-copy <name> <folder>` | Where the copies are; one more folder | |
 
-**What keeps it current:** the commands themselves. `check` and `find` read new events from the registry's clone as they are asked, and every command that records something runs `update` afterwards. Between those, nothing runs by itself, so a cloud-drive copy is as new as the last `update`.
+**Nothing is recorded or copied by itself.** No other plugin calls the ledger yet, and it has no hook: a run's files are kept when a session gives them to `pass-open`, `pass-complete` or `add`. What keeps it current is the commands: every one that records something runs `update` afterwards, and `find` reads new events from the registry's clone as it is asked. So a cloud-drive copy is as new as the last `update`, and until such a folder is added there is one copy, on this computer.
 
 **A cloud session has no lasting folder:** what is recorded there is gone when it ends, and nothing else keeps it. The command says so. Record such a pass from one of your own computers.
 
@@ -93,7 +93,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/1
 Both are made again from the entries at every `update`, in every folder.
 
 - **`LEDGER.md`: the full record, private.** It starts with what it is, how to answer from it and what each column means, so one sentence is enough for any model: "Read LEDGER.md and tell me what was found in `src/copy.py`".
-- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; where that file doesn't exist, names aren't checked. **Share the `share` folder, never the one above it.**
+- **`share/SUMMARY.md`: what may be given to another company's model.** Days, repositories, pull requests, plugins, counts, severities, verdicts and file paths. Each value has to be a number, a word from a fixed list, a repository's name or a path inside it: text that somebody wrote, and evidence, never get in. From an event that describes its area in words, a path is taken only when nothing there could be a path outside the repository. It isn't written, and an older one is taken away, when a name from `~/.claude/private-names.txt` is in it; a computer where that file doesn't exist can't check, so it writes one only in its own folder, and never in one that others share. **Share the `share` folder, never the one above it.**
 
 A file that would pass 150,000 characters is split by year, then month, and `LEDGER.md` then holds the newest rows and a list of the parts.
 

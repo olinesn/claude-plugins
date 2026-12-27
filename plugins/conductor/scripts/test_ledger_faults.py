@@ -240,6 +240,7 @@ class NamesLinkTest(Case):
     def test_a_list_whose_drive_is_away_keeps_the_summary_from_being_written(self):
         self.write("cloud/private-names.txt", "Zanzibar => the project\n")
         try:
+            os.remove(self.at("names.txt"))
             os.symlink(self.at("cloud", "private-names.txt"), self.at("names.txt"))
         except OSError as e:
             self.skipTest(f"no links here: {e}")

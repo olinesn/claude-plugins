@@ -168,7 +168,7 @@ def level(offline=False, deep=False):
             not_done.append(f"{c.name}: not reached, so skipped: {e}")
 
     def files(c, beat):  # from what the folder holds now, which can be more than this command read at its start
-        why = render.write(c.ledger, c.path)
+        why = render.write(c.ledger, c.path, shared=not c.own)
         beat()
         return why
 
@@ -178,7 +178,7 @@ def level(offline=False, deep=False):
             if again:
                 return
             done.append(f"{c.name}: {added} added, {len(c.ledger)} entries")
-            not_done.extend([f"{c.name}: SUMMARY.md not written: {why}"] if why else [])
+            (done if why == render.UNLISTED else not_done).extend([f"{c.name}: SUMMARY.md not written: {why}"] if why else [])
         except (NotReached, Trouble) as e:
             not_done.append(f"{c.name}: {e}")
 
@@ -381,12 +381,16 @@ def cmd_verify(a):
             except NotReached as e:
                 out[c.name] = {"reached": False, "why": str(e)}
     conflicts = everything.conflicts()
+    try:
+        names_known = render.private_names() is not None
+    except render.NoList:
+        names_known = False
     for c in places:
         if c.name in out:
             continue
         try:
             files = [f"{e['id']}: {rel}: {why}" for e, bad in c.evidence_wrong(everything, deep=True) for rel, why in bad.items()]
-            behind = c.in_time(lambda beat, c=c: c.behind())
+            behind = c.in_time(lambda beat, c=c: c.behind(names_known))
             out[c.name] = {"reached": True, "behind": behind, "entries": len(c.ledger), "lacks": sorted({e["id"] for e in c.ledger.missing(everything)}),
                            "damaged": c.lost(), "evidence": files}
             out[c.name]["unnamed"], out[c.name]["strays"] = c.strays(everything)

@@ -304,13 +304,16 @@ def summary_files(ledger, limit=LIMIT):
 NAME_SPACING = r"[\s_*`~\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d\u00ad\u200b-\u200f\u2060-\u2064\ufeff./]*"
 
 
+UNLISTED = "this computer has no list of private names to check it against; one that has writes it"
+
+
 class NoList(Exception):
     """The owner's list of private names is there and can't be read."""
 
 
 def private_names():
     """[(regex, the list's line number)] from the owner's list of names, read as pr-standards reads it: one a line,
-    `name => what to write instead`, # for a comment. [] when there is no list on this computer."""
+    `name => what to write instead`, # for a comment. None when there is no list on this computer."""
     path = os.environ.get("PR_STANDARDS_PRIVATE_NAMES") or os.path.join(os.path.expanduser("~"), ".claude", "private-names.txt")
     try:
         with open(path, encoding="utf-8-sig") as f:  # -sig: an editor's byte-order mark isn't part of the first name
@@ -318,7 +321,7 @@ def private_names():
     except FileNotFoundError:
         if os.path.lexists(path):
             raise NoList("it is a link to a file that isn't there now") from None
-        return []
+        return None
     except (OSError, ValueError) as e:
         raise NoList(f"{type(e).__name__}") from None
     out = []
@@ -359,11 +362,17 @@ def put(folder, name, files):
                 os.remove(path)
 
 
-def write(ledger, folder, limit=LIMIT):
-    """Writes both files into a copy's folder. Returns why SUMMARY.md wasn't written, or None."""
+def write(ledger, folder, limit=LIMIT, shared=False):
+    """Writes both files into a copy's folder. Returns why SUMMARY.md wasn't written, or None. A computer without the
+    owner's list can't look for the names in it, so it leaves SUMMARY.md alone in a folder that others share: one that
+    has the list writes it there."""
     share, files, why = os.path.join(folder, SHARE), summary_files(ledger, limit), None
     try:
-        found = names_in(files, private_names())
+        names = private_names()
+        if names is None and shared:
+            put(folder, "LEDGER", ledger_files(ledger, limit))
+            return UNLISTED
+        found = names_in(files, names or [])
         if found:
             why = "a name on line " + ", ".join(map(str, found)) + " of the owner's private list is in it"
     except NoList as e:

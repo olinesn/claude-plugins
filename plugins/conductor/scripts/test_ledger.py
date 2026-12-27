@@ -58,6 +58,7 @@ class Case(unittest.TestCase):
                         GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
         with open(self.at("gitconfig"), "w", encoding="utf-8") as f:
             f.write("[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n")
+        self.write("names.txt", "# nobody\n")
         self.use(self.env)
 
     def use(self, env):
@@ -1400,6 +1401,26 @@ class SummaryTest(Case):
         self.assertIsNone(text)
         self.assertIn("can't be read", why)
 
+    def test_a_computer_without_the_list_leaves_the_summary_in_a_shared_folder_alone(self):
+        self.write("names.txt", "quillfeather\n")
+        self.drive()
+        shared = self.at("drive", "ledger", "share", "SUMMARY.md")
+        self.add(1)
+        with open(shared, encoding="utf-8") as f:
+            checked = f.read()
+        with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("other"), PR_STANDARDS_PRIVATE_NAMES=self.at("no list here")):
+            self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+            self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", "--repo", "quillfeather/x")
+            self.assertIn("no list of private names", self.run_ledger("update"))
+            self.run_ledger("verify")  # it isn't for this computer to write
+            with open(self.at("other", "ledger", "share", "SUMMARY.md"), encoding="utf-8") as f:
+                self.assertIn("quillfeather", f.read())  # its own, unchecked, as the README says
+        with open(shared, encoding="utf-8") as f:
+            self.assertEqual(f.read(), checked)
+        self.run_ledger("update", expect=1)  # the computer with the list finds the name, and takes the file away
+        self.assertFalse(os.path.exists(shared))
+        self.assertIn(self.own_entries(self.at("drive", "ledger")).entries()[-1]["id"], self.own_entries())
+
     def test_the_command_says_so(self):
         self.write("names.txt", "quillfeather\n")
         self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", "--repo", "quillfeather/x")
@@ -1412,6 +1433,8 @@ class SummaryTest(Case):
         import pr_check
         self.write("names.txt", "# comment\n\nQuill Feather => the lab\nrig-7 # a machine\n=> nothing\nZoë => x\na.b*c\n  \n")
         theirs, ours = pr_check.private_names(), render.private_names()
+        with mock.patch.dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=self.at("none")):
+            self.assertEqual((pr_check.private_names(), render.private_names()), ([], None))
         self.assertEqual(len(theirs), len(ours))
         for text in ("Quill Feather", "quillfeathers", "QUILL-\u200bFEATHER", "q u i l l f e a t h e r", "rig 7", "Rig_7b", "zoë", "ZOË", "a.b*c",
                      "abc", "nothing", "quil feather", "machine"):

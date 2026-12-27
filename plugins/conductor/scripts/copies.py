@@ -319,8 +319,9 @@ class FolderCopy:
             return None
         return line_of(entry) in self.ledger.lines
 
-    def behind(self):
-        """Which of the two files made from the entries is missing, or was made from other entries than this copy holds."""
+    def behind(self, names_known=True):
+        """Which of the two files made from the entries is missing, or was made from other entries than this copy holds.
+        SUMMARY.md in a shared folder is for a computer that has the owner's list of names, so only one looks at it."""
         want, out = f"digest {digest(self.ledger)}", []
         for name, needed in (("LEDGER.md", True), (os.path.join("share", "SUMMARY.md"), False)):
             try:
@@ -331,7 +332,7 @@ class FolderCopy:
             except FileNotFoundError:
                 if needed:
                     out.append(name)
-        return out
+        return out if self.own or names_known else [n for n in out if n == "LEDGER.md"]
 
     def add(self, entries):
         """Adds these entries' lines to this computer's file in the folder, all or, if the disk fills, as many as fit."""
