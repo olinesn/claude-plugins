@@ -413,9 +413,11 @@ class FolderTest(Case):
             old = f.read()
         self.add(2)
         self.write("conductor/ledger/share/SUMMARY.md", old)
-        told = self.run_ledger("verify", expect=1)
-        self.assertIn("SUMMARY.md doesn't say", told)
-        self.assertNotIn("LEDGER.md doesn't say", told)
+        for names in (self.at("names.txt"), self.at("no list here")):  # its own copy is this computer's to write either way
+            with mock.patch.dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=names):
+                told = self.run_ledger("verify", expect=1)
+            self.assertIn("SUMMARY.md doesn't say", told)
+            self.assertNotIn("LEDGER.md doesn't say", told)
 
     def test_a_file_is_behind_when_an_entry_got_a_better_version(self):
         self.write("conductor/ledger/entries/w-x.jsonl", en.line_of(made_up(1, mapping=1)) + "\n")
@@ -1267,6 +1269,10 @@ class EvidenceTest(Case):
             f.writelines(lines[:-1])
         shutil.rmtree(self.at("run"))
         self.assertIn("LACKS the line that names the files", self.run_ledger("verify", expect=1))
+        render.write(self.own_entries(), self.at("conductor", "ledger"))  # and with nothing else to say no
+        told = self.run_ledger("verify", expect=1)
+        self.assertIn("LACKS the line that names the files", told)
+        self.assertNotIn("doesn't say", told)
         self.run_ledger("update")
         self.run_ledger("verify")
 
