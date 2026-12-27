@@ -2,6 +2,7 @@
 
 Run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
 """
+import itertools
 import json
 import os
 import re
@@ -290,44 +291,74 @@ def plainly_covered(held, pr, commit):
 GOOD = {"first": {"caught": 1, "planted": 2}, "fresh": {"caught": 2, "planted": 2}}
 
 
-@st.composite
-def nearly_a_pass(draw):
-    """A pass that covers its commits, with at most two things about it changed: most of what `check` decides is decided
-    close to a yes, and entries drawn at random are hardly ever there."""
+CHANGES = ("opened for another pull request", "completed for another", "opened elsewhere", "another commit attacked", "no fix", "a fix of something else",
+           "no fresh batch", "nothing planted", "a serious one waits", "a small one waits", "one waits, of no severity", "only a small fault", "opening corrected",
+           "opening corrected to another commit", "corrected again", "completion corrected", "opening voided", "completion voided", "correction voided",
+           "void voided", "completion's correction voided", "two openings", "two completions", "two versions of the correction")
+
+
+def nearly_a_pass(changes):
+    """A pass that covers its commits, with these things about it changed. Entries drawn at random are hardly ever close to
+    a yes, and most of what `check` decides is decided there."""
     def entry(i, kind, **fields):
         return dict({"id": i, "at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "kind": kind, "repo": "a/b", "pr": 1}, **fields)
-    findings = [{"id": "f1", "verdict": "confirmed", "severity": draw(st.sampled_from(["S1", "S2", "S3"]))},
-                {"id": "f2", "verdict": "rejected", "severity": None}]
+
+    def void(i, of):
+        return entry(i, "correction", corrects=of, void=True)
+    findings = [{"id": "f1", "verdict": "confirmed", "severity": "S2"}, {"id": "f2", "verdict": "rejected", "severity": None}]
     opening = entry("p0", passes.OPENED, commit="a" * 40, size="small", attackers=[{"lens": "inputs"}], findings=findings)
-    done = entry("p5", passes.COMPLETED, commit="c" * 40, attacked="a" * 40, planted=GOOD, fixes=[{"finding": "f1", "commit": "b" * 40}],
-                 **{"pass": "p0"})
-    held = {"p0": opening, "p5": done}
-    again = dict(opening, id="p1", corrects="p0")
-    zero = {"caught": 0, "planted": 0}
-    changes = {
+    done = entry("p5", passes.COMPLETED, commit="c" * 40, attacked="a" * 40, planted=GOOD, fixes=[{"finding": "f1", "commit": "b" * 40}], **{"pass": "p0"})
+    held, zero = [opening, done], {"caught": 0, "planted": 0}
+    waits = {"id": "f3", "verdict": "needs-human"}
+    make = {
         "opened for another pull request": lambda: opening.update(pr=2),
         "completed for another": lambda: done.update(pr=2),
         "opened elsewhere": lambda: opening.update(repo="c/d"),
         "another commit attacked": lambda: opening.update(commit="d" * 40),
         "no fix": lambda: done.update(fixes=None),
         "a fix of something else": lambda: done.update(fixes=[{"finding": "f2", "commit": "b" * 40}]),
-        "no fresh batch": lambda: done.update(planted={"first": zero}),
+        "no fresh batch": lambda: done.update(planted={"first": GOOD["first"]}),
         "nothing planted": lambda: done.update(planted={"first": zero, "fresh": zero}),
-        "waits for the owner": lambda: findings.append({"id": "f3", "verdict": "needs-human", "severity": draw(st.sampled_from(["S1", "S4", None]))}),
-        "opening corrected": lambda: held.update(p1=again),
-        "opening corrected to another commit": lambda: held.update(p2=dict(again, id="p2", commit="d" * 40)),
-        "completion corrected": lambda: held.update(p6=dict(done, id="p6", corrects="p5", commit="d" * 40)),
-        "opening voided": lambda: held.update(p3=entry("p3", "correction", corrects="p0", void=True)),
-        "correction voided": lambda: held.update(p4=entry("p4", "correction", corrects=draw(st.sampled_from(["p1", "p2", "p3", "p6"])), void=True)),
-        "completion voided": lambda: held.update(p7=entry("p7", "correction", corrects="p5", void=True)),
-        "two versions": lambda: held.update({"twice": dict(held[draw(st.sampled_from(sorted(held)))], note="x")}),
+        "a serious one waits": lambda: findings.append(dict(waits, severity="S1")),
+        "a small one waits": lambda: findings.append(dict(waits, severity="S4")),
+        "one waits, of no severity": lambda: findings.append(dict(waits, severity=None)),
+        "only a small fault": lambda: findings[0].update(severity="S3"),
+        "opening corrected": lambda: held.append(dict(opening, id="p1", corrects="p0")),
+        "opening corrected to another commit": lambda: held.append(dict(opening, id="p2", corrects="p0", commit="d" * 40)),
+        "corrected again": lambda: held.append(dict(opening, id="p3", corrects="p1")),
+        "completion corrected": lambda: held.append(dict(done, id="p6", corrects="p5", commit="d" * 40)),
+        "opening voided": lambda: held.append(void("v0", "p0")),
+        "completion voided": lambda: held.append(void("v5", "p5")),
+        "correction voided": lambda: held.append(void("v1", "p2")),
+        "void voided": lambda: held.append(void("v2", "v0")),
+        "completion's correction voided": lambda: held.append(void("v6", "p6")),
+        "two openings": lambda: held.append(dict(opening, note="x")),
+        "two completions": lambda: held.append(dict(done, note="x")),
+        "two versions of the correction": lambda: held.extend([dict(opening, id="p4", corrects="p0"), dict(opening, id="p4", corrects="p0", note="x")]),
     }
-    for name in draw(st.lists(st.sampled_from(sorted(changes)), max_size=2, unique=True)):
-        changes[name]()
-    return [en.sealed(e) for e in held.values()]
+    assert set(make) == set(CHANGES)
+    for name in changes:
+        make[name]()
+    return [en.sealed(e) for e in held]
 
 
-@given(nearly_a_pass() | passes_on_record(), st.sampled_from([1, 1, 1, 2]), COMMITS)
+def test_check_agrees_with_the_rule_near_every_yes():
+    """Every one, two and three of the changes together, for each commit and pull request."""
+    said = {True: 0, False: 0}
+    for n in range(4):
+        for changes in itertools.combinations(CHANGES, n):
+            held = nearly_a_pass(changes)
+            ledger = en.Ledger(held)
+            for pr in (1, 2) if n < 3 else (1,):
+                for commit in ("a" * 40, "b" * 40, "c" * 40, "d" * 40):
+                    covered, why = passes.check(ledger, "A/b", pr, commit)
+                    assert covered == plainly_covered(held, pr, commit), (changes, pr, commit[0], why)
+                    assert why and all(isinstance(w, str) and w for w in why)
+                    said[covered] += 1
+    assert min(said.values()) > 300  # neither answer is rare: 367 yes and 10,137 no when this was written
+
+
+@given(passes_on_record(), st.sampled_from([1, 2]), COMMITS)
 def test_check_agrees_with_the_rule_said_plainly(held, pr, commit):
     covered, why = passes.check(en.Ledger(held), "A/b", pr, commit)
     assert covered == plainly_covered(held, pr, commit), why
