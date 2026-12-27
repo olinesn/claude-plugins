@@ -83,7 +83,7 @@ def paths_in(text, sure=False):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and abs(value) < 2 ** 63
 
 
 def words(value):
@@ -101,12 +101,12 @@ def pull_request(data, kind=""):
     """(owner/name, number) of the pull request an event names, each None when it doesn't say."""
     repo = data.get("repo") if isinstance(data.get("repo"), str) and REPO.match(data["repo"]) else None
     for value in (data.get("url"), data.get("pr"), data.get("number") if kind.startswith("pr.") else None):
-        if number(value) and value == int(value) and value > 0:
+        if number(value) and value == int(value) and 0 < value < 2 ** 31:
             return repo, int(value)
         if not isinstance(value, str):
             continue
         m = PULL.match(value.strip()) or SHORT_PULL.match(value.strip())
-        if m and int(m.group(2)) > 0 and (m.group(1) is None or REPO.match(m.group(1))):
+        if m and len(m.group(2)) < 10 and int(m.group(2)) > 0 and (m.group(1) is None or REPO.match(m.group(1))):
             return m.group(1) or repo, int(m.group(2))
     return repo, None
 
@@ -118,7 +118,7 @@ def pull_request_in(text, session_repo=None):
     found = {}
     for repo, how, n in NAMED_PULL.findall(text):
         sure = how in ("/pull/", "#") or session_repo and repo.lower() == session_repo.lower()
-        if REPO.match(repo) and int(n) > 0 and sure:
+        if REPO.match(repo) and len(n) < 10 and int(n) > 0 and sure:
             found[(repo.lower(), int(n))] = repo
     if len(found) != 1:
         return None, None

@@ -92,6 +92,13 @@ def test_stamps_sort_as_their_times_do(t, zone):
     assert en.read_stamp(en.stamp(read)) == read and len(en.stamp(read)) == 27
 
 
+@given(st.datetimes(min_value=en.dt.datetime(2000, 1, 1), max_value=en.dt.datetime(2100, 1, 1)), st.integers(1, 9))
+def test_a_fraction_of_any_length_is_read_as_written(t, digits):
+    text = f"{t.microsecond:06}000"[:digits]
+    read = en.read_stamp(t.strftime("%Y-%m-%dT%H:%M:%S.") + text + "Z")
+    assert read.replace(tzinfo=None) == t.replace(microsecond=int((text + "000000")[:6]))
+
+
 # ---------------------------------------------------------------- the union
 
 def test_two_corrections_of_one_entry_are_named_in_the_same_order_everywhere():
@@ -104,6 +111,7 @@ def test_two_corrections_of_one_entry_are_named_in_the_same_order_everywhere():
 @given(ENTRIES, st.randoms(use_true_random=False), st.integers(0, 8))
 def test_any_order_and_any_split_give_the_same_ledger(entries, random, cut):
     want = what_it_says(en.Ledger(entries))
+    assert [str(e.get("at") or "") for e in want[0]] == sorted(str(e.get("at") or "") for e in want[0])
     shuffled = list(entries)
     random.shuffle(shuffled)
     assert what_it_says(en.Ledger(shuffled + entries[:3])) == want
@@ -157,6 +165,55 @@ def test_copies_in_folders_come_level_whatever_order_they_are_visited_in(held, j
 
 # ---------------------------------------------------------------- corrections
 
+def plainly_standing(held):
+    """The rule for corrections, said as it reads, one question after another. None when entries correct each other in a
+    circle."""
+    by_id = {e["id"]: e for e in held}
+
+    def against(i, seen=()):
+        if i in seen:
+            raise RecursionError
+        return [c for c in held if c.get("corrects") == i and in_effect(c, (*seen, i))]
+
+    def in_effect(c, seen):  # until it is voided; a void, until anything takes it back
+        return not [x for x in against(c["id"], seen) if x.get("void") or c.get("void")]
+
+    def stands(e):
+        if against(e["id"]):
+            return False
+        while not e.get("void") and e.get("corrects") in by_id:  # it took the place of something that was voided
+            e = by_id[e["corrects"]]
+            if any(c.get("void") for c in against(e["id"])):
+                return False
+        return True
+    try:
+        return {e["id"] for e in held if stands(e)}
+    except RecursionError:
+        return None
+
+
+@given(st.lists(st.tuples(st.sampled_from([None, 0, 0, 1, 1, 2, 3, 4]), st.booleans()), min_size=2, max_size=8))
+@example([(None, False), (0, False), (1, False)])  # replaced, and replaced again: the first doesn't come back
+def test_what_stands_agrees_with_the_rule_said_plainly(chain):
+    held = [en.sealed({"id": f"e{n}", "corrects": f"e{c}" if c is not None and c < n else None,
+                       "void": True if void and c is not None and c < n else None}) for n, (c, void) in enumerate(chain)]
+    assert en.Ledger(held).standing() == plainly_standing(held)
+
+
+@given(st.lists(any_entries(), min_size=1, max_size=5, unique_by=lambda e: e["id"]), st.data())
+def test_a_line_that_was_cut_is_named_until_its_entry_is_back(entries, data):
+    entries = [en.sealed({k: v for k, v in e.items() if k != "mapping"}) for e in entries]
+    gone = data.draw(st.sampled_from(entries))
+    line = en.line_of(gone).encode()
+    raw = line[:data.draw(st.integers(1, len(line) - 1))]
+    rest = [e for e in entries if e is not gone]
+    assert len(en.lost([(raw, "x")], en.Ledger(rest))) == 1
+    if len(raw) > len('{"id":' + json.dumps(gone["id"])):
+        assert en.lost([(raw, "x")], en.Ledger(entries)) == []
+    accepted = en.sealed({"id": "a1", "kind": en.ACCEPTED, "lines": [en.digest_of_line(raw)]})
+    assert en.lost([(raw, "x")], en.Ledger([*rest, accepted])) == []
+
+
 @given(ENTRIES)
 def test_corrections_leave_a_sound_set(entries):
     ledger = en.Ledger(entries)
@@ -204,7 +261,7 @@ def passes_on_record(draw):
 def plainly_covered(held, pr, commit):
     """The rule as the README says it, the slow way."""
     ledger = en.Ledger(held)
-    stands = ledger.standing()
+    stands, ids = ledger.standing(), [e["id"] for e in ledger.lines.values()]
     for done in held:
         if done["kind"] != passes.COMPLETED or done["pr"] != pr or done["id"] not in stands:
             continue
@@ -212,14 +269,17 @@ def plainly_covered(held, pr, commit):
             continue
         name = done["pass"]
         openings = [e for e in held if e["kind"] == passes.OPENED and name in ledger and e["id"] in stands and ledger.root(e["id"]) == ledger.root(name)]
-        if not openings or not done.get("planted") or "fresh" not in done["planted"]:
+        if not openings or not done.get("planted") or "fresh" not in done["planted"] or not all(s["planted"] for s in done["planted"].values()):
             continue
+        if ids.count(done["id"]) > 1 or any(ids.count(i) > 1 for i in ledger.versions if ledger.root(i) == ledger.root(name)):
+            continue  # two versions of one entry
         fixed = {f["finding"] for f in done.get("fixes", [])}
         ok = True
         for o in openings:
             findings = o.get("findings", [])
-            ok = ok and o["pr"] == pr and o["commit"] == done["attacked"] and len({f["id"] for f in findings}) == len(findings)
+            ok = ok and o["pr"] == pr and o["repo"] == "a/b" and o["commit"] == done["attacked"] and len({f["id"] for f in findings}) == len(findings)
             ok = ok and fixed <= {f["id"] for f in findings if f["verdict"] == "confirmed"}
+            ok = ok and not any(f["verdict"] in ("needs-human", "confirmed") and f["severity"] is None for f in findings)
             ok = ok and not any(f["severity"] in ("S1", "S2") and (f["verdict"] == "needs-human" or f["verdict"] == "confirmed" and f["id"] not in fixed)
                                 for f in findings)
         if ok:
@@ -227,7 +287,47 @@ def plainly_covered(held, pr, commit):
     return False
 
 
-@given(passes_on_record(), st.sampled_from([1, 2]), COMMITS)
+GOOD = {"first": {"caught": 1, "planted": 2}, "fresh": {"caught": 2, "planted": 2}}
+
+
+@st.composite
+def nearly_a_pass(draw):
+    """A pass that covers its commits, with at most two things about it changed: most of what `check` decides is decided
+    close to a yes, and entries drawn at random are hardly ever there."""
+    def entry(i, kind, **fields):
+        return dict({"id": i, "at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "kind": kind, "repo": "a/b", "pr": 1}, **fields)
+    findings = [{"id": "f1", "verdict": "confirmed", "severity": draw(st.sampled_from(["S1", "S2", "S3"]))},
+                {"id": "f2", "verdict": "rejected", "severity": None}]
+    opening = entry("p0", passes.OPENED, commit="a" * 40, size="small", attackers=[{"lens": "inputs"}], findings=findings)
+    done = entry("p5", passes.COMPLETED, commit="c" * 40, attacked="a" * 40, planted=GOOD, fixes=[{"finding": "f1", "commit": "b" * 40}],
+                 **{"pass": "p0"})
+    held = {"p0": opening, "p5": done}
+    again = dict(opening, id="p1", corrects="p0")
+    zero = {"caught": 0, "planted": 0}
+    changes = {
+        "opened for another pull request": lambda: opening.update(pr=2),
+        "completed for another": lambda: done.update(pr=2),
+        "opened elsewhere": lambda: opening.update(repo="c/d"),
+        "another commit attacked": lambda: opening.update(commit="d" * 40),
+        "no fix": lambda: done.update(fixes=None),
+        "a fix of something else": lambda: done.update(fixes=[{"finding": "f2", "commit": "b" * 40}]),
+        "no fresh batch": lambda: done.update(planted={"first": zero}),
+        "nothing planted": lambda: done.update(planted={"first": zero, "fresh": zero}),
+        "waits for the owner": lambda: findings.append({"id": "f3", "verdict": "needs-human", "severity": draw(st.sampled_from(["S1", "S4", None]))}),
+        "opening corrected": lambda: held.update(p1=again),
+        "opening corrected to another commit": lambda: held.update(p2=dict(again, id="p2", commit="d" * 40)),
+        "completion corrected": lambda: held.update(p6=dict(done, id="p6", corrects="p5", commit="d" * 40)),
+        "opening voided": lambda: held.update(p3=entry("p3", "correction", corrects="p0", void=True)),
+        "correction voided": lambda: held.update(p4=entry("p4", "correction", corrects=draw(st.sampled_from(["p1", "p2", "p3", "p6"])), void=True)),
+        "completion voided": lambda: held.update(p7=entry("p7", "correction", corrects="p5", void=True)),
+        "two versions": lambda: held.update({"twice": dict(held[draw(st.sampled_from(sorted(held)))], note="x")}),
+    }
+    for name in draw(st.lists(st.sampled_from(sorted(changes)), max_size=2, unique=True)):
+        changes[name]()
+    return [en.sealed(e) for e in held.values()]
+
+
+@given(nearly_a_pass() | passes_on_record(), st.sampled_from([1, 1, 1, 2]), COMMITS)
 def test_check_agrees_with_the_rule_said_plainly(held, pr, commit):
     covered, why = passes.check(en.Ledger(held), "A/b", pr, commit)
     assert covered == plainly_covered(held, pr, commit), why
@@ -266,6 +366,41 @@ def test_any_event_becomes_one_sound_entry(event, repo):
     if event.get("data"):
         assert e["data"] == en.plain(event["data"])  # nothing of the record is dropped
     render.ledger_files(en.Ledger([e]))
+
+
+@given(st.sampled_from([None, "a/b", "A/b", "c/d"]), st.sampled_from([None, "https://github.com/c/d/pull/7", "c/d#7", "#7", 7]),
+       st.sampled_from([None, "e/f#9", "https://github.com/e/f/pull/9", "e/f PR 9", "a/b PR 9", "general review"]), st.sampled_from([None, "a/b", "e/f"]))
+def test_the_repository_and_pull_request_an_event_names_win_over_what_is_guessed(repo, pr, focus, session_repo):
+    data = {k: v for k, v in (("repo", repo), ("pr", pr), ("focus", focus)) if v is not None}
+    e = importer.event_entry({"id": "x", "type": "review.run", "data": data}, "events/x.json", session_repo)
+    where = (e.get("repo"), e.get("pr"))
+    if isinstance(pr, str) and "c/d" in pr:
+        assert where == ("c/d", 7)
+    elif pr is not None:
+        assert where == (repo or session_repo, 7)
+    elif repo is not None:
+        assert where in ((repo, None), ("a/b", 9)) and where[0].lower() == repo.lower()
+    elif focus and "#9" in focus or focus and "/pull/9" in focus:
+        assert where == ("e/f", 9)
+    elif focus and " PR 9" in focus and focus.split()[0] == session_repo:
+        assert where == (session_repo, 9)
+    else:
+        assert where == (session_repo, None)
+
+
+@given(st.lists(st.tuples(st.sampled_from(["s1", "s2", "s3"]), st.sampled_from([{}, {"pr": 4}, {"repo": "c/d"}, {"url": "https://github.com/c/d/pull/4"}])),
+                min_size=1, max_size=5), st.dictionaries(st.sampled_from(["s1", "s2"]), st.sampled_from(["a/b", "e/f", "a folder", None]), max_size=2))
+def test_an_event_that_names_no_repository_gets_its_sessions(events, sessions):
+    files = {f"events/2026/01/{n}.json": {"id": str(n), "type": "fuzz.run", "session": s, "data": d} for n, (s, d) in enumerate(events)}
+    files.update({f"traces/2026/01/{s}.json": {"project": {"repo": r}} for s, r in sessions.items()})
+
+    class Tree:
+        names = staticmethod(lambda top: sorted(n for n in files if n.startswith(top + "/")))
+        read = staticmethod(lambda names: [(n, json.dumps(files[n]).encode()) for n in names])
+    found = {e["id"]: e for e in importer.registry_entries(Tree)[0]}
+    for n, (s, d) in enumerate(events):
+        want = "c/d" if "c/d" in json.dumps(d) else sessions.get(s) if "/" in (sessions.get(s) or "") else None
+        assert (found[f"agentops:{n}"].get("repo"), found[f"agentops:{n}"].get("pr")) == (want, 4 if "4" in json.dumps(d) else None)
 
 
 @given(st.dictionaries(st.integers(0, 9), EVENTS.map(lambda e: json.dumps(e).encode()) | st.binary(max_size=20), max_size=5))
@@ -336,6 +471,9 @@ def test_a_runs_files_are_kept_whole_and_any_damage_is_named_and_mended(tree, da
             if now != tree[rel]:
                 hurt.add(rel)
         assert set(evidence.wrong(two, entry, deep=True)) == hurt
+        sizes = {rel: os.path.getsize(os.path.join(evidence.place(two, entry), *rel.split("/"))) for rel in hurt
+                 if os.path.exists(os.path.join(evidence.place(two, entry), *rel.split("/")))}
+        assert set(evidence.wrong(two, entry)) == {rel for rel in hurt if sizes.get(rel) != len(tree[rel])}  # without reading them
         for rel in hurt:
             assert not evidence.bring(two, entry, rel, [two])  # its own bad file is never taken for a good one
             assert evidence.bring(two, entry, rel, [two, one])
@@ -344,6 +482,47 @@ def test_a_runs_files_are_kept_whole_and_any_damage_is_named_and_mended(tree, da
             with open(os.path.join(evidence.place(two, entry), *rel.split("/")), "rb") as f:
                 assert f.read() == want
         assert [n for n in os.listdir(os.path.join(two, evidence.STORE)) if n.startswith(".")] == []
+    finally:
+        shutil.rmtree(tmp)
+
+
+@given(st.lists(st.integers(0, 40), min_size=1, max_size=4), st.integers(0, 90))
+@example([20, 20, 1], 40)
+def test_the_limit_is_for_all_of_an_entrys_files_together(sizes, limit):
+    tmp = tempfile.mkdtemp()
+    try:
+        write_tree(os.path.join(tmp, "run"), {str(n): b"x" * size for n, size in enumerate(sizes)})
+        with mock.patch.object(evidence, "limit", lambda: limit):
+            try:
+                taken = evidence.Taken(os.path.join(tmp, "store"), [os.path.join(tmp, "run")])
+            except evidence.Refused:
+                assert sum(sizes) > limit
+                assert os.listdir(os.path.join(tmp, "store", evidence.STORE)) == []
+            else:
+                assert sum(sizes) <= limit and [f["bytes"] for _, f in sorted(taken.files.items())] == sizes
+    finally:
+        shutil.rmtree(tmp)
+
+
+@given(st.binary(max_size=12))
+def test_files_taken_again_throw_nothing_away(leftover):
+    """A command stopped after it gave the files their place; somebody changed one; the next command takes them again."""
+    tmp = tempfile.mkdtemp()
+    try:
+        write_tree(os.path.join(tmp, "run"), {"a": b"what it was"})
+        root = os.path.join(tmp, "store")
+        for _ in range(2):
+            taken = evidence.Taken(root, [os.path.join(tmp, "run")])
+            entry = {"id": "agentops:x", "evidence": taken.field("agentops:x")}
+            taken.settle(entry)
+            taken.drop()
+            assert not evidence.wrong(root, entry, deep=True)
+            write_tree(evidence.place(root, entry), {"a": leftover} if _ == 0 else {})
+        held = set()
+        for name in os.listdir(evidence.place(root, entry)):
+            with open(os.path.join(evidence.place(root, entry), name), "rb") as f:
+                held.add(f.read())
+        assert held == {b"what it was", leftover}
     finally:
         shutil.rmtree(tmp)
 
@@ -382,9 +561,13 @@ SPOILED_JSON = st.recursive(SPOILED | st.integers(0, 9), lambda inner: st.lists(
 
 @given(st.lists(st.dictionaries(st.sampled_from(["at", "plugin", "kind", "repo", "pr", "commit", "area", "files", "counts", "verdict", "severity", "note", "data",
                                                  "evidence", "session", "writer", "findings", "fixes", "planted", "attackers", "pass", "follow_up", "source", "corrects"]),
-                                SPOILED_JSON, max_size=8), max_size=3), st.sampled_from([*render.KINDS, None]))
-def test_no_text_that_somebody_wrote_reaches_the_summary(found, kind):
-    held = [en.sealed(dict(e, id=f"{SECRET}{n}", **({"kind": kind} if kind else {}))) for n, e in enumerate(found)]
+                                SPOILED_JSON, max_size=8), max_size=3), st.sampled_from([*render.KINDS, None]), st.lists(SPOILED, max_size=3),
+       st.booleans())
+def test_no_text_that_somebody_wrote_reaches_the_summary(found, kind, spoiled, import_it):
+    """In any field, of any shape; and where each field has the shape it should, with one bad value among good ones."""
+    shaped = {"files": [*spoiled, "src/a.py"], "counts": dict({s: 3 for s in spoiled}, bugs=1), "area": f"the step in {(spoiled or ['x'])[0]}",
+              **({"mapping": 1} if import_it else {})}
+    held = [en.sealed(dict(e, id=f"{SECRET}{n}", **({"kind": kind} if kind else {}))) for n, e in enumerate([*found, shaped])]
     assert SECRET not in "".join(render.summary_files(en.Ledger(held)).values())
 
 
@@ -396,3 +579,23 @@ def test_parts_hold_every_row_once_in_order(rows, room):
     assert [r for _, held in files for r in held] == rows
     assert len({name for name, _ in files}) == len(files)
     assert all(sum(len(t) for _, t in held) <= room + 90 for _, held in files)
+    for (newer, a), (older, b) in zip(files, files[1:]):  # a month's older piece had no room for the next one's first row
+        if newer.count("-") == 2 == older.count("-") and newer[:7] == older[:7]:
+            assert sum(len(t) for _, t in b) + len(a[-1][1]) > room + 90
+
+
+@given(st.sampled_from(["quillfeather", "Quill Feather", "rig-7"]), st.data())
+def test_a_private_name_is_found_however_it_is_written(name, data):
+    letters = [c for c in name if c not in " -"]
+    written = "".join(data.draw(st.sampled_from([c.lower(), c.upper()])) + data.draw(st.sampled_from(["", "", "-", "_", ".", "/"])) for c in letters)
+    files = {"SUMMARY.md": f"| 2026-01-02 | x{written}y |"}
+    tmp = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmp, "names.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"# names\n{name} => the lab\n")
+        with mock.patch.dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=path):
+            assert render.names_in(files, render.private_names()) == [2]
+            assert render.names_in({"SUMMARY.md": "| 2026-01-02 | nobody |"}, render.private_names()) == []
+    finally:
+        shutil.rmtree(tmp)

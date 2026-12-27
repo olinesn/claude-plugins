@@ -176,6 +176,7 @@ class EntryTest(Case):
     def test_times_are_written_one_way(self):
         for given in ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000Z", "2026-01-01T22:04:05-05:00", "2026-01-02T08:34:05+0530"):
             self.assertEqual(en.stamp(en.read_stamp(given)), "2026-01-02T03:04:05.000000Z", given)
+        self.assertEqual(en.stamp(en.read_stamp("2026-01-02T03:04:05.5Z")), "2026-01-02T03:04:05.500000Z")
         for given in ("2026-01-02", "2026-13-02T03:04:05Z", "yesterday", "", None, 5, "2026-01-02T03:04:05"):
             self.assertIsNone(en.read_stamp(given), given)
 
@@ -189,6 +190,10 @@ class EntryTest(Case):
 
 
 class StandingTest(unittest.TestCase):
+    def test_entries_come_in_the_order_they_happened(self):
+        late, early = made_up(1, at="2026-02-02T00:00:00.000000Z"), made_up(2, at="2026-01-01T00:00:00.000000Z")
+        self.assertEqual(en.Ledger([late, early]).entries(), [early, late])
+
     def stands(self, *entries):
         out = None
         for order in (entries, entries[::-1]):
@@ -392,6 +397,14 @@ class FolderTest(Case):
         os.remove(path)
         self.run_ledger("verify", expect=1)
 
+    def test_damage_in_every_computers_file_is_named(self):
+        self.add(1)
+        for name in ("w-a", "w-b"):
+            self.write(f"conductor/ledger/entries/{name}.jsonl", '{"id":"lost-' + name)
+        told = self.run_ledger("verify", expect=1)
+        self.assertIn("w-a.jsonl, line 1", told)
+        self.assertIn("w-b.jsonl, line 1", told)
+
     def test_a_full_disk_is_reported_and_leaves_what_was_there(self):
         first = self.add(1)
 
@@ -549,12 +562,18 @@ class RegistryTest(Case):
             "message": {"role": "user", "content": "hello"}}) + "\n")
         event = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1}, session="s-9")
         other = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1, "repo": "someone/else"}, session="s-9")
+        numbered = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1, "pr": 12}, session="s-9")
+        reviewed = "agentops:" + self.event("review.run", {  # of one repository, though its words name another's pull request
+            "architect": "0.1.1", "mode": "quick", "focus": "as in someone/thing#12", "repo": "someone/else",
+            "reviewer": {"model": "m", "effort": "e"}, "findings": []}, session="s-9")
         self.run_ledger("update")
         self.assertNotIn("repo", self.own_entries().get(event))  # its trace isn't there yet
         self.agentops("trace", "--transcript", transcript, "--session", "s-9", "--cwd", repo)
         self.run_ledger("update")
         self.assertEqual(self.own_entries().get(event)["repo"], "someone/thing")
         self.assertEqual(self.own_entries().get(other)["repo"], "someone/else")
+        self.assertEqual([self.own_entries().get(numbered).get(k) for k in ("repo", "pr")], ["someone/thing", 12])
+        self.assertEqual([self.own_entries().get(reviewed).get(k) for k in ("repo", "pr")], ["someone/else", None])
         self.assertIn("this computer: 0 added", self.run_ledger("update"))
 
     def test_an_event_file_that_cannot_be_read_is_named_and_the_rest_come_in(self):
@@ -778,6 +797,14 @@ class EvidenceTest(Case):
         folder = self.red_team_folder()
         with mock.patch.dict(os.environ, CONDUCTOR_EVIDENCE_MB="0.00001"):
             self.refused(folder, why="over the limit")
+        self.write("two/a", "x" * 60)
+        self.write("two/b", "x" * 60)
+        with mock.patch.dict(os.environ, CONDUCTOR_EVIDENCE_MB="0.0001"):  # each fits, and the two together don't
+            self.refused(self.at("two"), why="over the limit")
+        with mock.patch.dict(os.environ, CONDUCTOR_EVIDENCE_MB="0.00012"):
+            self.assertEqual(len(self.kept(self.with_evidence(self.at("two")))), 2)
+        shutil.rmtree(self.store())
+        self.write("conductor/ledger/entries/" + self.writer() + ".jsonl", "")
         with mock.patch.object(evidence, "MOST_FILES", 3):
             self.refused(folder, why="holds 4 files, over the limit of 3")
         self.refused(self.at("nowhere"), why="isn't there")
@@ -801,6 +828,42 @@ class EvidenceTest(Case):
         self.refused(made(lambda d: os.mkfifo(os.path.join(d, "pipe"))), why="not a file")
         for name in ("a:b", "a?", "nul.txt", "ends.", "back\\slash", "new\nline"):
             self.refused(made(lambda d, name=name: open(os.path.join(d, name), "w").close()), why="can't be kept on every system")
+
+    def test_a_file_that_stops_being_readable_partway_is_refused(self):
+        folder, real = self.red_team_folder(), open
+
+        class Failing(io.BytesIO):
+            def read(self, n=-1):
+                if self.tell():
+                    raise OSError(5, "Input/output error")
+                return super().read(3)
+        with mock.patch("builtins.open", lambda path, mode="r", *a, **k: Failing(b"# C1 and more") if str(path).endswith("run/contract.md")
+                        or str(path).endswith("run\\contract.md") else real(path, mode, *a, **k)):
+            self.refused(folder, why="Input/output error")
+
+    @unittest.skipIf(os.name == "nt", "making a link needs a right that Windows doesn't give")
+    def test_a_link_in_the_store_is_not_the_file(self):
+        entry = self.with_evidence(self.red_team_folder())
+        path = os.path.join(evidence.place(self.at("conductor", "ledger"), entry), "contract.md")
+        os.rename(path, self.at("elsewhere.md"))
+        os.symlink(self.at("elsewhere.md"), path)
+        self.assertIn("contract.md: not a file", self.run_ledger("verify", expect=1))
+
+    def test_files_taken_again_set_a_damaged_leftover_aside(self):
+        root, folder = self.at("store"), self.red_team_folder()
+        for damage in (None, b"broken"):
+            taken = evidence.Taken(root, [folder])
+            entry = {"id": "agentops:x", "evidence": taken.field("agentops:x")}
+            if damage:
+                with open(os.path.join(evidence.place(root, entry), "contract.md"), "wb") as f:
+                    f.write(damage)
+            taken.settle(entry)
+            taken.drop()
+            self.assertEqual(evidence.wrong(root, entry, deep=True), {})
+        there = os.listdir(evidence.place(root, entry))
+        [aside] = [n for n in there if n.startswith("contract.md.damaged-")]
+        with open(os.path.join(evidence.place(root, entry), aside), "rb") as f:
+            self.assertEqual(f.read(), b"broken")
 
     def test_names_that_some_system_cannot_hold(self):
         for rel in ("a.py", "M12 [ChR2]/day 1 (pilot).txt", "Rat\u00f3n_03", ".hidden", "console", "\u65e5\u672c"):
@@ -996,6 +1059,15 @@ class PrStandardsLogTest(Case):
         self.assertLess(abs((en.now() - en.read_stamp(e["at"])).total_seconds()), 120)
         self.assertIn("this computer: 0 added", self.run_ledger("update"))
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "Windows takes its time zone from the system")
+    def test_a_hold_is_logged_in_this_computers_time(self):
+        self.write("log", "2026-01-02T22:04:05 s-1: held for a private name\n")
+        with mock.patch.dict(os.environ, TZ="EST5EDT"):
+            time.tzset()
+            [e] = importer.log_entries(self.at("log"), "w")
+        time.tzset()
+        self.assertEqual(e["at"], "2026-01-03T03:04:05.000000Z")
+
     def test_the_same_line_twice_is_two_holds_and_other_lines_are_none(self):
         self.write("log", "2026-01-02T03:04:05 s-1: held for a private name\n" * 2 + "2026-01-02T03:04:05 after: x/y: passes\nnonsense\n"
                    "2026-01-02T03:04:06 s-1-other-repo-a/b: held a pull request to a/b from a session in someone/thing\n"
@@ -1035,6 +1107,15 @@ class PassTest(Case):
         self.assertEqual(len(self.own_entries()), 2)
         self.run_ledger("pass-complete", name, "--final", D, *DONE[2:], expect=2)
         self.assertIn("completed already", self.said)
+        self.run_ledger("correct", name, "--void", "--note", "x")
+        self.assertNotEqual(self.open_pass(), name)  # what was voided isn't on record any more
+
+    def test_a_finding_the_owner_has_to_settle_needs_a_severity(self):
+        for verdict in ("needs-human", "confirmed"):
+            path = self.write("verified.json", json.dumps([{"id": "x-1", "verdict": verdict, "severity": None}]))
+            self.run_ledger("pass-open", "--repo", "a/b", "--pr", "1", "--commit", A, "--size", "small", "--attacker", "inputs",
+                            "--findings", path, expect=2)
+            self.assertIn("x-1: its severity", self.said)
 
     def test_a_pass_is_not_completed_while_something_serious_is_open(self):
         name = self.open_pass()
@@ -1110,11 +1191,15 @@ class PassTest(Case):
         opening, done = good.entries()
         self.assertTrue(passes.check(good, "someone/thing", 7, C)[0])
         others = {"id": "x1", "note": "second"}
+        again = dict(opening, id="x0", corrects=name)
         cases = {
             "no opening here": [done],
             "opened for another": [opening, dict(done, attacked=D)],
             "two versions of the completion": [opening, done, dict(done, note="x")],
             "two versions of the opening": [opening, dict(opening, note="x"), done],
+            "two versions of the opening's correction": [opening, again, dict(again, note="x"), done],
+            "corrected twice, the older otherwise": [opening, done, dict(again, commit=D), dict(again, id="x1")],
+            "completed for another pull request": [dict(opening, pr=8), done],
             "no scores": [opening, dict(done, planted=None)],
             "no fix": [opening, dict(done, fixes=None)],
             "fixes that are not a list": [opening, dict(done, fixes="contract-1")],
@@ -1216,6 +1301,10 @@ class FilesTest(Case):
         t = dt.datetime(2025, 11, 1, tzinfo=dt.timezone.utc)
         return en.Ledger(en.sealed(dict({"id": f"e{i:05}", "at": en.stamp(t + dt.timedelta(hours=7 * i)), "plugin": "fuzz",
                                          "kind": "fuzz.run", "repo": "a/b", "pr": i + 1}, **fields)) for i in range(n))
+
+    def test_a_months_pieces_are_filled(self):
+        rows = [("2026-01-02", "x" * 100)] * 100
+        self.assertEqual([len(held) for _, held in render.parts(rows, 1000)], [10] * 10)
 
     def test_a_ledger_too_long_for_one_prompt_is_split_and_every_row_is_kept(self):
         found = self.ledger(700)
