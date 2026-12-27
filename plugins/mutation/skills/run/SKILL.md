@@ -98,7 +98,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/mutate.py report --out <out> --mutants <out>
 
 Show the user the score and the survivors, each with its diff and gap. Call it a **targeted** mutation score: it is measured on the mutants written for this run, so it can't be compared with the exhaustive score of a tool such as mutmut. Explain the score plainly: **caught ÷ (caught + survived)**, leaving out equivalent and invalid mutants. Don't compare scores between files as if they meant the same thing, because each score depends on which mutants were written. Gaps are the useful output. 100% only means these particular bugs would be caught.
 
-**Compare the report with what was agreed.** For each file and function in `<out>/agreed.md`, say what was tested and what wasn't: a function no mutant was planted in has not been tested, and neither has an agreed file that got no run. Read this off `mutants.json` and the results, not from memory. When tests went into a PR, carry over its "Not checked" gaps. On campy a closing summary said all four agreed areas had been tested, when the file named first in one of them had not been tested at all; only an architect audit caught it.
+**Compare the report with what was agreed.** For each file and function in `<out>/agreed.md`, say what was tested and what wasn't: a function no mutant was planted in has not been tested, and neither has an agreed file that got no run. Read this off `mutants.json` and the results, not from memory. Step 7 does this again once there are PRs. On campy a closing summary said all four agreed areas had been tested, when the file named first in one of them had not been tested at all; only an architect audit caught it.
 
 **Keep the results somewhere lasting:** copy `mutants.json`, `results.json`, `rounds.json`, the report and any `findings/` to a lasting folder: the session's shared notes folder if it has one, otherwise `~/claude-findings/mutation/<repo>-<area>-<date>/`, and name that folder in your report. Copy them again after step 7. A scratch folder can be cleared at any time: after one campy run, 13 unfixed findings rested on files in `/private/tmp`. Never commit them to a public repo, since an unfixed finding can say how to break the software. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
 
@@ -120,6 +120,8 @@ A new test that doesn't kill its mutant isn't finished.
 - **Leave marked tests out of the mutant runs** (`-m "not xfail"` in `--tests`): a mutant that happened to fix the bug would count as caught. The gap that led you here still needs a test that passes on the real code and kills its mutant.
 
 Follow the target repo's own rules (its `CLAUDE.md`) for branches, PRs and docs.
+
+**In your closing summary, do step 6's comparison with `<out>/agreed.md` again,** now that the PRs exist: what was and wasn't tested in each agreed file and function, with each PR's "Not checked" gaps.
 
 ## 8. Record the outcome
 
