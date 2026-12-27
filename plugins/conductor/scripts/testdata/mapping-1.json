@@ -1,0 +1,616 @@
+{
+ "events": [
+  {
+   "entry": {
+    "area": "pull request someone/thing#12: the copy step",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "adopt": 1,
+     "critical": 1,
+     "findings": 2,
+     "minor": 1,
+     "needs-your-call": 1
+    },
+    "data": {
+     "architect": "0.1.1",
+     "findings": [
+      {
+       "claim": "It deletes first",
+       "confidence": "checked",
+       "id": "R1.C1",
+       "kind": "correction",
+       "severity": "critical",
+       "verdict": "adopt"
+      },
+      {
+       "claim": "x",
+       "confidence": "inferred",
+       "id": "R1.S1",
+       "kind": "speedup",
+       "severity": "minor",
+       "verdict": "needs-your-call"
+      }
+     ],
+     "focus": "pull request someone/thing#12: the copy step",
+     "followup": [],
+     "mode": "quick",
+     "reviewer": {
+      "effort": "e",
+      "model": "m"
+     }
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000001.json",
+    "id": "agentops:20260102T030405123456-00000001",
+    "kind": "review.run",
+    "mapping": 1,
+    "plugin": "architect",
+    "pr": 12,
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "d054892feeb1a8dc",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "architect": "0.1.1",
+     "findings": [
+      {
+       "claim": "It deletes first",
+       "confidence": "checked",
+       "id": "R1.C1",
+       "kind": "correction",
+       "severity": "critical",
+       "verdict": "adopt"
+      },
+      {
+       "claim": "x",
+       "confidence": "inferred",
+       "id": "R1.S1",
+       "kind": "speedup",
+       "severity": "minor",
+       "verdict": "needs-your-call"
+      }
+     ],
+     "focus": "pull request someone/thing#12: the copy step",
+     "followup": [],
+     "mode": "quick",
+     "reviewer": {
+      "effort": "e",
+      "model": "m"
+     }
+    },
+    "id": "20260102T030405123456-00000001",
+    "run": null,
+    "session": "s-1",
+    "type": "review.run"
+   },
+   "session_repo": "someone/thing"
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "corrects": "agentops:20260102T030405123456-00000001",
+    "data": {
+     "reason": "a test",
+     "review": "20260102T030405123456-00000001"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000002.json",
+    "id": "agentops:20260102T030405123456-00000002",
+    "kind": "review.exclude",
+    "mapping": 1,
+    "note": "a test",
+    "plugin": "architect",
+    "session": "s-1",
+    "sum": "8cdfb994de6136fa",
+    "v": 1,
+    "void": true,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "reason": "a test",
+     "review": "20260102T030405123456-00000001"
+    },
+    "id": "20260102T030405123456-00000002",
+    "run": null,
+    "session": "s-1",
+    "type": "review.exclude"
+   }
+  },
+  {
+   "entry": {
+    "area": "the copy step (src/copy.py)",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "area": "the copy step (src/copy.py)",
+     "id": "inputs-1",
+     "lens": "inputs",
+     "pr": "someone/thing#12",
+     "round": 2,
+     "severity": "S1",
+     "verdict": "confirmed"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000003.json",
+    "files": [
+     "src/copy.py"
+    ],
+    "id": "agentops:20260102T030405123456-00000003",
+    "kind": "redteam.finding",
+    "mapping": 1,
+    "plugin": "redteam",
+    "pr": 12,
+    "repo": "someone/thing",
+    "session": "s-1",
+    "severity": "S1",
+    "sum": "5fe836aeac1e113b",
+    "v": 1,
+    "verdict": "confirmed",
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "area": "the copy step (src/copy.py)",
+     "id": "inputs-1",
+     "lens": "inputs",
+     "pr": "someone/thing#12",
+     "round": 2,
+     "severity": "S1",
+     "verdict": "confirmed"
+    },
+    "id": "20260102T030405123456-00000003",
+    "run": null,
+    "session": "s-1",
+    "type": "redteam.finding"
+   }
+  },
+  {
+   "entry": {
+    "area": "src/copy.py",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "caught": 9,
+     "scored": 10,
+     "survived": 1
+    },
+    "data": {
+     "caught": 9,
+     "pr": "https://github.com/someone/thing/pull/12",
+     "score": 0.9,
+     "scored": 10,
+     "stage": "before",
+     "survived": 1,
+     "target": "src/copy.py"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000004.json",
+    "files": [
+     "src/copy.py"
+    ],
+    "id": "agentops:20260102T030405123456-00000004",
+    "kind": "mutation.run",
+    "mapping": 1,
+    "plugin": "mutation",
+    "pr": 12,
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "cd80f31bddc63ca0",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "caught": 9,
+     "pr": "https://github.com/someone/thing/pull/12",
+     "score": 0.9,
+     "scored": 10,
+     "stage": "before",
+     "survived": 1,
+     "target": "src/copy.py"
+    },
+    "id": "20260102T030405123456-00000004",
+    "run": null,
+    "session": "s-1",
+    "type": "mutation.run"
+   }
+  },
+  {
+   "entry": {
+    "area": "src/a.py+src/b.py",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "corrects": "agentops:20260102T030405123456-00000000",
+    "counts": {
+     "bugs": 1,
+     "examples": 900,
+     "failures": 1,
+     "pinned": 1,
+     "properties": 3
+    },
+    "data": {
+     "bugs": 1,
+     "corrects": "20260102T030405123456-00000000",
+     "examples": 900,
+     "failures": 1,
+     "pinned": 1,
+     "properties": 3,
+     "repo": "someone/thing",
+     "target": "src/a.py+src/b.py"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000005.json",
+    "files": [
+     "src/a.py",
+     "src/b.py"
+    ],
+    "id": "agentops:20260102T030405123456-00000005",
+    "kind": "fuzz.run",
+    "mapping": 1,
+    "plugin": "fuzz",
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "e4c2c4511ef4e4ae",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "bugs": 1,
+     "corrects": "20260102T030405123456-00000000",
+     "examples": 900,
+     "failures": 1,
+     "pinned": 1,
+     "properties": 3,
+     "repo": "someone/thing",
+     "target": "src/a.py+src/b.py"
+    },
+    "id": "20260102T030405123456-00000005",
+    "run": null,
+    "session": "s-1",
+    "type": "fuzz.run"
+   }
+  },
+  {
+   "entry": {
+    "area": "KeyError",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "count": 3,
+     "level": 1
+    },
+    "data": {
+     "count": 3,
+     "err_sig": "",
+     "kind": "error",
+     "label": "KeyError",
+     "level": 1,
+     "repo": null,
+     "sig": "x"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000006.json",
+    "id": "agentops:20260102T030405123456-00000006",
+    "kind": "loop.detected",
+    "mapping": 1,
+    "plugin": "loopguard",
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "50c019e0c36c3962",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "count": 3,
+     "err_sig": "",
+     "kind": "error",
+     "label": "KeyError",
+     "level": 1,
+     "repo": null,
+     "sig": "x"
+    },
+    "id": "20260102T030405123456-00000006",
+    "run": null,
+    "session": "s-1",
+    "type": "loop.detected"
+   },
+   "session_repo": "someone/thing"
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "attempts": 4
+    },
+    "data": {
+     "attempts": 4,
+     "kind": "error",
+     "repo": "someone/thing",
+     "sig": "x"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000007.json",
+    "id": "agentops:20260102T030405123456-00000007",
+    "kind": "loop.cleared",
+    "mapping": 1,
+    "plugin": "loopguard",
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "0f1a80d63cf66e70",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "attempts": 4,
+     "kind": "error",
+     "repo": "someone/thing",
+     "sig": "x"
+    },
+    "id": "20260102T030405123456-00000007",
+    "run": null,
+    "session": "s-1",
+    "type": "loop.cleared"
+   }
+  },
+  {
+   "entry": {
+    "area": "redteam",
+    "at": "2026-01-02T03:04:05.123456Z",
+    "cost_usd": 12.5,
+    "counts": {
+     "agents": 5,
+     "minutes": 9,
+     "raised": 0
+    },
+    "data": {
+     "agents": 5,
+     "minutes": 9,
+     "raised": 0,
+     "technique": "redteam",
+     "usd": 12.5
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000008.json",
+    "id": "agentops:20260102T030405123456-00000008",
+    "kind": "cost.run",
+    "mapping": 1,
+    "plugin": "agentops",
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "39ef0c065f8b5711",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "agents": 5,
+     "minutes": 9,
+     "raised": 0,
+     "technique": "redteam",
+     "usd": 12.5
+    },
+    "id": "20260102T030405123456-00000008",
+    "run": null,
+    "session": "s-1",
+    "type": "cost.run"
+   },
+   "session_repo": "someone/thing"
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "source": "redteam",
+     "url": "https://github.com/someone/thing/pull/13"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000009.json",
+    "id": "agentops:20260102T030405123456-00000009",
+    "kind": "pr.opened",
+    "mapping": 1,
+    "plugin": "redteam",
+    "pr": 13,
+    "repo": "someone/thing",
+    "session": "s-1",
+    "sum": "a8ebfae9509d1b98",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "source": "redteam",
+     "url": "https://github.com/someone/thing/pull/13"
+    },
+    "id": "20260102T030405123456-00000009",
+    "run": null,
+    "session": "s-1",
+    "type": "pr.opened"
+   }
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.000000Z",
+    "data": {
+     "pr": 13,
+     "repo": "someone/thing",
+     "source": "session"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-00000000.json",
+    "id": "agentops:20260102T030405123456-00000000",
+    "kind": "pr.merged",
+    "mapping": 1,
+    "plugin": "agentops",
+    "pr": 13,
+    "repo": "someone/thing",
+    "sum": "ab63a2b4d5956eb5",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05Z",
+    "data": {
+     "pr": 13,
+     "repo": "someone/thing",
+     "source": "session"
+    },
+    "id": "20260102T030405123456-00000000",
+    "run": null,
+    "session": null,
+    "type": "pr.merged"
+   }
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "days": 7,
+     "findings": 20,
+     "reviews": 3
+    },
+    "data": {
+     "days": 7,
+     "findings": 20,
+     "follow_through": 0.8,
+     "recommendations": [
+      "x"
+     ],
+     "reviews": 3
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-0000000a.json",
+    "id": "agentops:20260102T030405123456-0000000a",
+    "kind": "review.retro",
+    "mapping": 1,
+    "plugin": "architect",
+    "session": "s-1",
+    "sum": "9d1c94a8990002d2",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "days": 7,
+     "findings": 20,
+     "follow_through": 0.8,
+     "recommendations": [
+      "x"
+     ],
+     "reviews": 3
+    },
+    "id": "20260102T030405123456-0000000a",
+    "run": null,
+    "session": "s-1",
+    "type": "review.retro"
+   }
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "differences": 1
+    },
+    "data": {
+     "architect": "0.1.1",
+     "differences": [
+      {
+       "claim": "y"
+      }
+     ],
+     "other": "x"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-0000000b.json",
+    "id": "agentops:20260102T030405123456-0000000b",
+    "kind": "compare.run",
+    "mapping": 1,
+    "plugin": "architect",
+    "session": "s-1",
+    "sum": "b74c2a72501f2531",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": {
+     "architect": "0.1.1",
+     "differences": [
+      {
+       "claim": "y"
+      }
+     ],
+     "other": "x"
+    },
+    "id": "20260102T030405123456-0000000b",
+    "run": null,
+    "session": "s-1",
+    "type": "compare.run"
+   }
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "counts": {
+     "count": 2
+    },
+    "data": {
+     "count": 2,
+     "words": "x"
+    },
+    "evidence": "registry: events/2026/01/20260102T030405123456-0000000c.json",
+    "id": "agentops:20260102T030405123456-0000000c",
+    "kind": "something.new",
+    "mapping": 1,
+    "plugin": "agentops",
+    "session": "s-1",
+    "sum": "451b3408b7362e3d",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "soon",
+    "data": {
+     "count": 2,
+     "words": "x"
+    },
+    "id": "20260102T030405123456-0000000c",
+    "run": null,
+    "session": "s-1",
+    "type": "something.new"
+   }
+  },
+  {
+   "entry": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": [
+     "not",
+     "an",
+     "object"
+    ],
+    "evidence": "registry: events/2026/01/20260102T030405123456-0000000d.json",
+    "id": "agentops:20260102T030405123456-0000000d",
+    "kind": "something.new",
+    "mapping": 1,
+    "plugin": "agentops",
+    "session": "s-1",
+    "sum": "1b06d377a6fc2a06",
+    "v": 1,
+    "writer": "registry"
+   },
+   "event": {
+    "at": "2026-01-02T03:04:05.123456Z",
+    "data": [
+     "not",
+     "an",
+     "object"
+    ],
+    "id": "20260102T030405123456-0000000d",
+    "run": null,
+    "session": "s-1",
+    "type": "something.new"
+   }
+  }
+ ],
+ "mapping": 1
+}

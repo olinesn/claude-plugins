@@ -78,6 +78,10 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_pr_check_properties.py
       - name: loopguard
         run: python plugins/loopguard/scripts/test_loopguard.py
+      - name: conductor
+        run: python plugins/conductor/scripts/test_ledger.py
+      - name: conductor properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
       - name: redteam ready check
         run: python plugins/redteam/skills/attack/scripts/test_ready_check.py
       - name: redteam claims
@@ -137,6 +141,10 @@ jobs:
         run: python tests/test_ci_local.py
       - name: loopguard
         run: python plugins/loopguard/scripts/test_loopguard.py
+      - name: conductor
+        run: python plugins/conductor/scripts/test_ledger.py
+      - name: conductor properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
       - name: redteam ready check
         run: python plugins/redteam/skills/attack/scripts/test_ready_check.py
       - name: redteam claims
@@ -171,3 +179,7 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.py
       - name: redteam claims
         run: python plugins/redteam/skills/attack/scripts/test_claims.py
+      - name: conductor
+        run: python plugins/conductor/scripts/test_ledger.py
+      - name: conductor properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
