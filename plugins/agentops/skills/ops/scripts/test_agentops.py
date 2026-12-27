@@ -474,6 +474,13 @@ class AgentOps(unittest.TestCase):
         self.ops("event", "x.y", "--set", "n=1")
         self.assertEqual(len(self.events()), 2)
 
+    def test_event_keeps_every_set(self):
+        # `--set a=1 --set b=2` recorded only b, without a word, for every event type that has no required fields
+        self.ops("event", "mutation.run", "--set", "target=a.py", "score=0.9", "--set", "caught=9", "--set", "scored=10")
+        with open(self.events()[0]) as f:
+            data = json.load(f)["data"]
+        self.assertEqual(data, {"target": "a.py", "score": 0.9, "caught": 9, "scored": 10})
+
     def test_event_refuses_a_review_with_missing_or_wrong_fields_and_names_where(self):
         f = self.finding
         bad = {"architect": "0.1.15", "mode": 2, "reviewer": {"model": "model-a"},
@@ -777,6 +784,9 @@ class AgentOps(unittest.TestCase):
         self.assertFalse(self.hook_end("p-3", self.tmp))  # outside a repo: not unless "none" is listed
         self.ops("policy", "--trace-repos", "me/*", "none")
         self.assertTrue(self.hook_end("p-4", self.tmp))
+        # given twice, both count (only the last one used to: the other repos' sessions were no longer traced)
+        policy = json.loads(self.ops("policy", "--trace-repos", "me/*", "--trace-repos", "none").stdout)
+        self.assertEqual(policy["trace_repos"], ["me/*", "none"])
         # asked for by hand, a repo outside the policy is traced, with a note
         r = self.ops("trace", "--transcript", self.write_session("p-5", sub=False), "--cwd",
                      self.repo_dir("lab/other-code"))
@@ -1372,6 +1382,12 @@ class AgentOps(unittest.TestCase):
         self.assertEqual(out, "did: verify these:")
         attack_out = [self.ops("get", i["output"]).stdout for i in run["steps"]["attack"]["items"]]
         self.assertIn("did: attack copy step with inputs", attack_out)
+
+    def test_run_keeps_every_input(self):
+        self.workflow([{"id": "a", "agent": "demo:helper", "prompt": "{{inputs.area}} in {{inputs.repo}}"}],
+                      inputs={"area": "x", "repo": "y"})
+        self.ops("run", "demo:flow", "-i", "area=copy step", "--input", "repo=me/tools", "--no-push")
+        self.assertEqual(self.last_run()["inputs"], {"area": "copy step", "repo": "me/tools"})
 
     def test_run_needs_its_inputs(self):
         self.workflow([{"id": "a", "agent": "demo:helper", "prompt": "{{inputs.area}}"}], inputs={"area": "x"})

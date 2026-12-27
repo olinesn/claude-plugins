@@ -2328,7 +2328,8 @@ def main():
     p = sub.add_parser("stale", help="terminal sessions on this machine that started before a plugin's last update")
     p.set_defaults(fn=cmd_stale)
     p = sub.add_parser("policy", help="show or set the registry's rules (agentops.json)")
-    p.add_argument("--trace-repos", nargs="+", help='repos whose sessions are traced: "owner/*", "owner/name", "none"')
+    p.add_argument("--trace-repos", nargs="+", action="extend",
+                   help='repos whose sessions are traced: "owner/*", "owner/name", "none"; can be repeated')
     p.add_argument("--trace-all", action="store_true", help="trace every session (removes trace_repos)")
     p.set_defaults(fn=cmd_policy)
     p = sub.add_parser("prune", help="remove the traces of sessions the policy doesn't trace")
@@ -2340,7 +2341,8 @@ def main():
     p.add_argument("type", help="e.g. mutation.run, redteam.finding, pr.opened")
     p.add_argument("--data", help="JSON object")
     p.add_argument("--data-file", help="a file holding the JSON object (for long data)")
-    p.add_argument("--set", nargs="*", help="key=value (value parsed as JSON when it can be)")
+    p.add_argument("--set", nargs="*", action="extend",
+                   help="key=value (value parsed as JSON when it can be); can be repeated")
     p.set_defaults(fn=cmd_event)
     p = sub.add_parser("reviews", help="the architect's reviews: findings, verdicts and follow-through")
     p.add_argument("--days", type=int)
@@ -2368,7 +2370,7 @@ def main():
     p.set_defaults(fn=cmd_metrics)
     p = sub.add_parser("run")
     p.add_argument("workflow", help="name or name@version")
-    p.add_argument("--input", "-i", nargs="*", help="key=value")
+    p.add_argument("--input", "-i", nargs="*", action="extend", help="key=value; can be repeated")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-push", action="store_true")
     p.set_defaults(fn=cmd_run)
