@@ -151,7 +151,8 @@ class SkillText(unittest.TestCase):
     def test_results_are_saved_and_posted_before_the_owner_is_asked(self):
         skill = self.read("skills", "attack", "SKILL.md")
         steps = ["## 3. Verify", "before you ask the owner anything", "1. **Save.**", "2. **Post the confirmed faults,**",
-                 "Show the user its verdict table", "## 4. Fix", "ask the owner how they will merge"]
+                 "3. **In a cloud session nothing on disk is lasting:**", "Show the user its verdict table", "## 4. Fix", "ask the owner how they will merge",
+                 "**If you come back to the run and `<out>` is gone**"]
         where = [skill.index(s) for s in steps]
         self.assertEqual(where, sorted(where))
 
