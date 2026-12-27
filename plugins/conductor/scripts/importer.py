@@ -1,21 +1,24 @@
-"""Ledger entries from what the plugins already record: agentops' registry, and pr-standards' log of what it held.
+"""Ledger entries from what the plugins already record: agentops' registry, and pr-standards' log of what it held. Both
+are only read: nothing of the ledger is ever written to them.
 
 An event becomes the same entry on every computer, since everything in the entry comes from the event itself: importing
 it again, or on two computers, adds nothing. Its id is "agentops:" and the event's own. The event's data is kept whole
 under "data", so the ledger is also a copy of the record; the fields beside it are what readers use.
 """
+import glob
 import json
 import math
 import os
 import re
 import subprocess
+import time
 
 from entries import COMMIT, PLUGINS, REPO, plain, read_stamp, sealed, stamp
 
 # The version of the reading below. Raise it when an event should give different fields: the new reading is then added
 # beside the old one, and readers use the newer (entries.chosen).
 MAPPING = 1
-LEDGER_EVENT = "ledger.entry"  # an entry of the ledger's own, carried by the registry: its data is the entry
+REF = "refs/conductor/latest"
 FROM_REGISTRY = "registry"     # the writer of an imported event: agentops doesn't say which computer recorded it
 
 PLUGIN_OF = {"mutation": "mutation", "redteam": "redteam", "fuzz": "fuzz", "review": "architect", "compare": "architect",
@@ -67,6 +70,11 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def words(value):
+    """value when it is text that says something, else None."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def id_time(eid):
     """The time an agentops event id starts with (20260102T030405123456-...), or None."""
     m = re.match(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{6})?(?!\d)", eid)
@@ -104,6 +112,35 @@ def tally(counts, items, field):
             counts[value.strip()] = counts.get(value.strip(), 0) + 1
 
 
+def run_folder(kind, data):
+    """The lasting folder an event says its run left its files in, as it is written there, or None."""
+    if kind == "compare.run" and isinstance(data.get("run"), str) and re.fullmatch(r"\d{4}-\d\d-\d\d-\d+", data["run"]):
+        return "architect's comparison " + data["run"]
+    for name in ("evidence", "folder", "kept"):
+        value = data.get(name)
+        if isinstance(value, str) and re.match(r"~?/\S|[A-Za-z]:[\\/]", value.strip()):
+            return value.strip()
+    return None
+
+
+def here_on_disk(entry):
+    """The folder of this computer that holds the files of an imported entry's run, or None. The same path, or the same
+    comparison's name, can stand for another run on another computer: so only when the session that recorded the event
+    left its transcript on this one."""
+    data, session = entry.get("data"), entry.get("session")
+    named = run_folder(entry.get("kind"), data) if isinstance(data, dict) else None
+    if not named or not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session):
+        return None
+    claude = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    if not glob.glob(os.path.join(glob.escape(claude), "projects", "*", session + ".jsonl")):
+        return None
+    if entry["kind"] == "compare.run":
+        root = os.environ.get("ARCHITECT_COMPARISONS") or os.path.join(claude, "architect", "comparisons")
+        named = os.path.join(root, data["run"])
+    path = os.path.abspath(os.path.expanduser(named))
+    return path if os.path.isdir(path) else None
+
+
 def event_entry(event, path, session_repo=None):
     """The entry an agentops event gives. path is its file's in the registry; session_repo is the repository its session
     worked in, used only when the event doesn't name one."""
@@ -117,9 +154,9 @@ def event_entry(event, path, session_repo=None):
     repo, pr = pull_request(data, kind)
     counts = {k: data[k] for k in COUNTS if number(data.get(k))}
     entry = {"id": "agentops:" + eid, "writer": FROM_REGISTRY, "mapping": MAPPING, "plugin": plugin, "kind": kind,
-             "at": stamp(at) if at else None, "repo": repo, "pr": pr, "evidence": "registry: " + path,
+             "at": stamp(at) if at else None, "repo": repo, "pr": pr, "source": "registry: " + path,
              "data": plain(event.get("data"))}
-    entry.update({k: event[k] for k in ("session", "run") if isinstance(event.get(k), str)})
+    entry.update({k: words(event.get(k)) for k in ("session", "run")})
     area = data.get("target") or data.get("area") or data.get("technique") or data.get("label")
     if isinstance(area, str) and area.strip():
         entry["area"] = area
@@ -127,7 +164,7 @@ def event_entry(event, path, session_repo=None):
     if isinstance(data.get("commit"), str) and COMMIT.match(data["commit"].lower()):
         entry["commit"] = data["commit"].lower()
     if kind == "redteam.finding":
-        entry.update({k: data[k] for k in ("verdict", "severity") if isinstance(data.get(k), str)})
+        entry.update({k: words(data.get(k)) for k in ("verdict", "severity")})
     elif kind == "review.run":
         found = data.get("findings") if isinstance(data.get("findings"), list) else []
         counts["findings"] = len(found)
@@ -141,11 +178,13 @@ def event_entry(event, path, session_repo=None):
                     entry.update(repo=named, pr=n)
     elif kind == "review.exclude":  # that review was a test: it says so by voiding it
         if isinstance(data.get("review"), str) and data["review"].strip():
-            entry.update(corrects="agentops:" + data["review"], void=True, note=data.get("reason"))
+            entry.update(corrects="agentops:" + data["review"], void=True, note=words(data.get("reason")))
     elif kind == "compare.run" and isinstance(data.get("differences"), list):
         counts["differences"] = len(data["differences"])
     elif kind == "cost.run" and number(data.get("usd")) and data["usd"] >= 0:
         entry["cost_usd"] = data["usd"]
+    named = run_folder(kind, data)
+    entry["evidence"] = {"none": f"the event names {named}, which isn't copied here" if named else "the event names no folder"}
     if isinstance(data.get("corrects"), str) and data["corrects"].strip():
         entry["corrects"] = "agentops:" + data["corrects"]
     if not entry.get("repo") and session_repo:
@@ -211,6 +250,65 @@ class Commit:
                 yield n, None
 
 
+def registry_path():
+    """The registry's clone, as agentops finds it; None when there is none. A cloud session works in agentops' own clone
+    of the configured registry, once agentops has made it."""
+    p = os.environ.get("AGENTOPS_REGISTRY")
+    if p:
+        return p if os.path.isdir(p) else None
+    ahome = os.environ.get("AGENTOPS_HOME") or os.path.join(os.path.expanduser("~"), ".agentops")
+    try:
+        with open(os.path.join(ahome, "config.json"), encoding="utf-8") as f:
+            p = json.load(f).get("registry")
+    except (OSError, ValueError, AttributeError):
+        return None
+    clone = os.path.join(ahome, "registry")
+    if os.environ.get("CLAUDE_CODE_REMOTE") and os.path.isdir(os.path.join(clone, ".git")):
+        return clone
+    return p if isinstance(p, str) and os.path.isdir(p) else None
+
+
+class NoRegistry(Exception):
+    """The registry can't be read now."""
+
+
+def from_clone(reg, wait=10):
+    """What the registry's clone on this computer gives. While agentops rebases it, files that aren't on GitHub yet are
+    gone from it for a moment: then it is read again."""
+    def rebasing():
+        return any(os.path.isdir(os.path.join(reg, ".git", d)) for d in ("rebase-merge", "rebase-apply"))
+
+    def head():
+        return subprocess.run(["git", "-C", reg, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+
+    end = time.monotonic() + wait
+    while True:
+        before, busy = head(), rebasing()
+        if not busy:
+            found = registry_entries(Folder(reg))
+            if not rebasing() and head() == before:
+                return found
+        if time.monotonic() >= end:
+            raise NoRegistry("agentops has been rebasing its clone all the while")
+        time.sleep(0.1)
+
+
+def from_github(reg, wait=60):
+    """What GitHub has now. agentops brings the clone up to date only as a session starts, and one clone was once found
+    1,439 commits behind. The fetch goes to a ref of this plugin's own (refs/conductor/latest), as loopguard's does, and
+    touches nothing agentops works with. It only reads: nothing is ever pushed."""
+    try:
+        if not subprocess.run(["git", "-C", reg, "remote"], capture_output=True, text=True, timeout=10).stdout.strip():
+            return [], []  # a registry that is on this computer only
+        r = subprocess.run(["git", "-C", reg, "fetch", "-q", "--no-write-fetch-head", "origin", "+HEAD:" + REF],
+                           capture_output=True, text=True, timeout=wait, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        if r.returncode:
+            raise NoRegistry("GitHub: " + (r.stderr.strip().splitlines() or ["git fetch failed"])[-1][:200])
+        return registry_entries(Commit(reg, REF))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise NoRegistry(f"GitHub: {type(e).__name__}: {e}") from None
+
+
 def load(raw):
     """The JSON object in a file's bytes, or None."""
     try:
@@ -222,17 +320,11 @@ def load(raw):
 
 def registry_entries(tree):
     """(the entries a registry gives, the files that can't be read as events). tree is a Folder or a Commit."""
-    from entries import Damaged, dumps, parse
     out, unread, events = [], [], []
     for name, raw in tree.read(tree.names("events")):
         event = load(raw)
         if event is None:
             unread.append(name)
-        elif event.get("type") == LEDGER_EVENT:
-            try:
-                out.append(parse(dumps(event.get("data"))))
-            except (Damaged, ValueError, RecursionError):
-                unread.append(name)
         else:
             events.append((name, event))
     # an event that names no repository takes its session's, from the session's trace
@@ -288,6 +380,7 @@ def log_entries(path, writer):
             repo = m.group(4) if len(m.groups()) > 3 and REPO.match(m.group(4)) else None
             out.append(sealed({"id": "pr-standards:" + digest, "at": at, "writer": writer, "mapping": MAPPING,
                                "plugin": "pr-standards", "kind": "hold", "verdict": "held", "area": what,
-                               "session": m.group(2), "repo": repo, "evidence": "this computer's ~/.pr-standards/hook.log"}))
+                               "session": m.group(2), "repo": repo, "source": "pr-standards' hook.log",
+                               "evidence": {"none": "a hold leaves only its line in the log"}}))
             break
     return out

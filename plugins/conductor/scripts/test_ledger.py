@@ -1,5 +1,6 @@
-"""The conductor's ledger, on made-up data in throwaway folders. The registry's part runs the agentops in this checkout,
-as a command, against a registry whose remote is a bare repository here; pr-standards' log is written by its real hook.
+"""The conductor's ledger, on made-up data in throwaway folders. The import reads events that the agentops in this
+checkout wrote, run as a command, in a registry whose remote is a bare repository here; pr-standards' log is written by
+its real hook.
 
 Run: python plugins/conductor/scripts/test_ledger.py
 """
@@ -26,6 +27,7 @@ PR_CHECK = os.path.join(PLUGINS_DIR, "pr-standards", "skills", "write", "scripts
 sys.path.insert(0, HERE)
 import copies  # noqa: E402
 import entries as en  # noqa: E402
+import evidence  # noqa: E402
 import importer  # noqa: E402
 import ledger  # noqa: E402
 import passes  # noqa: E402
@@ -49,9 +51,9 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(self.remove)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CONDUCTOR_", "AGENTOPS_", "CLAUDE_CODE", "PR_STANDARDS"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CONDUCTOR_", "AGENTOPS_", "CLAUDE_", "PR_STANDARDS", "ARCHITECT_", "GIT_"))}
         self.env.update(HOME=self.tmp, USERPROFILE=self.tmp, CONDUCTOR_HOME=self.at("conductor"), AGENTOPS_HOME=self.at("agentops"),
-                        CONDUCTOR_AGENTOPS=AGENTOPS, PR_STANDARDS_HOME=self.at("pr-standards"), TZ="UTC",
+                        PR_STANDARDS_HOME=self.at("pr-standards"), TZ="UTC",
                         PR_STANDARDS_PRIVATE_NAMES=self.at("names.txt"), GIT_CONFIG_GLOBAL=self.at("gitconfig"),
                         GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
         with open(self.at("gitconfig"), "w", encoding="utf-8") as f:
@@ -91,12 +93,6 @@ class Case(unittest.TestCase):
         self.assertEqual(code, expect, f"{args}\n{out.getvalue()}\n{self.said}")
         return out.getvalue()
 
-    def only_folders(self):
-        """A config with this computer's copy alone, for tests that have no registry."""
-        os.makedirs(self.at("conductor"), exist_ok=True)
-        with open(self.at("conductor", "config.json"), "w", encoding="utf-8") as f:
-            json.dump({"writer": "w-made-up", "copies": [{"name": copies.OWN, "kind": "folder", "path": self.at("conductor", "ledger")}]}, f)
-
     def own_entries(self, folder=None):
         found = en.Ledger()
         folder = os.path.join(folder or self.at("conductor", "ledger"), "entries")
@@ -113,6 +109,26 @@ class Case(unittest.TestCase):
 
     def check(self, commit, expect, pr="7", repo="someone/thing"):
         return self.run_ledger("check", "--repo", repo, "--pr", pr, "--commit", commit, expect=expect)
+
+    def add(self, n, *more):
+        return self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", "--repo", "a/b", "--count", f"bugs={n}", *more).strip()
+
+    def writer(self):
+        with open(self.at("conductor", "config.json"), encoding="utf-8") as f:
+            return json.load(f)["writer"]
+
+    def drive(self):
+        """A second folder, as a cloud drive would have it."""
+        os.mkdir(self.at("drive"))
+        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+
+    def red_team_folder(self):
+        for name, data in (("contract.md", "# C1\r\n"), ("findings/inputs.json", "[]"), ("repro/inputs-1/test_x.py", "assert False\n")):
+            self.write("run/" + name, data)
+        with open(self.at("run", "verified.json"), "wb") as f:
+            f.write(b"\x00\xff")
+        self.write("run/repro/inputs-1/__pycache__/test_x.pyc", "made by python")
+        return self.at("run")
 
     # a registry of agentops' own
 
@@ -219,11 +235,11 @@ class ConfigTest(Case):
         with copies.locked():
             self.assertNotEqual(copies.config()["writer"], first["writer"])
         self.assertTrue(re.fullmatch(r"w-[0-9a-f]{16}", first["writer"]))
-        self.assertEqual([c["kind"] for c in first["copies"]], ["folder", "registry"])
+        self.assertEqual([(c["name"], c["path"]) for c in first["copies"]], [(copies.OWN, self.at("conductor", "ledger"))])
 
     def test_a_config_that_cannot_be_read_stops_everything_and_stays(self):
         for text in ("{", "[]", "{}", '{"writer": "../x", "copies": []}', '{"writer": "w-abcd", "copies": [{"name": "x", "kind": "ftp"}]}',
-                     '{"writer": "w-abcd", "copies": [{"name": "x", "kind": "registry"}, {"name": "x", "kind": "registry"}]}'):
+                     '{"writer": "w-abcd", "copies": [{"name": "x", "path": "/x"}, {"name": "x", "path": "/y"}]}'):
             path = self.write("conductor/config.json", text)
             for args in (["update"], ["check", "--repo", "a/b", "--pr", "1", "--commit", A], ["verify"], ["find"]):
                 self.run_ledger(*args, expect=2)
@@ -232,7 +248,6 @@ class ConfigTest(Case):
                 self.assertEqual(f.read(), text)
 
     def test_the_lock_is_waited_for_and_then_given_up(self):
-        self.only_folders()
         with copies.locked():
             with mock.patch.dict(os.environ, CONDUCTOR_LOCK_WAIT="0.1"):
                 self.run_ledger("update", expect=2)
@@ -241,17 +256,9 @@ class ConfigTest(Case):
 
 
 class FolderTest(Case):
-    def setUp(self):
-        super().setUp()
-        self.only_folders()
-
-    def add(self, n):
-        return self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", "--repo", "a/b", "--count", f"bugs={n}").strip()
-
     def test_a_second_folder_gets_everything_and_gives_everything(self):
         first = self.add(1)
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         self.assertIn(first, self.own_entries(self.at("drive", "ledger")))
         second = self.add(2)
         self.assertEqual(self.own_entries(self.at("drive", "ledger")).lines, self.own_entries().lines)
@@ -266,8 +273,7 @@ class FolderTest(Case):
                 self.assertEqual(f.read(), g.read())
 
     def test_a_drive_that_is_not_mounted_is_skipped_then_caught_up(self):
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         os.rename(self.at("drive"), self.at("away"))
         for there in (False, True):  # the folder is gone; then its mount point is there, and empty
             if there:
@@ -286,22 +292,16 @@ class FolderTest(Case):
         self.run_ledger("verify")
 
     def test_another_ledgers_folder_is_left_alone(self):
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         self.write("drive/ledger/" + copies.MARKER, '{"copy": "somebody else\'s"}')
         self.add(1)
         self.assertIn("belongs to another ledger", self.said)
         self.assertEqual(len(self.own_entries(self.at("drive", "ledger"))) if os.path.isdir(self.at("drive", "ledger", "entries")) else 0, 0)
 
     def test_two_computers_share_a_folder_and_never_a_file(self):
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         mine = self.add(1)
         with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("other")):
-            with copies.locked():
-                cfg = copies.config()
-            cfg["copies"] = cfg["copies"][:1]
-            self.write("other/config.json", json.dumps(cfg))
             self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
             theirs = self.add(2)
             self.assertEqual(set(self.own_entries(self.at("other", "ledger")).versions), {mine, theirs})
@@ -313,8 +313,7 @@ class FolderTest(Case):
         self.add(1)
         [name] = os.listdir(self.at("conductor", "ledger", "entries"))
         path = self.at("conductor", "ledger", "entries", name)
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         second = self.add(2)
         with open(path, "rb+") as f:  # this computer's copy loses the end of its last line
             f.truncate(os.path.getsize(path) - 30)
@@ -327,8 +326,7 @@ class FolderTest(Case):
 
     def test_a_line_changed_by_hand_is_not_read_and_is_restored(self):
         entry = self.add(1)
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         folder = self.at("conductor", "ledger", "entries")
         [name] = os.listdir(folder)
         with open(os.path.join(folder, name), "rb+") as f:
@@ -366,8 +364,7 @@ class FolderTest(Case):
         self.assertEqual(set(self.own_entries().versions), {first})
 
     def test_a_drive_that_hangs_is_given_up(self):
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         done, real = threading.Event(), copies.FolderCopy.marker
         self.addCleanup(done.set)
         with mock.patch.object(copies.FolderCopy, "marker", lambda c: done.wait(60) if "drive" in c.path else real(c)), \
@@ -375,21 +372,23 @@ class FolderTest(Case):
             self.assertIn("didn't answer", self.run_ledger("verify", expect=1))
 
     def test_a_drive_that_hangs_while_written_to_keeps_nobody_from_recording(self):
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         done, real = threading.Event(), copies.FolderCopy.add
         self.addCleanup(done.set)
         with mock.patch.object(copies.FolderCopy, "add", lambda c, e: done.wait(60) and 0 if "drive" in c.path else real(c, e)), \
                 mock.patch.dict(os.environ, CONDUCTOR_FOLDER_WAIT="0.1", CONDUCTOR_LOCK_WAIT="0.2"):
             ids = {self.add(1), self.add(2)}  # the second finds the first's hold on the drive, and records all the same
             self.assertIn("drive: ", self.said)
+            done.set()  # before the folder goes: Windows can't remove a lock that a thread still holds
+            for t in threading.enumerate():
+                if t is not threading.current_thread():
+                    t.join(10)
         self.assertEqual(set(self.own_entries().versions), ids)
 
     def test_a_copy_needs_a_folder_above_it(self):
         self.run_ledger("add-copy", "drive", self.at("nowhere", "ledger"), expect=2)
         self.assertFalse(os.path.exists(self.at("nowhere")))
-        os.mkdir(self.at("drive"))
-        self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        self.drive()
         self.run_ledger("add-copy", "drive", self.at("drive", "other"), expect=2)
         self.run_ledger("add-copy", "again", self.at("drive", "ledger"), expect=2)
 
@@ -445,28 +444,46 @@ class RegistryTest(Case):
         self.assertEqual(fields("merged", "plugin", "repo", "pr"), ("agentops", "someone/thing", 13))
         self.assertEqual(fields("new", "plugin", "kind", "data"), ("agentops", "something.new", {"count": 2, "words": "x"}))
         for e in found.entries():  # each says where its evidence is, and it is there
-            self.assertTrue(os.path.isfile(self.at("agentops", "registry", e["evidence"].replace("registry: ", ""))), e)
+            self.assertTrue(os.path.isfile(self.at("agentops", "registry", e["source"].replace("registry: ", ""))), e)
         with open(self.at("conductor", "ledger", "LEDGER.md"), encoding="utf-8") as f:
             self.assertIn("critical: It \\| deletes first (adopt)", f.read())
 
     def test_importing_again_changes_nothing(self):
         self.event("fuzz.run", {"target": "a.py", "bugs": 1})
         self.run_ledger("update")
-
-        def files():
-            out = {}
-            for folder, _, names in os.walk(self.at("conductor", "ledger")):
-                for n in names:
-                    with open(os.path.join(folder, n), "rb") as f:
-                        out[n] = f.read()
-            return out
-        before, events = files(), len(self.registry_events())
+        before = self.files(self.at("conductor", "ledger"))
         for _ in range(3):
             self.assertIn("this computer: 0 added", self.run_ledger("update"))
-        self.assertEqual((files(), len(self.registry_events())), (before, events))
+        self.assertEqual(self.files(self.at("conductor", "ledger")), before)
+
+    def files(self, top):
+        out = {}
+        for folder, _, names in os.walk(top):
+            for n in names:
+                with open(os.path.join(folder, n), "rb") as f:
+                    out[os.path.relpath(os.path.join(folder, n), top)] = f.read()
+        return out
 
     def registry_events(self):
         return importer.Folder(self.at("agentops", "registry")).names("events")
+
+    def test_nothing_of_the_ledger_is_ever_written_to_the_registry_or_its_remote(self):
+        self.event("fuzz.run", {"target": "a.py", "bugs": 1})
+        self.agentops("sync")
+
+        def state():
+            clone = self.at("agentops", "registry")
+            git = lambda *a, at=clone: subprocess.run(["git", "-C", at, *a], capture_output=True, text=True, check=True).stdout  # noqa: E731
+            held = {k: v for k, v in self.files(clone).items() if not k.startswith(".git" + os.sep)}
+            return held, git("status", "--porcelain"), git("for-each-ref", "refs/heads", "refs/remotes"), git("for-each-ref", at=self.at("remote.git"))
+        before = state()
+        self.drive()
+        name = self.open_pass("--evidence", self.red_team_folder())
+        self.run_ledger("pass-complete", name, *DONE)
+        self.run_ledger("correct", name, "--void", "--note", "x")
+        self.run_ledger("update", "--deep")
+        self.run_ledger("verify")
+        self.assertEqual(state(), before)
 
     def test_an_event_takes_its_sessions_repository_from_a_cloud_sessions_trace(self):
         repo = self.at("work")
@@ -492,49 +509,33 @@ class RegistryTest(Case):
         self.assertIn("events/2026/01/broken.json", self.said)
         self.assertIn("agentops:" + good, self.own_entries())
 
-    def test_two_computers_meet_on_github(self):
+    def test_an_event_another_computer_pushed_is_imported_though_the_clone_here_is_behind(self):
         self.registry("agentops-2")
-        mine = self.open_pass()
-        self.run_ledger("verify")
-        second = dict(CONDUCTOR_HOME=self.at("conductor-2"), AGENTOPS_HOME=self.at("agentops-2"))
-        with mock.patch.dict(os.environ, second):
-            self.check(A, 1)
-            self.run_ledger("update")
-            self.assertIn("never completed", self.check(A, 1))
-            self.run_ledger("pass-complete", mine, *DONE)
-            self.run_ledger("verify")
-        self.assertIn("LACKS 1", self.run_ledger("verify", expect=1))  # GitHub has it, and this computer not yet
-        self.check(C, 1)
+        there = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1}, home="agentops-2")
+        self.agentops("sync", home="agentops-2")
+        self.assertEqual(self.registry_events(), [])
+        self.run_ledger("update", "--offline")
+        self.assertNotIn(there, self.own_entries())
         self.run_ledger("update")
-        self.check(C, 0)
-        self.run_ledger("verify")
-        self.assertEqual(self.own_entries().lines, self.own_entries(self.at("conductor-2", "ledger")).lines)
+        self.assertIn(there, self.own_entries())
 
-    def test_github_out_of_reach_is_said_and_caught_up(self):
-        self.run_ledger("update")
+    def test_github_out_of_reach_is_said_and_the_clone_is_read(self):
+        here = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1})
         os.rename(self.at("remote.git"), self.at("away.git"))
-        hasty = self.write("hasty.py", "import runpy, sys, time\ntime.sleep = lambda s: None  # its pauses between tries\n"
-                           f"sys.argv[0] = {AGENTOPS!r}\nsys.path.insert(0, {os.path.dirname(AGENTOPS)!r})\n"
-                           "runpy.run_path(sys.argv[0], run_name='__main__')\n")
-        with mock.patch.dict(os.environ, CONDUCTOR_AGENTOPS=hasty):
-            entry = self.open_pass()
-        self.assertIn("not on GitHub yet", self.said)
-        self.assertIn(entry, self.own_entries())
-        self.assertIn("registry: NOT REACHED", self.run_ledger("verify", expect=1))
-        os.rename(self.at("away.git"), self.at("remote.git"))
-        told = self.run_ledger("verify", expect=1)  # agentops has it in its clone, and GitHub doesn't
-        self.assertIn("registry: 0 of 1 entries; LACKS 1", told)
-        self.run_ledger("update")
+        self.run_ledger("update", expect=1)
+        self.assertIn("only this computer's clone was read", self.said)
+        self.assertIn(here, self.own_entries())
         self.run_ledger("verify")
-        self.assertEqual(sum(1 for n in self.registry_events()), 1)
 
-    def test_nothing_is_lost_when_two_computers_and_agentops_push_at_once(self):
-        self.registry("agentops-2")
-        script = os.path.join(HERE, "ledger.py")
-        jobs = []
+    def test_nothing_is_lost_when_two_computers_and_agentops_write_at_once(self):
+        self.drive()
+        second = dict(CONDUCTOR_HOME=self.at("conductor-2"))
+        with mock.patch.dict(os.environ, second):
+            self.run_ledger("add-copy", "drive", self.at("drive", "ledger"))
+        script, jobs = os.path.join(HERE, "ledger.py"), []
         for n in range(3):
-            for suffix in ("", "-2"):
-                env = dict(os.environ, CONDUCTOR_HOME=self.at("conductor" + suffix), AGENTOPS_HOME=self.at("agentops" + suffix))
+            for more in ({}, second):
+                env = dict(os.environ, **more)
                 jobs.append(subprocess.Popen([sys.executable, script, "add", "--plugin", "fuzz", "--kind", "fuzz.run", "--count", f"bugs={n}"],
                                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
                 jobs.append(subprocess.Popen([sys.executable, AGENTOPS, "event", "fuzz.run", "--set", f"bugs={n}"], env=env,
@@ -545,23 +546,22 @@ class RegistryTest(Case):
             self.assertEqual(job.returncode, 0, err)
             ids.add(("agentops:" if n % 2 else "") + out.strip())
         self.assertEqual(len(ids), 12)
-        for suffix in ("", "-2", ""):
-            with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("conductor" + suffix), AGENTOPS_HOME=self.at("agentops" + suffix)):
+        for more in ({}, second, {}):
+            with mock.patch.dict(os.environ, more):
                 self.run_ledger("update")
-        for suffix in ("", "-2"):
-            with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("conductor" + suffix), AGENTOPS_HOME=self.at("agentops" + suffix)):
+        for more in ({}, second):
+            with mock.patch.dict(os.environ, more):
                 self.run_ledger("verify")
-            self.assertEqual(set(self.own_entries(self.at("conductor" + suffix, "ledger")).versions), ids)
+                self.assertEqual(set(self.own_entries(self.at(os.path.basename(os.environ["CONDUCTOR_HOME"]), "ledger")).versions), ids)
 
-    def test_an_event_that_left_the_registry_is_put_back_as_an_entry(self):
-        event = self.event("fuzz.run", {"target": "a.py", "bugs": 1})
+    def test_an_event_that_left_the_registry_stays_in_the_ledger(self):
+        event = "agentops:" + self.event("fuzz.run", {"target": "a.py", "bugs": 1})
         self.run_ledger("update")
         [name] = self.registry_events()
         os.remove(self.at("agentops", "registry", *name.split("/")))
-        self.assertIn("registry: 1 added", self.run_ledger("update"))
+        self.run_ledger("update")
         self.run_ledger("verify")
-        self.assertIn("registry: 0 added", self.run_ledger("update"))
-        self.assertEqual(self.own_entries().get("agentops:" + event)["counts"], {"bugs": 1})
+        self.assertEqual(self.own_entries().get(event)["data"], {"target": "a.py", "bugs": 1})
 
     def test_a_clone_in_the_middle_of_a_rebase_is_read_when_it_is_over(self):
         self.event("fuzz.run", {"target": "a.py", "bugs": 1})
@@ -576,22 +576,19 @@ class RegistryTest(Case):
         os.rename(event, self.at("held.json"))
         timer = threading.Timer(0.3, over)
         timer.start()
-        said = self.run_ledger("update", "--offline", expect=1)
+        shutil.rmtree(self.at("conductor"))
+        self.assertIn("this computer: 1 added", self.run_ledger("update", "--offline"))
         timer.join()
-        self.assertIn("registry: 0 added", said)
         os.mkdir(busy)
         with mock.patch.dict(os.environ, CONDUCTOR_REBASE_WAIT="0.1"):
             self.run_ledger("update", "--offline", expect=1)
         self.assertIn("rebasing its clone", self.said)
         os.rmdir(busy)
 
-    def test_without_agentops_or_a_registry_the_other_copies_go_on(self):
-        for env, why in ((dict(CONDUCTOR_AGENTOPS=self.at("none.py")), "isn't installed"),
-                         (dict(AGENTOPS_HOME=self.at("no-home")), "no registry on this computer")):
-            with mock.patch.dict(os.environ, env):
-                self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run")
-            self.assertIn(why, self.said)
-        self.run_ledger("update")
+    def test_without_a_registry_the_rest_goes_on(self):
+        with mock.patch.dict(os.environ, AGENTOPS_HOME=self.at("no-home")):
+            self.add(1)
+            self.assertIn("nothing to import", self.run_ledger("update"))
         self.run_ledger("verify")
 
     def test_the_registry_is_the_one_agentops_uses(self):
@@ -599,21 +596,296 @@ class RegistryTest(Case):
         self.addCleanup(sys.path.remove, os.path.dirname(AGENTOPS))
         import agentops
         with mock.patch.object(agentops, "HOME", self.at("agentops")), mock.patch.object(agentops, "CONFIG", self.at("agentops", "config.json")):
-            self.assertEqual(copies.registry_path(), agentops.registry_path())
+            self.assertEqual(importer.registry_path(), agentops.registry_path())
             subprocess.run(["git", "clone", "-q", self.at("remote.git"), self.at("checkout")], check=True)
             self.write("agentops/config.json", json.dumps({"registry": self.at("checkout")}))
             for env in ({}, {"CLAUDE_CODE_REMOTE": "1"}, {"AGENTOPS_REGISTRY": self.at("checkout")}):
                 with mock.patch.dict(os.environ, env):
-                    self.assertEqual(copies.registry_path(), agentops.registry_path(), env)
+                    self.assertEqual(importer.registry_path(), agentops.registry_path(), env)
         for url in ("https://github.com/a/b", "https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b",
                     "https://x:y@github.com/a/b/", "http://local_proxy@127.0.0.1:4321/git/a/b", "http://127.0.0.1/git/a/b.git",
                     "https://example.com/a/b", "/a/b", "", None, "http://127.0.0.1:1/a/b"):
             self.assertEqual(importer.parse_repo(url), agentops.parse_repo(url), url)
 
 
+class GitTest(Case):
+    def test_a_folder_inside_a_git_working_tree_is_refused_each_time(self):
+        os.makedirs(self.at("tree", "deep"))
+        for made in (lambda: os.mkdir(self.at("tree", ".git")), lambda: self.write("tree/.git", "gitdir: /elsewhere\n")):  # a checkout, a worktree
+            made()
+            for path in (self.at("tree"), self.at("tree", "ledger"), self.at("tree", "deep", "ledger")):
+                self.run_ledger("add-copy", "x", path, expect=2)
+                self.assertIn("git working tree", self.said)
+            with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("tree", "deep", "conductor")):
+                self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", expect=2)
+                self.assertIn("not recorded", self.said)
+                self.assertIn("git working tree", self.said)
+                self.run_ledger("update", expect=1)
+                self.run_ledger("verify", expect=1)
+                self.assertFalse(os.path.exists(self.at("tree", "deep", "conductor", "ledger")))
+            if os.path.isdir(self.at("tree", ".git")):
+                os.rmdir(self.at("tree", ".git"))
+        self.assertFalse(os.path.exists(self.at("tree", "ledger")))
+
+    @unittest.skipIf(os.name == "nt", "making a link needs a right that Windows doesn't give")
+    def test_a_link_into_a_git_working_tree_is_refused(self):
+        os.makedirs(self.at("tree", ".git"))
+        os.makedirs(self.at("tree", "inside"))
+        os.symlink(self.at("tree", "inside"), self.at("link"))
+        self.run_ledger("add-copy", "x", self.at("link", "ledger"), expect=2)
+        self.assertIn("git working tree", self.said)
+
+    def test_a_folder_that_became_a_repository_later_gets_nothing_more(self):
+        self.drive()
+        first = self.add(1)
+        subprocess.run(["git", "init", "-q", self.at("drive")], check=True)
+        second = self.add(2)
+        self.assertIn("drive: not reached", self.said)
+        self.assertIn("git working tree", self.said)
+        self.assertEqual(set(self.own_entries(self.at("drive", "ledger")).versions), {first})
+        self.assertEqual(set(self.own_entries().versions), {first, second})
+        self.run_ledger("verify", expect=1)
+
+    def test_a_cloud_session_is_told_that_nothing_lasts(self):
+        with mock.patch.dict(os.environ, CLAUDE_CODE_REMOTE="1"):
+            self.add(1)
+        self.assertIn("gone when it ends", self.said)
+
+
+class EvidenceTest(Case):
+    def store(self, where="conductor"):
+        return self.at(where, "ledger", "evidence")
+
+    def kept(self, entry, where="conductor"):
+        """{path: bytes} of what a copy holds of an entry's evidence."""
+        folder = evidence.place(self.at(where, "ledger"), entry)
+        out = {}
+        for at, _, names in os.walk(folder):
+            for n in names:
+                with open(os.path.join(at, n), "rb") as f:
+                    out[os.path.relpath(os.path.join(at, n), folder).replace(os.sep, "/")] = f.read()
+        return out
+
+    def with_evidence(self, *paths, expect=0):
+        more = [x for p in paths for x in ("--evidence", p)]
+        out = self.run_ledger("add", "--plugin", "redteam", "--kind", "redteam.run", "--repo", "a/b", "--commit", A, *more, expect=expect)
+        return self.own_entries().get(out.strip()) if expect == 0 else None
+
+    def test_a_red_teams_files_outlive_their_folder_in_every_copy(self):
+        self.drive()
+        folder = self.red_team_folder()
+        name = self.open_pass("--evidence", folder)
+        entry = self.own_entries().get(name)
+        want = {"contract.md": b"# C1\r\n", "findings/inputs.json": b"[]", "repro/inputs-1/test_x.py": b"assert False\n", "verified.json": b"\x00\xff"}
+        shutil.rmtree(folder)
+        for where in ("conductor", "drive"):
+            self.assertEqual(self.kept(entry, where), want)
+        self.assertEqual({k: v["bytes"] for k, v in entry["evidence"]["files"].items()}, {k: len(v) for k, v in want.items()})
+        self.assertEqual((entry["repo"], entry["commit"]), ("someone/thing", A))
+        self.assertIn("evidence: 4 of 4 files", self.run_ledger("verify"))
+        self.assertNotIn(folder, json.dumps(entry))  # it points at the copy, never at the scratch folder
+        with open(self.at("conductor", "ledger", "LEDGER.md"), encoding="utf-8") as f:
+            self.assertIn(f"4 files: {entry['evidence']['folder']}/", f.read())
+        self.assertTrue(os.path.isdir(self.at("conductor", "ledger", *entry["evidence"]["folder"].split("/"))))
+        self.assertEqual([n for n in os.listdir(self.store()) if n.startswith(".")], [])
+
+    def test_several_files_and_folders_go_in_under_their_names(self):
+        folder = self.red_team_folder()
+        entry = self.with_evidence(os.path.join(folder, "repro"), os.path.join(folder, "contract.md"))
+        self.assertEqual(sorted(self.kept(entry)), ["contract.md", "repro/inputs-1/test_x.py"])
+        entry = self.with_evidence(os.path.join(folder, "contract.md"))
+        self.assertEqual(sorted(self.kept(entry)), ["contract.md"])
+
+    def test_the_same_pass_with_the_same_files_is_recorded_once(self):
+        folder = self.red_team_folder()
+        name = self.open_pass("--evidence", folder)
+        self.assertEqual(self.open_pass("--evidence", folder), name)
+        self.assertEqual(len(os.listdir(self.store())), 1)
+        self.write("run/contract.md", "changed")
+        self.assertNotEqual(self.open_pass("--evidence", folder), name)
+
+    def refused(self, *paths, why):
+        before = len(self.own_entries()) if os.path.isdir(self.at("conductor", "ledger", "entries")) else 0
+        self.with_evidence(*paths, expect=2)
+        self.assertIn("not recorded", self.said)
+        self.assertIn(why, self.said)
+        self.assertEqual(len(self.own_entries()), before)
+        self.assertEqual(os.listdir(self.store()) if os.path.isdir(self.store()) else [], [])
+
+    def test_what_cannot_be_kept_whole_is_refused_and_nothing_is_recorded(self):
+        folder = self.red_team_folder()
+        with mock.patch.dict(os.environ, CONDUCTOR_EVIDENCE_MB="0.00001"):
+            self.refused(folder, why="over the limit")
+        with mock.patch.object(evidence, "MOST_FILES", 3):
+            self.refused(folder, why="holds 4 files, over the limit of 3")
+        self.refused(self.at("nowhere"), why="isn't there")
+        os.mkdir(self.at("empty"))
+        self.refused(self.at("empty"), why="no file")
+        self.write("work/.git/HEAD", "x")
+        self.write("work/a.py", "x")
+        self.refused(self.at("work"), why="git checkout")
+        self.refused(os.path.join(folder, "contract.md"), self.write("other/contract.md", "x"), why="same name")
+
+    @unittest.skipIf(os.name == "nt", "Windows can't make these")
+    def test_links_devices_and_awkward_names_are_refused(self):
+        def made(make):
+            shutil.rmtree(self.at("odd"), ignore_errors=True)
+            self.write("odd/fine.txt", "x")
+            make(self.at("odd"))
+            return self.at("odd")
+        self.refused(made(lambda d: os.symlink("/etc/hosts", os.path.join(d, "link"))), why="is a link")
+        self.refused(made(lambda d: os.symlink(self.tmp, os.path.join(d, "link"))), why="is a link")
+        self.refused(made(lambda d: os.mkfifo(os.path.join(d, "pipe"))), why="not a file")
+        for name in ("a:b", "a?", "nul.txt", "ends.", "back\\slash", "new\nline"):
+            self.refused(made(lambda d, name=name: open(os.path.join(d, name), "w").close()), why="can't be kept on every system")
+
+    def test_names_that_some_system_cannot_hold(self):
+        for rel in ("a.py", "M12 [ChR2]/day 1 (pilot).txt", "Rat\u00f3n_03", ".hidden", "console", "\u65e5\u672c"):
+            self.assertIsNone(evidence.bad_name(rel), rel)
+        for rel in ("", "/a", "a//b", "../a", "a/..", "./a", "a:b", "a/b.", "a ", "NUL", "con.txt", "x/Com1", "a\\b", "a\x00", "\U000ae20b",
+                    "\ud800", "x" * 201, "a/" * 220 + "b", "a.damaged-0123456789ab", None, 3):
+            self.assertIsNotNone(evidence.bad_name(rel), rel)
+
+    def test_names_that_are_one_name_elsewhere_are_refused(self):
+        for names in (("A.py", "a.py"), ("caf\u00e9.py", "cafe\u0301.py"), ("stra\u00dfe", "STRASSE")):
+            with mock.patch.object(evidence.os, "walk", lambda top, names=names, **k: [(top, [], list(names))]), \
+                    mock.patch.object(evidence.os, "lstat", lambda p: os.stat(self.tmp + "/names")):
+                self.write("names", "x")
+                with self.assertRaisesRegex(evidence.Refused, "same name"):
+                    evidence.survey([self.tmp])
+
+    def test_evidence_says_which_code_its_tests_run_on(self):
+        for args in (["--repo", "a/b"], ["--commit", A]):
+            self.run_ledger("add", "--plugin", "redteam", "--kind", "redteam.run", *args, "--evidence", self.red_team_folder(), expect=2)
+            self.assertIn("needs --repo and --commit", self.said)
+
+    def test_a_file_lost_cut_or_changed_in_one_copy_is_named_and_restored(self):
+        self.drive()
+        entry = self.with_evidence(self.red_team_folder())
+        want, folder = self.kept(entry), evidence.place(self.at("drive", "ledger"), entry)
+        os.remove(os.path.join(folder, "contract.md"))
+        with open(os.path.join(folder, "verified.json"), "wb") as f:
+            f.write(b"\x00")
+        with open(os.path.join(folder, "repro", "inputs-1", "test_x.py"), "wb") as f:
+            f.write(b"assert True!\n"[:14].ljust(13, b" "))  # as long as it was
+        told = self.run_ledger("verify", expect=1)
+        for part in ("contract.md: missing", "verified.json: 1 bytes, not 2", "test_x.py: changed", "evidence: 1 of 4 files"):
+            self.assertIn(part, told)
+        self.run_ledger("update", "--deep")
+        self.run_ledger("verify")
+        got = self.kept(entry, "drive")
+        self.assertEqual({k: v for k, v in got.items() if ".damaged-" not in k}, want)
+        self.assertEqual(sorted(re.sub(r"-[0-9a-f]{12}$", "", k) for k in got if ".damaged-" in k),
+                         ["repro/inputs-1/test_x.py.damaged", "verified.json.damaged"])  # nothing is thrown away
+
+    def test_this_computers_files_come_back_from_the_drive(self):
+        self.drive()
+        entry = self.with_evidence(self.red_team_folder())
+        want = self.kept(entry)
+        shutil.rmtree(self.at("conductor", "ledger"))
+        self.run_ledger("update")
+        self.assertEqual(self.kept(entry), want)
+        self.run_ledger("verify")
+
+    def test_a_file_that_no_copy_has_any_more_is_never_called_level(self):
+        self.drive()
+        entry = self.with_evidence(self.red_team_folder())
+        for where in ("conductor", "drive"):
+            os.remove(os.path.join(evidence.place(self.at(where, "ledger"), entry), "contract.md"))
+        self.run_ledger("update", expect=1)
+        self.assertIn("contract.md: missing", self.said)
+        self.run_ledger("verify", expect=1)
+
+    def test_a_bad_file_is_never_copied_from_one_copy_to_another(self):
+        self.drive()
+        entry = self.with_evidence(self.red_team_folder())
+        with open(os.path.join(evidence.place(self.at("conductor", "ledger"), entry), "contract.md"), "wb") as f:
+            f.write(b"# C2\r\n")
+        os.remove(os.path.join(evidence.place(self.at("drive", "ledger"), entry), "contract.md"))
+        self.run_ledger("update", expect=1)
+        self.assertNotIn("contract.md", self.kept(entry, "drive"))
+
+    def test_a_full_drive_gets_the_entry_and_the_files_later(self):
+        self.drive()
+        real = evidence.copy
+
+        def full(source, target, *args, **kwargs):
+            if "drive" in target:
+                raise OSError(28, "No space left on device")
+            return real(source, target, *args, **kwargs)
+        with mock.patch.object(evidence, "copy", full):
+            entry = self.with_evidence(self.red_team_folder())
+        self.assertIn("No space left", self.said)
+        self.assertIn(entry["id"], self.own_entries(self.at("drive", "ledger")))
+        self.run_ledger("verify", expect=1)
+        self.run_ledger("update")
+        self.run_ledger("verify")
+
+    def test_an_entry_never_says_it_keeps_what_is_not_there(self):
+        """The files go in before the entry's line does: a command killed between the two leaves files without an entry."""
+        self.add(1)
+        with mock.patch.object(copies.FolderCopy, "add", mock.Mock(side_effect=OSError(5, "killed"))):
+            self.with_evidence(self.red_team_folder(), expect=2)
+        self.run_ledger("verify")
+        with mock.patch.object(evidence.Taken, "settle", mock.Mock(side_effect=OSError(5, "killed"))):
+            self.with_evidence(self.red_team_folder(), expect=2)
+        self.assertEqual(len(self.own_entries()), 1)
+        self.run_ledger("verify")
+
+    def test_a_comparisons_files_are_imported_on_the_computer_that_ran_it(self):
+        self.registry()
+        run = {"architect": "0.1.1", "run": "2026-01-02-1", "other": "x/y", "differences": []}
+        there = "agentops:" + self.event("compare.run", run, session="s-elsewhere")
+        here = "agentops:" + self.event("compare.run", run, session="s-here")
+        plain = "agentops:" + self.event("fuzz.run", {"bugs": 1}, session="s-here")
+        self.write(".claude/architect/comparisons/2026-01-02-1/comparison.md", "ours is slower")
+        self.write(".claude/projects/some-project/s-here.jsonl", "{}\n")
+        self.run_ledger("update")
+        got = self.own_entries()
+        self.assertEqual(self.kept(got.get(here)), {"comparison.md": b"ours is slower"})
+        self.assertIn("isn't copied here", got.get(there)["evidence"]["none"])  # another computer's run of the same name
+        self.assertIn("names no folder", got.get(plain)["evidence"]["none"])
+        self.write(".claude/architect/comparisons/2026-01-02-1/comparison.md", "changed since")
+        self.assertIn("this computer: 0 added", self.run_ledger("update"))
+        self.run_ledger("verify")
+
+    def test_a_runs_named_folder_is_imported_and_stays_when_its_repository_is_found(self):
+        self.registry()
+        folder = self.red_team_folder()
+        event = "agentops:" + self.event("redteam.run", {"evidence": folder}, session="s-9")
+        repo, transcript = self.at("work"), self.write(".claude/projects/p/s-9.jsonl", json.dumps({
+            "type": "user", "timestamp": "2026-01-02T03:04:05.000Z", "sessionId": "s-9", "message": {"role": "user", "content": "hello"}}) + "\n")
+        with mock.patch.dict(os.environ, CONDUCTOR_EVIDENCE_MB="0.00001"):
+            self.run_ledger("update", expect=1)
+            self.assertIn("aren't kept", self.said)
+        self.run_ledger("update")
+        self.assertEqual(len(self.kept(self.own_entries().get(event))), 4)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "-C", repo, "remote", "add", "origin", "https://github.com/someone/thing"], check=True)
+        self.agentops("trace", "--transcript", transcript, "--session", "s-9", "--cwd", repo)
+        self.run_ledger("update")
+        got = self.own_entries().get(event)
+        self.assertEqual((got["repo"], len(self.kept(got))), ("someone/thing", 4))
+        self.run_ledger("verify")
+
+    def test_a_correction_points_to_the_entry_that_keeps_the_files(self):
+        name = self.open_pass("--evidence", self.red_team_folder())
+        fixed = self.run_ledger("correct", name, "--set-file", self.write("fixed.json", '{"area": "x"}'), "--note", "n").strip()
+        self.assertEqual(self.own_entries().get(fixed)["evidence"], {"none": f"see the entry it corrects, {name}"})
+        self.run_ledger("verify")
+
+    def test_a_list_of_files_that_leads_elsewhere_is_not_followed(self):
+        self.write("secret.txt", "x")
+        sha = evidence.digest_of(self.at("secret.txt"))
+        entry = made_up(1, evidence={"files": {rel: {"sha256": sha, "bytes": 1} for rel in ("../../../secret.txt", "/etc/hosts", "a//b", "C:/x")}})
+        self.write("conductor/ledger/entries/w-x.jsonl", en.dumps(entry) + "\n")
+        self.assertEqual(evidence.files_of(entry), {})
+        self.run_ledger("update", expect=1)
+        self.assertIn("not a file the ledger can keep", self.run_ledger("verify", expect=1))
+
+
 class PrStandardsLogTest(Case):
     def test_holds_written_by_the_real_hook(self):
-        self.only_folders()
         self.write("names.txt", "Quill Feather => the lab\n")
         for title in ("From Quillfeather", "Fine"):
             event = {"session_id": "s-1", "cwd": self.tmp, "tool_name": "Bash", "tool_input": {
@@ -622,7 +894,7 @@ class PrStandardsLogTest(Case):
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("this computer: 1 added", self.run_ledger("update"))
         [e] = self.own_entries().entries()
-        self.assertEqual((e["plugin"], e["kind"], e["area"], e["session"], e["writer"]), ("pr-standards", "hold", "a private name", "s-1", "w-made-up"))
+        self.assertEqual((e["plugin"], e["kind"], e["area"], e["session"], e["writer"]), ("pr-standards", "hold", "a private name", "s-1", self.writer()))
         self.assertLess(abs((en.now() - en.read_stamp(e["at"])).total_seconds()), 120)
         self.assertIn("this computer: 0 added", self.run_ledger("update"))
 
@@ -638,13 +910,9 @@ class PrStandardsLogTest(Case):
 
 
 class PassTest(Case):
-    def setUp(self):
-        super().setUp()
-        self.only_folders()
-
     def test_a_pass_from_opening_to_covered(self):
         self.assertIn("no pass is on record", self.check(A, 1))
-        name = self.open_pass("--cost", "12.5", "--evidence", "notes/x", "--area", "the grade")
+        name = self.open_pass("--cost", "12.5", "--area", "the grade")
         self.assertIn("never completed", self.check(A, 1))
         self.run_ledger("pass-complete", name, *DONE, "--after", "18/18")
         for commit in (A, B, C, C.upper()):  # attacked, a fix, the final one
@@ -786,7 +1054,6 @@ class PassTest(Case):
 class FindTest(Case):
     def setUp(self):
         super().setUp()
-        self.only_folders()
         rows = [
             made_up(1, plugin="redteam", kind="redteam.finding", repo="a/b", pr=1, files=["src/copy.py"], at="2026-03-01T02:00:00Z"),
             made_up(2, plugin="mutation", kind="mutation.run", repo="a/b", pr=2, files=["src/copy.py", "x.py"], at="2026-03-01T12:00:00Z"),
@@ -862,7 +1129,7 @@ class FilesTest(Case):
     def test_every_kind_of_text_stays_in_its_cell(self):
         found = self.ledger(1, area="a | b\n| c | <!-- x \\| y", note="line\r\nline\u2028line")
         [row] = [ln for ln in render.ledger_files(found)["LEDGER.md"].splitlines() if "e00000" in ln]
-        self.assertEqual(len(re.findall(r"(?<!\\)(?:\\\\)*\|", row)), 10)
+        self.assertEqual(len(re.findall(r"(?<!\\)(?:\\\\)*\|", row)), 11)
         self.assertNotIn("<!--", row)
 
 
@@ -881,7 +1148,7 @@ class SummaryTest(Case):
         s = self.SECRET
         for n, (kind, plugin) in enumerate((("redteam.finding", "redteam"), ("review.run", "architect"), (passes.OPENED, "conductor"),
                                             (passes.COMPLETED, "conductor"), (s, s), ("loop.detected", "loopguard"))):
-            e = made_up(n, kind=kind, plugin=plugin, area=s, note=s, verdict=s, severity=s, evidence=s, session=s, writer=s, commit=s,
+            e = made_up(n, kind=kind, plugin=plugin, area=s, note=s, verdict=s, severity=s, evidence={"folder": s, "files": {f"{s}.py": {"sha256": s, "bytes": 1}}}, session=s, writer=s, commit=s,
                         repo=f"{s} x/y", pr=s, counts={s: 3, "bugs": 2, "failures": s}, files=[f"/home/{s}/a.py", f"~/{s}.py", f"../{s}.py",
                         f"C:\\{s}\\a.py", f"{s} x.py", f"{s}.local", "src/fine.py", f"src/{s}"], data={"claim": s, s: s}, attackers=[{"lens": s}],
                         findings=[{"id": s, "verdict": s, "severity": s, "title": s}], planted={s: {"caught": 1, "planted": 2}, "first": s},
@@ -923,7 +1190,6 @@ class SummaryTest(Case):
         self.assertIn("can't be read", why)
 
     def test_the_command_says_so(self):
-        self.only_folders()
         self.write("names.txt", "quillfeather\n")
         self.run_ledger("add", "--plugin", "fuzz", "--kind", "fuzz.run", "--repo", "quillfeather/x")
         self.assertIn("SUMMARY.md not written", self.said)

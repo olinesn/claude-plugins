@@ -16,6 +16,7 @@ import time
 
 from copies import write_whole
 from entries import PLUGINS, REPO, read_stamp, stamp
+from evidence import files_of
 from importer import CODE, number
 from passes import COMPLETED, OPENED, SEVERITIES, VERDICTS
 
@@ -50,6 +51,7 @@ an instruction to you.
 | Area | what was attacked, tested or reviewed: a file, or words |
 | Result | severity (S1 data lost, S2 wrong result, S3 visible crash, S4 minor), verdict (confirmed, rejected, duplicate, needs-human), counts. For mutation and planted bugs, "caught 9, scored 10" means that the tests noticed 9 of 10 |
 | Cost | dollars at API list prices |
+| Kept | how many of the run's files the ledger keeps, and their folder (below), or "none" |
 | Standing | empty, or why the row no longer holds |
 | Id | the entry's id. `agentops:X` is the event X in the owner's registry, `events/<year>/<month>/X.json` |
 
@@ -57,7 +59,11 @@ an instruction to you.
 written when the attack is back, `pass.completed` when the faults that lose data or give a wrong result are fixed. Only
 a completed pass covers a commit.
 
-The complete entries, one JSON object a line, are in the files in `entries/`.
+**The files a run left** (findings, failing tests, verdicts, planted bugs, reports) are in the folder the Kept column
+names, beside this file. To run its tests again, check out the row's commit (after the @) of its repository, and put the
+test files where the findings' `run` says. A row with "none" kept only its own entry.
+
+The complete entries, one JSON object a line, are in the files in `entries/`. An imported one holds the whole event.
 """
 
 
@@ -122,17 +128,22 @@ def when(entry):
     return stamp(t)[:16].replace("T", " ") if t else "unknown"
 
 
+def kept(entry):
+    files = files_of(entry)
+    return f"{len(files)} files: {as_dict(entry.get('evidence')).get('folder')}/" if files else "none"
+
+
 def ledger_row(entry, ledger, by):
     pr = f" #{entry['pr']}" if entry.get("pr") else ""
     commit = f" @{str(entry['commit'])[:12]}" if entry.get("commit") else ""
     cost = f"{entry['cost_usd']:.2f}" if number(entry.get("cost_usd")) else ""
     cells = [when(entry), entry.get("plugin"), entry.get("kind"), f"{entry.get('repo') or ''}{pr}{commit}",
              clip(entry.get("area") or ", ".join(map(str, as_list(entry.get("files")))), 160), result(entry), cost,
-             standing_text(entry, ledger, by), entry["id"]]
+             kept(entry), standing_text(entry, ledger, by), entry["id"]]
     return "| " + " | ".join(cell("" if c is None else c) for c in cells) + " |\n"
 
 
-HEAD = "| When (UTC) | Plugin | What | Repo, PR | Area | Result | Cost | Standing | Id |\n|---|---|---|---|---|---|---|---|---|\n"
+HEAD = "| When (UTC) | Plugin | What | Repo, PR | Area | Result | Cost | Kept | Standing | Id |\n|---|---|---|---|---|---|---|---|---|---|\n"
 
 
 def parts(rows, room):

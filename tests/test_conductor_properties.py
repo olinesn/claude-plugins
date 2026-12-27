@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 from unittest import mock
 
 import pytest
@@ -20,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "conductor", "scripts"))
 import copies  # noqa: E402
 import entries as en  # noqa: E402
+import evidence  # noqa: E402
 import importer  # noqa: E402
 import passes  # noqa: E402
 import render  # noqa: E402
@@ -128,7 +130,7 @@ def test_copies_in_folders_come_level_whatever_order_they_are_visited_in(held, j
         with mock.patch.dict(os.environ, CONDUCTOR_HOME=os.path.join(tmp, "home")):
             places = []
             for n, entries in enumerate(held):
-                item = {"name": str(n), "kind": "folder", "path": os.path.join(tmp, str(n))}
+                item = {"name": str(n), "path": os.path.join(tmp, str(n))}
                 item["marker"] = copies.FolderCopy(item, "w-1").create()
                 c = copies.FolderCopy(item, f"w-{n}")
                 c.reach()
@@ -144,7 +146,7 @@ def test_copies_in_folders_come_level_whatever_order_they_are_visited_in(held, j
                 everything = en.Ledger()
                 for c in again:
                     everything.merge(c.reach())
-                added = sum(c.add(c.lacks(everything)) for c in again)
+                added = sum(c.add(c.ledger.missing(everything)) for c in again)
             assert added == 0
             for c in again:
                 assert what_it_says(c.reach()) == what_it_says(want)
@@ -276,6 +278,90 @@ def test_every_event_file_is_imported_or_named(files):
     assert importer.registry_entries(Tree) == (found, unread)
 
 
+# ---------------------------------------------------------------- the files that entries keep
+
+# characters that Unicode has had since 3.2: a Mac's disk refuses the ones it doesn't know, and which those are depends on
+# its version
+PART = st.text(st.characters(blacklist_categories=("Cs", "Cc", "Cn"), blacklist_characters='<>:"|?*\\/').filter(
+    lambda c: unicodedata.ucd_3_2_0.category(c) != "Cn"), min_size=1, max_size=8).filter(
+    lambda s: evidence.bad_name(s) is None and s not in evidence.SKIPPED and s != ".git")
+PARTS = PART | st.sampled_from(["M12 [ChR2]", "day 1 (pilot)", "Rat\u00f3n_03", "a", "b.py", ".hidden", "x.", "test_x.py"]).filter(
+    lambda s: evidence.bad_name(s) is None)
+
+
+@st.composite
+def trees(draw):
+    """{path: bytes} of a run's folder that any system can hold: no two names that differ only in case or accents, and no
+    name that is both a file and a folder."""
+    out, taken = {}, {}
+    for parts, data in draw(st.lists(st.tuples(st.lists(PARTS, min_size=1, max_size=3), st.binary(max_size=40)), min_size=1, max_size=5)):
+        names = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+        kinds = ["folder"] * (len(parts) - 1) + ["file"]
+        if all(taken.get(evidence.same_name(n), (n, k)) == (n, k) and (k == "folder" or evidence.same_name(n) not in taken) for n, k in zip(names, kinds)):
+            taken.update({evidence.same_name(n): (n, k) for n, k in zip(names, kinds)})
+            out["/".join(parts)] = data
+    return out
+
+
+def write_tree(top, tree):
+    for rel, data in tree.items():
+        path = os.path.join(top, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+
+@given(trees(), st.data())
+def test_a_runs_files_are_kept_whole_and_any_damage_is_named_and_mended(tree, data):
+    tmp = tempfile.mkdtemp()
+    try:
+        write_tree(os.path.join(tmp, "run"), tree)
+        one, two = os.path.join(tmp, "one"), os.path.join(tmp, "two")
+        taken = evidence.Taken(one, [os.path.join(tmp, "run")])
+        entry = en.sealed({"id": "agentops:x", "evidence": taken.field("agentops:x")})
+        taken.settle(entry)
+        assert en.parse(en.dumps(entry)) == entry and set(evidence.files_of(entry)) == set(tree)
+        assert not evidence.wrong(one, entry, deep=True)
+        assert evidence.wrong(two, entry) == {rel: "missing" for rel in tree}
+        os.makedirs(os.path.join(two, evidence.STORE))
+        assert all(evidence.bring(two, entry, rel, [one]) for rel in tree)
+        hurt = set()
+        for rel in data.draw(st.sets(st.sampled_from(sorted(tree)))):
+            path = os.path.join(evidence.place(two, entry), *rel.split("/"))
+            now = data.draw(st.none() | st.binary(max_size=40))
+            os.remove(path)
+            if now is not None:
+                with open(path, "wb") as f:
+                    f.write(now)
+            if now != tree[rel]:
+                hurt.add(rel)
+        assert set(evidence.wrong(two, entry, deep=True)) == hurt
+        for rel in hurt:
+            assert not evidence.bring(two, entry, rel, [two])  # its own bad file is never taken for a good one
+            assert evidence.bring(two, entry, rel, [two, one])
+        assert not evidence.wrong(two, entry, deep=True)
+        for rel, want in tree.items():
+            with open(os.path.join(evidence.place(two, entry), *rel.split("/")), "rb") as f:
+                assert f.read() == want
+        assert [n for n in os.listdir(os.path.join(two, evidence.STORE)) if n.startswith(".")] == []
+    finally:
+        shutil.rmtree(tmp)
+
+
+@given(st.dictionaries(TEXT | st.sampled_from(["../x", "/etc/x", "a/../../x", "C:/x", "a\\b", "ok/a.py", "x//y", "./x", "nul", "a/ "]),
+                       JSON | st.just({"sha256": "0" * 64, "bytes": 1}), max_size=4))
+def test_no_list_of_files_leads_out_of_the_store(files):
+    entry = en.sealed({"id": "x", "evidence": {"files": files}})
+    held = evidence.files_of(entry)
+    if not held:
+        return
+    root = os.path.abspath(os.path.join(os.sep, "store"))
+    for rel in held:
+        path = os.path.normpath(os.path.join(evidence.place(root, entry), *rel.split("/")))
+        assert path.startswith(evidence.place(root, entry) + os.sep)
+    assert set(evidence.wrong(root, entry)) >= set(held)
+
+
 # ---------------------------------------------------------------- the two files
 
 @given(ENTRIES)
@@ -285,7 +371,7 @@ def test_every_entry_has_its_row_and_no_text_breaks_the_table(entries):
     body = files["LEDGER.md"].split(render.HEAD)[1]
     rows = body.split("\n")[:-1]
     assert len(rows) == len(ledger)
-    assert all(len(re.findall(r"(?<!\\)(?:\\\\)*\|", r)) == 10 for r in rows)
+    assert all(len(re.findall(r"(?<!\\)(?:\\\\)*\|", r)) == 11 for r in rows)
 
 
 SECRET = "zq9secret"
@@ -295,7 +381,7 @@ SPOILED_JSON = st.recursive(SPOILED | st.integers(0, 9), lambda inner: st.lists(
 
 
 @given(st.lists(st.dictionaries(st.sampled_from(["at", "plugin", "kind", "repo", "pr", "commit", "area", "files", "counts", "verdict", "severity", "note", "data",
-                                                 "evidence", "session", "writer", "findings", "fixes", "planted", "attackers", "pass", "follow_up"]),
+                                                 "evidence", "session", "writer", "findings", "fixes", "planted", "attackers", "pass", "follow_up", "source", "corrects"]),
                                 SPOILED_JSON, max_size=8), max_size=3), st.sampled_from([*render.KINDS, None]))
 def test_no_text_that_somebody_wrote_reaches_the_summary(found, kind):
     held = [en.sealed(dict(e, id=f"{SECRET}{n}", **({"kind": kind} if kind else {}))) for n, e in enumerate(found)]

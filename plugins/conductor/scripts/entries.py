@@ -7,7 +7,7 @@ off, or changed by hand, no longer matches it: it stays in its file, is not read
 
 Entries are never changed or removed. Three things decide what a set of entries says:
   - An imported entry (one with "mapping") can have several versions under one id, when a later version of this plugin
-    reads the same event better, or the event's repository is found out later. chosen() picks one, the same everywhere.
+    reads the same event better, or the event's repository, or its run's files, are found later. chosen() picks one, the same everywhere.
   - Any other entry has one version. Two different ones under one id are a conflict: `verify` names it, and a pass with
     one covers nothing.
   - A correction names the entry it corrects ("corrects") and takes its place, or, with "void": true, only says that
@@ -127,7 +127,9 @@ def problems(entry):
     want("files", lambda v: isinstance(v, list) and all(text(f) for f in v), "a list of paths")
     want("counts", lambda v: isinstance(v, dict) and all(number(n) for n in v.values()), "numbers by name")
     want("cost_usd", lambda v: number(v) and v >= 0, "dollars")
-    for field in ("verdict", "severity", "evidence", "note", "corrects", "pass", "session"):
+    want("evidence", lambda v: isinstance(v, dict) and (isinstance(v.get("files"), dict) or text(v.get("none"))),
+         "the files it keeps, or why there are none")
+    for field in ("verdict", "severity", "note", "corrects", "pass", "session"):
         want(field, text, "text")
     want("void", lambda v: v is True, "true, or left out")
     if entry.get("void") and not entry.get("corrects"):
@@ -169,14 +171,15 @@ def imported(entry):
 
 def chosen(versions):
     """The version of one entry that readers use, whatever order they were found in: the newest reading of its event,
-    then one that knows the repository, then the last by its text."""
+    then one that keeps the run's files, then one that knows the repository, then the last by its text."""
     versions = list(versions)
     if len(versions) == 1:
         return versions[0]
 
     def rank(entry):
         m = entry.get("mapping")
-        return (m if isinstance(m, int) else 0, "repo" in entry, dumps(entry))
+        held = entry.get("evidence")
+        return (m if isinstance(m, int) else 0, isinstance(held, dict) and "files" in held, "repo" in entry, dumps(entry))
     return max(versions, key=rank)
 
 

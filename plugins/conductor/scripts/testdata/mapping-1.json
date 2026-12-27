@@ -39,7 +39,9 @@
       "model": "m"
      }
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000001.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000001",
     "kind": "review.run",
     "mapping": 1,
@@ -47,7 +49,8 @@
     "pr": 12,
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "d054892feeb1a8dc",
+    "source": "registry: events/2026/01/20260102T030405123456-00000001.json",
+    "sum": "77f51b15be887356",
     "v": 1,
     "writer": "registry"
    },
@@ -96,14 +99,17 @@
      "reason": "a test",
      "review": "20260102T030405123456-00000001"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000002.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000002",
     "kind": "review.exclude",
     "mapping": 1,
     "note": "a test",
     "plugin": "architect",
     "session": "s-1",
-    "sum": "8cdfb994de6136fa",
+    "source": "registry: events/2026/01/20260102T030405123456-00000002.json",
+    "sum": "7ea75127e1048b20",
     "v": 1,
     "void": true,
     "writer": "registry"
@@ -135,7 +141,9 @@
      "severity": "S1",
      "verdict": "confirmed"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000003.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "files": [
      "src/copy.py"
     ],
@@ -147,7 +155,8 @@
     "repo": "someone/thing",
     "session": "s-1",
     "severity": "S1",
-    "sum": "24cfa7ee92c47786",
+    "source": "registry: events/2026/01/20260102T030405123456-00000003.json",
+    "sum": "06270aa3a2bd126f",
     "v": 1,
     "verdict": "confirmed",
     "writer": "registry"
@@ -188,7 +197,9 @@
      "survived": 1,
      "target": "src/copy.py"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000004.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "files": [
      "src/copy.py"
     ],
@@ -199,7 +210,8 @@
     "pr": 12,
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "cd80f31bddc63ca0",
+    "source": "registry: events/2026/01/20260102T030405123456-00000004.json",
+    "sum": "641c7aac6bfd490f",
     "v": 1,
     "writer": "registry"
    },
@@ -242,7 +254,9 @@
      "repo": "someone/thing",
      "target": "src/a.py+src/b.py"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000005.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "files": [
      "src/a.py",
      "src/b.py"
@@ -253,7 +267,8 @@
     "plugin": "fuzz",
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "e4c2c4511ef4e4ae",
+    "source": "registry: events/2026/01/20260102T030405123456-00000005.json",
+    "sum": "9785d9afa58639fd",
     "v": 1,
     "writer": "registry"
    },
@@ -292,14 +307,17 @@
      "repo": null,
      "sig": "x"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000006.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000006",
     "kind": "loop.detected",
     "mapping": 1,
     "plugin": "loopguard",
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "50c019e0c36c3962",
+    "source": "registry: events/2026/01/20260102T030405123456-00000006.json",
+    "sum": "e0b1e2d5c8d145bb",
     "v": 1,
     "writer": "registry"
    },
@@ -333,14 +351,17 @@
      "repo": "someone/thing",
      "sig": "x"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000007.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000007",
     "kind": "loop.cleared",
     "mapping": 1,
     "plugin": "loopguard",
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "0f1a80d63cf66e70",
+    "source": "registry: events/2026/01/20260102T030405123456-00000007.json",
+    "sum": "96e7807bec56b9ce",
     "v": 1,
     "writer": "registry"
    },
@@ -375,14 +396,17 @@
      "technique": "redteam",
      "usd": 12.5
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000008.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000008",
     "kind": "cost.run",
     "mapping": 1,
     "plugin": "agentops",
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "39ef0c065f8b5711",
+    "source": "registry: events/2026/01/20260102T030405123456-00000008.json",
+    "sum": "115575e51807f34a",
     "v": 1,
     "writer": "registry"
    },
@@ -409,7 +433,9 @@
      "source": "redteam",
      "url": "https://github.com/someone/thing/pull/13"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000009.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000009",
     "kind": "pr.opened",
     "mapping": 1,
@@ -417,7 +443,8 @@
     "pr": 13,
     "repo": "someone/thing",
     "session": "s-1",
-    "sum": "a8ebfae9509d1b98",
+    "source": "registry: events/2026/01/20260102T030405123456-00000009.json",
+    "sum": "fd883b518c58ee31",
     "v": 1,
     "writer": "registry"
    },
@@ -441,14 +468,17 @@
      "repo": "someone/thing",
      "source": "session"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-00000000.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-00000000",
     "kind": "pr.merged",
     "mapping": 1,
     "plugin": "agentops",
     "pr": 13,
     "repo": "someone/thing",
-    "sum": "ab63a2b4d5956eb5",
+    "source": "registry: events/2026/01/20260102T030405123456-00000000.json",
+    "sum": "5462fc7151cdf51c",
     "v": 1,
     "writer": "registry"
    },
@@ -482,13 +512,16 @@
      ],
      "reviews": 3
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-0000000a.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-0000000a",
     "kind": "review.retro",
     "mapping": 1,
     "plugin": "architect",
     "session": "s-1",
-    "sum": "9d1c94a8990002d2",
+    "source": "registry: events/2026/01/20260102T030405123456-0000000a.json",
+    "sum": "c22fc25127d05451",
     "v": 1,
     "writer": "registry"
    },
@@ -524,13 +557,16 @@
      ],
      "other": "x"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-0000000b.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-0000000b",
     "kind": "compare.run",
     "mapping": 1,
     "plugin": "architect",
     "session": "s-1",
-    "sum": "b74c2a72501f2531",
+    "source": "registry: events/2026/01/20260102T030405123456-0000000b.json",
+    "sum": "f1a3a3e730076206",
     "v": 1,
     "writer": "registry"
    },
@@ -561,13 +597,16 @@
      "count": 2,
      "words": "x"
     },
-    "evidence": "registry: events/2026/01/20260102T030405123456-0000000c.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-0000000c",
     "kind": "something.new",
     "mapping": 1,
     "plugin": "agentops",
     "session": "s-1",
-    "sum": "451b3408b7362e3d",
+    "source": "registry: events/2026/01/20260102T030405123456-0000000c.json",
+    "sum": "190d6c9426e7573c",
     "v": 1,
     "writer": "registry"
    },
@@ -591,13 +630,16 @@
      "an",
      "object"
     ],
-    "evidence": "registry: events/2026/01/20260102T030405123456-0000000d.json",
+    "evidence": {
+     "none": "the event names no folder"
+    },
     "id": "agentops:20260102T030405123456-0000000d",
     "kind": "something.new",
     "mapping": 1,
     "plugin": "agentops",
     "session": "s-1",
-    "sum": "1b06d377a6fc2a06",
+    "source": "registry: events/2026/01/20260102T030405123456-0000000d.json",
+    "sum": "401b8bd6792e377c",
     "v": 1,
     "writer": "registry"
    },
