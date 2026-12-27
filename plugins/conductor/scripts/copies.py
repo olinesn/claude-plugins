@@ -189,7 +189,7 @@ class FolderCopy:
         tree = in_git(self.path)
         if tree:
             raise NotReached(f"{self.path} is inside a git working tree ({tree}), and the ledger must never be committed or "
-                             "pushed: keep it in a folder outside")
+                             "pushed: keep it in a folder outside" + (" ($CONDUCTOR_HOME sets one)" if self.own else ""))
 
     def marker(self):
         with open(os.path.join(self.path, MARKER), encoding="utf-8") as f:
