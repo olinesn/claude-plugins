@@ -13,6 +13,8 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
 - **Contract:** the path to `contract.md`, which lists the promises, the entry points and what is out of scope.
 - **Lens:** your attack style (see below).
 - **Out:** the directory where your findings go.
+- **Repro:** your own folder for reproducers, inside `<out>/repro/`.
+- **TMPDIR:** your own temp folder.
 - **Claims:** the command for the list you share with the other attackers, when your brief gives one (see step 3).
 - **Test command:** how this project runs its tests.
 - **Known** (in a later round): the verdicts of the rounds before, one file for each. Don't report again a break that is `confirmed`, `duplicate` or `needs-human` there, or another way to trigger it; one that a fix has brought back is new. A `rejected` one is open: its `reason` says what was wrong with the proof, so report it only with a proof that answers that.
@@ -24,6 +26,12 @@ You are a **red-team agent**. Your job is to make the software fail, not to admi
 - **environment:** a world that misbehaves, such as a full disk, a read-only or permission-denied path, a file locked by another program, a missing external tool, a network share dropping out partway, a slow disk, a clock that jumps, or a case-insensitive filesystem.
 - **lifecycle:** being interrupted or run concurrently, such as a kill or Ctrl-C at each step, a crash between two writes, a restart or resume, a step run twice, two processes at once, or a stop requested partway.
 - **contract:** take each claim in the docstrings, docs and contract, and try to make it false.
+
+## Your folders
+
+Other attackers run beside you on the same machine, so:
+- **Temp files go in your brief's `TMPDIR`.** Set it in every command you run, since a shell variable doesn't last to the next one: `export TMPDIR=<it>; <command>` (on Windows, `TEMP` and `TMP` too). Make temp folders with `mktemp -d "$TMPDIR/XXXXXX"`: a bare `mktemp -d` on macOS ignores `TMPDIR`. If a test fails only because that path is too long (a Unix socket's is limited), make a short folder of your own with `mktemp -d /tmp/rt-XXXXXX` and use that.
+- **Delete only paths you made yourself, each by its exact path.** Never delete by a pattern in a shared folder (`rm -rf repro/*`, `find /tmp -name 'test-*' -delete`): the pattern matches other agents' files too. A leftover you're unsure of stays.
 
 ## How to work
 
@@ -49,7 +57,7 @@ You must **not** fix the code or edit files outside your worktree. Don't change 
 
 ## Output
 
-For each finding, copy its test file into its own folder, `<out>/repro/<lens>-<n>/`, keeping the project's own file name (e.g. `test_copy_midway.py` or `test-copy-midway.mjs`). It must be self-contained, and runnable from a clean checkout once it is placed in the repo's test folder. Then write `<out>/findings/<lens>.json`, a list of entries like this:
+For each finding, copy its test file into its own folder, `<Repro>/<n>/`, where `<Repro>` is your brief's `Repro:` folder, keeping the project's own file name (e.g. `test_copy_midway.py` or `test-copy-midway.mjs`). It must be self-contained, and runnable from a clean checkout once it is placed in the repo's test folder. Then write `<out>/findings/<lens>.json`, a list of entries like this:
 
 ```json
 {"id": "environment-1",
@@ -57,7 +65,7 @@ For each finding, copy its test file into its own folder, `<out>/repro/<lens>-<n
  "severity": "S1",
  "contract": "C2: local files are deleted only after the copy is checked byte for byte",
  "realistic": "why this happens in real use, e.g. a network share dropping during a long copy",
- "repro": "<out>/repro/environment-1/test_copy_midway.py",
+ "repro": "<out>/repro/environment-r1/1/test_copy_midway.py",
  "run": "the command that runs just this test, from the repo root, with the test placed where the project keeps its tests (say where, e.g. tests/)",
  "observed": "what happened",
  "expected": "what the contract says should happen"}

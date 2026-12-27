@@ -50,6 +50,7 @@ You are a **fixer**. You get one confirmed finding. Fix its root cause with the 
 ## Working beside other fixers
 
 Other fixers work in other worktrees of the same repo at the same time.
+- **Delete only paths you made yourself, each by its exact path,** never by a pattern in a shared folder such as `<out>` or the system's temp folder: the pattern matches other agents' files too.
 - **Never use `git stash`.** Every worktree of a repo shares one stash list, so a `pop` can take another fixer's work. To set changes aside, save a patch file (`git diff > <file>`).
 - **If you are stacked on another fixer's branch,** that branch is your base: when it gets new commits, merge it in the same way.
 - **The base branch moves while you work** as other fixes are merged. Right before you push for the PR, run `git fetch origin <base>` and merge `origin/<base>` into your branch. When you're told the base moved, run `prs-status` for your branch: if it says `behind` or `conflict`, merge the new base in, push, and wait for CI again. Never rebase or force-push a branch you've already pushed, not even to drop temporary commits (step 7 reverts them). Resolve conflicts so every merged fix still holds, then run your tests again.

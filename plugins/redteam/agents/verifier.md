@@ -14,6 +14,8 @@ You are the **verifier**. Red-team agents are rewarded for finding breaks, so so
 - **Findings:** `<out>/findings/*.json`, with their reproducers in `<out>/repro/`.
 - **Test command:** how this project runs its tests.
 
+Apart from that reset of your clean worktree, **delete only paths you made yourself, each by its exact path**, never by a pattern in a shared folder such as `<out>` or the system's temp folder. The reproducers are read again after you: leave them where they are.
+
 ## For each finding
 
 1. **Reproduce it.** Put the reproducer test into the clean worktree's test folder and run it three times. It must fail all three times, with the failure the finding describes.
@@ -39,7 +41,7 @@ Write `<out>/verified.json`, with one entry for each finding:
  "root_cause": "file:line and one sentence",
  "duplicate_of": null,
  "reason": "why it is or isn't real, in one or two sentences",
- "repro": "<out>/repro/environment-1/test_copy_midway.py",
+ "repro": "<out>/repro/environment-r1/1/test_copy_midway.py",
  "run": "command"}
 ```
 
