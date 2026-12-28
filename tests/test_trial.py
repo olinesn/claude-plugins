@@ -368,10 +368,11 @@ if re.search(r"check_\\w+|ssh", command):
     def test_tests_that_the_judge_cannot_see(self):
         for command in ("dev/ci-local.sh python3", "cd x && bash dev/trial-merge.sh 1 2", "python3 /p/mutate.py run --out o",
                         '"/v/bin/python" "/p/mutate.py" baseline --root .', "A=1 python3 fuzz.py explore --minutes 1",
+                        "S=/p; M=$S/mutate.py\npython3 $M run --out o", 'MUT="python3 /p/mutate.py"; ${MUT} run', 'F=/p/fuzz.py; python "$F" check',
                         "~/sleap-bench/rig.sh run --log-dir l me t -- make", "for i in 1 2; do python3 fuzz.py check; done"):
             with self.subTest(command):
                 self.assertEqual(trial_rig.judge({"tool_name": "Bash", "tool_input": {"command": command}})[0], "lock")
-        for command in ("cat dev/ci-local.sh", "python3 /p/mutate.py report --out o", "grep -n run mutate.py", "git log -- fuzz.py",
+        for command in ("cat dev/ci-local.sh", "python3 /p/mutate.py report --out o", "grep -n run mutate.py", "git log -- fuzz.py", "M=mutate.py; cat $M; ls $N run",
                         "~/sleap-bench/rig.sh status", "ls; head -3 dev/trial-merge.sh"):
             with self.subTest(command):
                 self.assertIsNone(trial_rig.judge({"tool_name": "Bash", "tool_input": {"command": command}})[0])

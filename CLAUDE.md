@@ -41,7 +41,8 @@
 
 ## Trials: a series of headless agents that are scored
 
-- **A series doesn't take the rig lock; each test in it does.** Agents mostly think, and in the week of 21 December series that ran inside one `rig.sh run` held the Mac for 5.8 to 8.2 of its 25.5 locked hours, one of them for 70 minutes, with others in line behind it.
+- **A series doesn't take the rig lock; each test in it does.** In the week of 21 December series that ran inside one `rig.sh run` held the Mac for 5.8 to 8.2 of its 25.5 locked hours, one of them for 70 minutes, with others in line behind it.
+- **It helps when agents think more than they test.** Tests that ran side by side now run one at a time, and before each the rig waits for a quiet Mac (10 s on average). Six series of 27 and 28 December held the lock for 281 minutes; their own records put this way at 175 to 314. Read the two figures at the end of a run: how long it held the lock, and how long one hold would have been. A series takes much longer too: on 28 December three agents with under a minute of work each took 50 minutes, nearly all of it in line.
 - **Run it with `dev/trial.py SERIES.json --out DIR --owner <session name> --stop-at <dollars>`,** started without `rig.sh run`; its docstring has the file's form. It sends each test, build or CI-like run, an agent's or the scoring's, to the lock by itself, and stops an agent's clock while it waits. A harness of your own imports `Series` from it and calls `agent()`.
 - **Don't tell agents that the run holds the lock.** Do tell them to put several tests into one command: each command waits in line by itself.
 - **A series about timing** gets `--hold-rig`: the whole of it runs inside one `rig.sh run`.

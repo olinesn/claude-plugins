@@ -45,11 +45,17 @@ START_S = 60  # how long the lock waits for a command that has it to start (the 
 POLL = 0.1
 
 
+def spelled_out(command):
+    """The command with the variables it sets itself filled in: `M=/p/mutate.py; python3 $M run`."""
+    values = {n: v.strip("\"'") for n, v in re.findall(r"(?:^|[\s;&(])(\w+)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)", command)}
+    return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: values.get(m.group(1) or m.group(2), m.group(0)), command)
+
+
 def judge(call):
     """(what to do with a Bash call: "lock", "deny" or None; the text for a deny)."""
     given = call.get("tool_input") or {}
     command = str(given.get("command") or "")
-    if MORE.search(command):
+    if MORE.search(command) or MORE.search(spelled_out(command)):
         return "lock", ""
     if sys.platform == "darwin" and os.path.isfile(JUDGE):
         asked = dict(call, tool_input=dict(given, command=MARKER.sub("#", command)))

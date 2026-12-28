@@ -9,6 +9,10 @@ starts it or the scoring does, waits in line for the lock (`~/sleap-bench/rig.sh
 dev/trial_rig.py says how, and what counts as one. A series that held the lock from start to finish kept it while its
 agents were thinking (27 and 28 December 2026: one held it for 70 minutes).
 
+This shortens the hold only when agents think more than they test. Their tests no longer run side by side, and before each
+rig.py waits, with the lock in hand, for the machine to be quiet (2 to 36 s, 10 on average, on 28 December). Three agents that
+hardly thought held it for 129 s in 8 runs, where one hold would have been about 39 s. The last lines give both figures.
+
 SERIES.json is {"defaults": {...}, "agents": [{...}, ...]}. An agent has the defaults' values and its own:
     name          its folder's name in DIR; letters, digits, _, . and -
     prompt        what it is asked
