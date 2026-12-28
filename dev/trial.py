@@ -41,6 +41,9 @@ result.json says how many waits were that long. An agent that waits past --max-w
 that the test didn't run, and its run counts as failed.
 
 --hold-rig is for a series about timing: the whole of it runs inside one `rig.sh run`, and nothing in it waits again.
+Without it, take no times from a test: other work goes on between a series' tests, and a run's verdict can be wrong. Its
+test is known as the job's by RIG_JOB alone, which macOS hides for its own programs, so their load counts as somebody
+else's (four busy `yes` gave RIG_CONTAMINATED, four busy Pythons RIG_CLEAN).
 --stop-at starts no agent whose budget, with what is spent and what the running ones may still spend, passes that sum.
 
 Ask agents for few test runs, several tests in one command: each waits in line by itself. Prints a line per agent, then
