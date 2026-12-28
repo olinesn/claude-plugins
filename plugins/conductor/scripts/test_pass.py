@@ -144,7 +144,7 @@ class DecideTest(Repo):
         self.assertEqual(self.decide(expect="needed")["by_list"], ["docs/how.md", "src/show.py"])
 
     def test_how_a_list_may_be_written(self):
-        text = "\ufeff# moves recordings\r\n\r\n  ./src/copy.py   # the copy step\r\nsrc/cl?ck/*\r\nsrc/[x].py\nsrc/gone.py\r\n"
+        text = "\ufeff# moves recordings\r\n\r\n  ./src/copy.py   # the copy step\r\n/src/cl?ck/*\r\nsrc/[x].py\nsrc/gone.py\r\n"
         self.on_main({LIST: text, "src/[x].py": "x\n", "src/x.py": "x\n"})
         self.git("reset", "-q", "--hard", "main")
         self.commit({n: "changed\n" for n in ("src/copy.py", "src/clock/tick.py", "src/[x].py", "src/x.py")})
@@ -187,6 +187,20 @@ class DecideTest(Repo):
         self.commit({"src/copy.py": "y\n"})
         self.decide(expect=2)
         self.assertIn("no commit in common", self.said)
+
+    def test_a_base_that_holds_the_change_already_is_no_answer(self):
+        """Its own branch, say, once that was pushed: nothing would seem to have changed."""
+        self.commit({"src/copy.py": "x\n"})
+        for base in ("work", "HEAD"):
+            self.decide(base=base, expect=2)
+            self.assertIn("holds", self.said)
+
+    def test_what_is_not_committed_is_named(self):
+        self.commit({"src/show.py": "x\n"})
+        self.assertEqual(self.decide(expect="not needed")["notes"], [])
+        self.write("repo/src/copy.py", "x\n")
+        self.assertEqual(self.decide(expect="not needed")["notes"], ["there are changes that aren't committed, and they aren't counted here"])
+        self.assertEqual(self.decide("--head", "HEAD~1", base="work", expect=2), None)
 
     def test_a_list_that_cannot_be_read_is_not_an_empty_one(self):
         self.commit({"src/copy.py": "x\n"})

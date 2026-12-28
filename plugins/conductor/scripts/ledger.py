@@ -377,8 +377,6 @@ def held_files(base, commit, scope=None):
     try:
         top = decide.top_of(os.getcwd())
         held = decide.held(top, base, commit, scope)
-        if held["base"] == commit:
-            raise Trouble(f"not recorded: {base} holds {commit[:12]} already, so there is nothing of the pull request's own to answer for")
         return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
     except decide.CantTell as e:
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None

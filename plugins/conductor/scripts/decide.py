@@ -29,6 +29,7 @@ Exit 0 when nothing here asks for a pass, 1 when one is needed, 2 when it can't 
 given, writes nothing, and asks no network for anything.
 """
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -58,7 +59,7 @@ class CantTell(Exception):
 # ---------------------------------------------------------------- git
 
 def git(top, *args):
-    env = dict(git_env(), GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1", LC_ALL="C")
+    env = dict(git_env(), GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
     try:
         r = subprocess.run(["git", "-C", top, *args], capture_output=True, timeout=120, env=env)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -137,6 +138,8 @@ def change(folder, base, head):
     top = top_of(folder)
     tip, head = commit_of(top, base), commit_of(top, head)
     start = parted(top, tip, head)
+    if start == head:  # such as the change's own branch, given as the base by mistake
+        raise CantTell(f"{base} holds {head[:12]} already, so there is nothing of the change's own to look at: is that the base?")
     return Change(top, start, tip, head, changed_files(top, start, head))
 
 
@@ -165,7 +168,7 @@ def patterns_in(data, name):
     for line in re.split(r"\r\n|\r|\n", text):
         line = re.sub(r"(^|\s)#.*", "", line).strip()
         if line:
-            out.append(line[2:] if line.startswith("./") else line)
+            out.append(re.sub(r"\A\.?/", "", line))
     return out
 
 
@@ -355,6 +358,9 @@ def decide(folder, base, head, list_file=None, description=None, since=None):
     else:
         patterns = list_at(c.top, c.tip)
     on_list, new_files, asked, files, notes = by_list(c, patterns), by_new_file(c), by_asking(c, patterns), c.files, []
+    with contextlib.suppress(CantTell):  # a bare repository has no files of its own to look at
+        if c.head == commit_of(c.top, "HEAD") and git(c.top, "status", "--porcelain", "--no-renames"):
+            notes.append("there are changes that aren't committed, and they aren't counted here")
     if since:
         was = change(c.top, base, since)
         files = changed_files(c.top, was.head, c.head)
