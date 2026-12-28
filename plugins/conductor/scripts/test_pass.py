@@ -457,6 +457,81 @@ class CoverageTest(Repo):
         self.run_ledger("correct", first, "--void", "--note", "another repository's", "--offline")
         self.assertIn("it attacked only what changed since " + attacked[:12], self.covered("HEAD", False))
 
+    def later_pass(self, first, base, unattacked):
+        """A pass on what changed after `first` is refused, for a file that neither it nor the pass before attacked. A
+        whole one isn't."""
+        self.commit({"src/copy.py": "x\ny\n"})
+        self.assertIn(unattacked, self.covered("HEAD", False, "--base", base))
+        d = self.decide("--since", first, base=base)
+        self.assertNotIn(unattacked, d["by_list"] + d["by_new_file"])
+        given = ["pass-open", "--pr", "7", "--commit", "HEAD", "--base", base, "--size", "small", "--attacker", "all:opus", "--findings",
+                 self.write("found.json", "[]"), "--offline"]
+        self.run_ledger(*given, "--since", first, expect=2)
+        self.assertIn(f"doesn't answer for {unattacked}", self.said)
+        self.complete(self.run_ledger(*given).strip())
+        self.covered("HEAD", True, "--base", base)
+
+    def test_a_later_pass_and_a_file_that_the_base_listed_after_the_earlier_one(self):
+        """lifecycle-1: check said covered, and nobody had attacked src/show.py."""
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print('never attacked')\n"})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/clock/*\nsrc/show.py\n"})
+        self.later_pass(first, "main", "src/show.py")
+
+    def test_a_later_pass_on_a_pull_request_that_goes_into_another_branch_now(self):
+        self.git("checkout", "-q", "-b", "below")
+        self.commit({"src/clock/tick.py": "never attacked\n"})
+        self.git("checkout", "-q", "-B", "work")
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open(base="below"))
+        self.later_pass(first, "main", "src/clock/tick.py")
+
+    def test_a_later_pass_when_the_list_grows_while_it_runs(self):
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print('never attacked')\n"})
+        self.complete(self.open())
+        self.commit({"src/copy.py": "x\ny\n"})
+        name = self.open("--since", first)
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n"})
+        self.complete(name)
+        self.assertIn("doesn't answer for src/show.py", self.covered("HEAD", False))
+
+    def test_later_passes_and_what_they_attacked_themselves(self):
+        """A file that is new on the list, and one that a fix made, count as attacked when they changed after the earlier pass."""
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print(1)\n", "tool.py": "x\n"})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n"})
+        second = self.commit({"src/show.py": "print(2)\n"})
+        name = self.open("--since", first, findings=[FAULT])
+        self.assertEqual(self.own_entries().get(name)["held"]["left"], {"since": first, "files": ["src/copy.py", "tool.py"]})
+        third = self.commit({"made.py": "x\n"})
+        self.complete(name, "--fix", "contract-1=" + third, *self.none())
+        self.covered(third, True)
+        self.covered(second, False)
+        self.commit({"tool.py": "y\n"})
+        self.complete(self.open("--since", third))  # it leaves made.py and src/show.py to the second, and src/copy.py to the first
+        self.covered("HEAD", True)
+
+    def test_a_later_pass_has_to_say_what_it_left_out(self):
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        second = self.commit({"src/copy.py": "y\n"})
+        self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--since", first, "--size", "small", "--attacker", "all", "--findings",
+                        self.write("found.json", "[]"), "--offline", expect=2)
+        self.assertIn("--since needs --base", self.said)
+        self.commit({"src/clock/tick.py": "v\n"})
+        name = self.open("--since", first)
+        self.complete(name)
+        self.covered("HEAD", True)
+        held = dict(self.own_entries().get(name)["held"])
+        for left in (None, [], {"since": second, "files": []}, {"since": first}, {"since": first, "files": [1]}):
+            self.run_ledger("correct", name, "--set-file", self.write("c.json", json.dumps({"held": dict(held, left=left)})), "--note", "n",
+                            "--offline", expect=2)
+        # once the commit it attacked from is corrected, the completed entry goes by the wrong one
+        change = self.write("c.json", json.dumps({"since": second}))
+        again = self.run_ledger("correct", name, "--set-file", change, "--note", "n", "--offline").strip()
+        self.assertEqual(self.own_entries().get(again)["held"]["left"], {"since": second, "files": ["src/copy.py"]})
+        self.assertIn("doesn't say which of its files that leaves out", self.covered("HEAD", False))
+
     def test_what_cannot_be_looked_up_is_a_no(self):
         self.commit({"src/copy.py": "x\n"})
         self.complete(self.open())

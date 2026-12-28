@@ -12,7 +12,8 @@ merge from the base that leaves them alone changes nothing. An entry without "he
 its final commit alone.
 
 A change made after a pass gets a pass of its own, on that change only. Its opening says so ("since": the commit it
-attacked from), and it counts as long as another completed pass covers that commit.
+attacked from), and it counts as long as another completed pass covers that commit and answers for each held file that
+is still what it was there ("left", in "held", with that commit): this one didn't attack those.
 """
 from entries import COMMIT, REPO, problems
 
@@ -54,6 +55,14 @@ def held_files(entry):
     return held["files"] if all(isinstance(v, str) and v for v in held["files"].values()) else None
 
 
+def left_alone(entry, since):
+    """The held files that are the same as at since, the commit a pass attacked from; or None when the entry doesn't say."""
+    left = entry["held"].get("left") if held_files(entry) is not None else None
+    if not (isinstance(left, dict) and left.get("since") == since and isinstance(left.get("files"), list)):
+        return None
+    return left["files"] if all(isinstance(p, str) for p in left["files"]) else None
+
+
 def finding_problems(findings, seen):
     """What is wrong with a list of findings, one line each. seen holds the ids that are taken, and gets these."""
     out = []
@@ -85,6 +94,8 @@ def opening_problems(entry):
         return out + ["findings should be a list, empty when the attack found nothing"]
     if entry.get("since") is not None and not (isinstance(entry["since"], str) and COMMIT.match(entry["since"])):
         out.append("since should be the full id of a commit")
+    elif entry.get("since") is not None and entry.get("held") is not None and left_alone(entry, entry["since"]) is None:
+        out.append("held doesn't say which files are the same as at the commit it attacked from")
     if entry.get("held") is not None and held_files(entry) is None:
         out.append("held doesn't say which files the pass answers for")
     return out + finding_problems(findings, set())
@@ -269,16 +280,19 @@ def rests_on(ledger, done, commit_covered):
     """Why what this pass left out isn't covered by another one, or None: it attacked the whole change, or it is."""
     for o in standing_openings(ledger, done["pass"]):
         if o.get("since"):
-            covered, why = commit_covered(o["since"])
+            left = left_alone(done, o["since"])
+            if left is None:
+                return f"it attacked only what changed since {o['since'][:12]}, and doesn't say which of its files that leaves out"
+            covered, why = commit_covered(o["since"], left)
             if not covered:
                 return f"it attacked only what changed since {o['since'][:12]}, and {why[0]}"
     return None
 
 
-def check(ledger, repo, pr, commit, seen=None, without=()):
+def check(ledger, repo, pr, commit, seen=None, without=(), holding=()):
     """(whether a completed pass covers this commit of this pull request, why or why not: one line each). seen looks up
     files in the repository (see apart); without it, only what the entries themselves say counts. without: passes that
-    are left out, since one can't rest on itself."""
+    are left out, since one can't rest on itself. holding: files that the pass has to answer for."""
     if not (isinstance(repo, str) and REPO.match(repo)):
         raise ValueError(f"{repo!r} isn't owner/name")
     if not whole(pr) or pr <= 0:
@@ -300,9 +314,14 @@ def check(ledger, repo, pr, commit, seen=None, without=()):
             said += [f"the pass {e.get('pass')}, completed at {final}, doesn't count: {w}" for w in wrong]
             continue
         differ = apart(ledger, e, commit, seen)
-        rest = None if differ else rests_on(ledger, e, lambda c, e=e: check(ledger, repo, pr, c, seen, (*without, ledger.root(e["pass"]))))
+        rest = None if differ else rests_on(ledger, e, lambda c, left, e=e: check(ledger, repo, pr, c, seen, (*without, ledger.root(e["pass"])), left))
         if rest:
             said.append(f"the completed pass {e['pass']} covers {final} only with an earlier one: {rest}")
+            continue
+        lacks = sorted(set(holding) - set(held_files(e) or ()))
+        if not differ and lacks:
+            said.append(f"the completed pass {e['pass']} doesn't answer for {', '.join(lacks[:8])}"
+                        + (f" and {len(lacks) - 8} more" if len(lacks) > 8 else "") + ": no pass attacked that")
             continue
         if not differ:
             same = "" if commit == e["commit"] else "; the files it answers for are the same at both"

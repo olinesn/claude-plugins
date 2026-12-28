@@ -371,12 +371,16 @@ def read_json(path):
         raise Trouble(f"{path} can't be read: {type(e).__name__}: {e}") from None
 
 
-def held_files(base, commit, scope=None):
+def held_files(base, commit, scope=None, since=None):
     """What a pass answers for at a commit, looked up in this folder's checkout. The base is kept by its full name, which
-    stays the same branch; a name such as HEAD~3 would be another commit later, so then the commit itself is kept."""
+    stays the same branch; a name such as HEAD~3 would be another commit later, so then the commit itself is kept. since:
+    the commit that the pass attacked from; the files that are the same there are kept too."""
     try:
         top = decide.top_of(os.getcwd())
         held = decide.held(top, base, commit, scope)
+        if since:
+            then = decide.states(top, decide.commit_of(top, since), held["files"])
+            held["left"] = {"since": since, "files": [p for p, what in held["files"].items() if then[p] == what]}
         return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
     except decide.CantTell as e:
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
@@ -629,12 +633,14 @@ def cmd_pass_open(a):
         raise Trouble(f"{a.findings} should hold a list of findings: an empty list, [], when the attack found nothing")
     findings = without_folder(findings, a.evidence or [])
     commit = full_commit(a.commit, os.getcwd())
-    held = held_files(a.base, commit) if a.base else None
+    since = full_commit(a.since, os.getcwd()) if a.since else None
+    if since and not a.base:
+        raise Trouble("--since needs --base: without it, nothing says which files the pass answers for and didn't attack")
+    held = held_files(a.base, commit, since=since) if a.base else None
     if not held:
         say("no --base given, so this pass will cover its final commit and no other")
     elif not held["files"]:
         say("the change has no file on the list and no program file, so this pass will cover its final commit and no other")
-    since = full_commit(a.since, os.getcwd()) if a.since else None
     attackers = []
     for text in a.attacker:
         lens, _, model = text.partition(":")
@@ -647,8 +653,9 @@ def cmd_pass_open(a):
         entry = new_entry(writer, taken, "conductor", passes.OPENED, **fields)
         refuse(passes.opening_problems(entry))
         if since:
-            covered, why = passes.check(everything, repo, pr, since, seen_here(a.base))
-            refuse([] if covered else [f"--since names {since[:12]}, which no completed pass covers", *why])
+            covered, why = passes.check(everything, repo, pr, since, seen_here(a.base), holding=held["left"]["files"])
+            refuse([] if covered else [f"--since names {since[:12]}, which no completed pass covers for each file that this one leaves out: "
+                                       "attack the whole change, without --since", *why])
         entry = sealed(dict(entry, counts=passes.opening_counts(dict(entry, findings=findings))))
         return same(everything, entry) or entry
     return record(make, a.offline, a.evidence)
@@ -691,7 +698,7 @@ def cmd_pass_complete(a):
             "pass": everything.root(a.id), "repo": opening["repo"], "pr": opening["pr"], "area": opening.get("area"),
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
-            "held": held_files(a.base or was["ref"], final, was["scope"]) if was else None,
+            "held": held_files(a.base or was["ref"], final, was["scope"], opening.get("since")) if was else None,
             "fix_attack": None if second is None else {"findings": second}})
         refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
@@ -771,9 +778,12 @@ def cmd_correct(a):
             # it keeps the day of what it describes; "recorded" is when it was put right
             said.update(at=said.get("at") or stamp(now()), recorded=stamp(now()), corrects=a.id, note=a.note,
                         evidence={"none": f"see the entry it corrects, {a.id}"})
-            if passes.held_files(wrong) is not None and "held" not in change and said.get("commit") != wrong.get("commit"):
+            moved = said.get("commit") != wrong.get("commit") or said.get("since") != wrong.get("since")
+            if passes.held_files(wrong) is not None and "held" not in change and moved:
                 held = wrong["held"]  # they were looked up at the commit that was wrong
-                said["held"] = held_files(held["ref"], full_commit(str(said.get("commit")), os.getcwd()), held["scope"])
+                since = said.get("since") if wrong.get("kind") == passes.OPENED else (held.get("left") or {}).get("since")
+                said["held"] = held_files(held["ref"], full_commit(str(said.get("commit")), os.getcwd()), held["scope"],
+                                          full_commit(str(since), os.getcwd()) if since else None)
             entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))
