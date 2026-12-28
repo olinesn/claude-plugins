@@ -2,7 +2,9 @@
 
 Run: python -m pytest -q -p no:cacheprovider tests/test_conductor_pass_properties.py
 """
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +48,66 @@ def test_a_list_reads_the_same_however_an_editor_saved_it(lines, end, mark, befo
     assert decide.patterns_in(data.encode("utf-8"), "x") == [line for line in lines if line.strip() and not line.startswith("#")]
 
 
+NAMES = st.lists(st.sampled_from(["a", "b", " ", "#", "ü", "日", "*", "[", "/", ".", "\\", "\u2028", "\x0c"]), min_size=1, max_size=6).map("".join).filter(
+    lambda name: name == name.strip() and name[0] not in "#./" and not re.search(r"\s#", name))
+
+
+@given(st.lists(NAMES, max_size=5), st.sampled_from(["\n", "\r\n", "\r"]), st.booleans())
+def test_a_list_holds_the_names_written_in_it(names, end, last):
+    """A "#" inside a name is part of it: cut there, the file would be off the list without a word."""
+    assert decide.patterns_in((end.join(names) + (end if last else "")).encode("utf-8"), "x") == names
+
+
+FOLDERS = st.lists(st.sampled_from(["src", "clock", ".github", "vendor", "third_party", "tests", "test", "docs", "doc", "e2e", "testdata", "latest", "attest", "my docs", "testing"]), max_size=3)
+FILE = st.sampled_from(["copy.py", "tool.PY", "ü.sh", "a.bat", "rig.ino", "io.h", "contest.py", "latest.py", "test.py", "protest_x.py", "data.bin", "Makefile",
+                        "test_x.py", "test-rig.ino", "x_test.py", "x.test.mjs", "conftest.py", "notes.md", "why.rst", "why.txt", "rig.json", "pins.csv", "__init__.py"])
+PATHS = st.builds(lambda folders, name: "/".join([*folders, name]), FOLDERS, FILE)
+
+
+def is_test_or_doc(path):
+    *folders, name = path.split("/")
+    stem, ext = os.path.splitext(name)
+    return (bool({"test", "tests", "e2e", "testdata", "doc", "docs"} & set(folders)) or name.startswith(("test_", "test-")) or name == "conftest.py"
+            or stem.endswith(("_test", "-test", ".test")) or ext in (".md", ".rst"))
+
+
+@st.composite
+def patterns_for(draw, path):
+    """A pattern that has something to do with a path: the path itself, a folder it is in, or with some of it as "*" or "?"."""
+    cut = sorted((draw(st.integers(0, len(path))), draw(st.integers(0, len(path)))))
+    return draw(st.sampled_from([path, path[:path.rfind("/") + 1] or path, path[:path.find("/") + 1] or path, path[:cut[0]] + "*" + path[cut[1]:],
+                                 path[:cut[0]] + "?" + path[cut[0] + 1:], "*" + path, path[:cut[1]], path + "x"]))
+
+
+@given(st.data(), PATHS, st.lists(PATHS, max_size=2))
+def test_a_wide_pattern_leaves_out_tests_and_docs_and_a_full_name_never(data, path, others):
+    patterns = [data.draw(patterns_for(p)) for p in [path, *others]]
+    hit = [p for p in patterns if plainly(p + "*" if p.endswith("/") else p, path)]
+    assert decide.listed(patterns, path) == any(not set(p) & set("*?") and not p.endswith("/") or not is_test_or_doc(path) for p in hit)
+
+
+@given(PATHS)
+def test_a_program_file_is_one_by_its_extension_outside_tests_and_docs(path):
+    code = os.path.splitext(path)[1].lower() in (".py", ".sh", ".bat", ".ino", ".h", ".mjs")
+    assert decide.is_program(path) == (code and not is_test_or_doc(path) and not path.endswith("__init__.py"))
+
+
+SIZES = st.integers(0, 3) | st.sampled_from([24, 25, 26, 49, 50, 51]) | st.none()
+
+
+@given(st.lists(st.tuples(st.sampled_from(["a.py", "b.bin", "c.sh", "d.txt", "e/f.py"]), st.booleans(), SIZES, st.booleans()), max_size=5, unique_by=lambda r: r[0]))
+@example([("a.py", True, 50, True), ("c.sh", True, 50, False)])
+@example([("a.py", True, 25, True), ("b.bin", True, 26, True)])
+def test_small_is_at_most_50_counted_lines_and_no_new_program_file(rows):
+    """rows: path, whether it existed, its changed lines, whether the pass holds it."""
+    files = [decide.Changed(path, existed, "100644 0", lines) for path, existed, lines, _ in rows]
+    held = [r for r in rows if r[3]]
+    size, lines = decide.size_of(files, [r[0] for r in held])
+    unknown = any(r[2] is None for r in held)
+    assert lines == (None if unknown else sum(r[2] for r in held))
+    assert size == ("full" if unknown or lines > 50 or any(not r[1] and r[0].endswith((".py", ".sh")) for r in held) else "small")
+
+
 # ---------------------------------------------------------------- the reasons instead of a pass
 
 HELD, NEW = ["src/copy.py", "b (1).py"], ["tool.py"]
@@ -73,6 +135,161 @@ def test_a_reason_that_a_reader_does_not_see_is_none(line, wrap, around):
     assert decide.reasons("\n".join([*head, *hidden]), HELD, NEW)[0] == []
     seen = decide.reasons("\n".join([*head, *hidden, "", line, ""]), HELD, NEW)[0]
     assert len(seen) == 1
+
+
+# A description made of blocks, each made so that what a reader of it sees is known: no Markdown is read here.
+# A block is (its lines, the reasons a reader sees in it). A reason is (its text, the files it is for: [] when it isn't allowed).
+
+ON_LIST, ADDED = ["src/copy.py", "b (1).py", "src/a, b.py", "tests/test_x.py"], ["tool.py", "dev/new one.sh"]
+WHY_LISTED = ["a revert of #12", "Reverts abc1234", "comments only", "changes to comments only.", "fixes red-team finding contract-1",
+              "a fix of the fault the red team recorded as `copy-step-3`"]
+WHY_ADDED = ["can't be silently wrong: a person reads all of it", "can\u2019t be silently wrong: it only prints", "cannot be silently wrong because it stops at once"]
+WHY_NOT = ["it is a small change", "not a revert", "fixes a fault that the red team found", "fixes contract-1", "can't be silently wrong",
+           "can't be silently wrong: trivial", "this has no comments only", ""]
+
+
+@st.composite
+def a_reason(draw):
+    why = draw(st.sampled_from(WHY_LISTED) | st.sampled_from(WHY_ADDED) | st.sampled_from(WHY_NOT))
+    fitting = st.lists(st.sampled_from(ADDED if why in WHY_ADDED else ON_LIST), min_size=1, max_size=2, unique=True)
+    names = draw(fitting | st.none() | st.lists(st.sampled_from([*ON_LIST, *ADDED, "src/other.py", "copy.py"]), max_size=3, unique=True))
+    ticks = draw(st.booleans()) or any("," in n for n in names or [])
+    between = draw(st.sampled_from([", ", ","]))
+    where = "" if names is None else " (" + between.join(f"`{n}`" if ticks else n for n in names) + ")"
+    if why in WHY_LISTED:
+        files = [f for f in ON_LIST if names is None or f in names]
+    else:
+        files = [f for f in ADDED if why in WHY_ADDED and f in (names or [])]
+    return f"{draw(st.sampled_from(['No pass', 'no pass']))}{where}: {why}".rstrip(), files
+
+
+@st.composite
+def seen(draw):
+    """A reason as people write one: a paragraph or an item, bold, ticked off, wrapped, or with a comment in it."""
+    text, files = draw(a_reason())
+    line = text
+    if not text.endswith(":") and draw(st.booleans()):  # "**No pass**:" alone on a line is a heading, to a reader too
+        line = re.sub(r"^(no pass)", r"**\1**", line, flags=re.I)
+    gaps = [m.start() for m in re.finditer(" ", line) if m.start() > line.find(":")]  # after the colon: a name with a space stays on one line
+    if gaps and gaps[0] == len("**No pass**:"):
+        gaps = gaps[1:]  # the same
+    if gaps and draw(st.booleans()):
+        at = draw(st.sampled_from(gaps))
+        # not every comment a reason can have in it is drawn here: a follow-up
+        line = line[:at] + draw(st.sampled_from(["\n", "\n  ", " <!-- why -->", " <!-- a --><!-- b\n-->"])) + line[at + 1:]
+    line = draw(st.sampled_from(["", "- ", "* ", "+ ", "1. ", "2) ", "- [x] ", "- [X] ", "<!-- c -->", "  ", "- Reasons:\n  - ", "- Reasons:\n    - "])) + line
+    return line.split("\n"), [(text, files)]
+
+
+# Not drawn here: a follow-up on how code blocks are read
+IN_CODE = st.lists(st.sampled_from(["text", "", "<!--", "-->", "## Checks run", "## Change", "No pass: comments only", "- No pass: a revert of #1", "~~", "``"]), max_size=4)
+
+
+@st.composite
+def unseen(draw):
+    """Lines that hold no reason for a reader, whatever stands in them."""
+    text = draw(a_reason())[0]
+    kind = draw(st.sampled_from(["code", "comment", "other"]))
+    if kind == "code":
+        mark, more = draw(st.sampled_from("`~")), draw(st.integers(3, 5))
+        fakes = st.lists(st.sampled_from([mark * (more - 1), "~```"[mark == "~"] * 3 + "x", mark * more + "sh", mark * more + " x"]), max_size=2)
+        body = [*draw(IN_CODE), *draw(fakes), text, *draw(IN_CODE)]
+        return [draw(st.sampled_from(["", "  "])) + mark * more + draw(st.sampled_from(["", "sh", " md"])), *body,
+                draw(st.sampled_from(["", "   "])) + mark * (more + draw(st.integers(0, 1))) + draw(st.sampled_from(["", " "]))], []
+    if kind == "comment":
+        body = [line for line in draw(IN_CODE) if line != "-->"]
+        return [draw(st.sampled_from(["<!--", "<!-- x", "text <!--"])), *draw(st.sampled_from([[], ["```"]])), *[line for line in body if line], text, "x -->"], []
+    return [draw(st.sampled_from(["text", "- item", "> ", "- [ ] ", "| ", "~~", "Not so: ", "There is "])) + text], []
+
+
+def heading(rank, name, form):
+    return ["**" + name + "**", "**" + name + ":**"][form % 2] if rank == 7 else "#" * rank + " " + [name, name + " #", f"**{name}**", name + ":"][form]
+
+
+HEADINGS = st.tuples(st.sampled_from([1, 2, 2, 3, 7]), st.sampled_from(["Checks run", "checks run", "Checks run", "Change", "Not checked", "Checks run by hand"]), st.integers(0, 3))
+SECTIONS = st.lists(st.tuples(HEADINGS, st.booleans(), st.lists(seen() | unseen(), max_size=3)), min_size=1, max_size=5)
+
+
+@settings(max_examples=max(300, settings.default.max_examples))
+@given(st.lists(seen() | unseen(), max_size=1), SECTIONS, st.sampled_from(["\n", "\r\n"]))
+@example([], [((2, "Checks run", 0), True, [(["No pass: comments only"], [("No pass: comments only", ON_LIST)])]),
+              ((2, "Change", 0), False, [(["No pass: comments only"], [("No pass: comments only", ON_LIST)])])], "\n")
+@example([], [((2, "Checks run", 0), True, []), ((3, "Change", 0), True, [(["No pass: comments only"], [("No pass: comments only", ON_LIST)])])], "\n")
+def test_a_reason_counts_when_and_only_when_a_reader_sees_it_in_checks_run(before, sections, end):
+    lines, want, above = [], [], []
+    for block, _ in before:
+        lines += [*block, ""]
+    for (rank, name, form), close, blocks in sections:
+        above = [h for h in above if h[0] < rank] + [(rank, name.lower())]  # the headings that this text stands under
+        # below anything but a "#" heading, a blank line comes first: a follow-up
+        lines += [heading(rank, name, form), *([] if close and rank < 7 else [""])]
+        for block, reasons in blocks:
+            lines += [*block, ""]
+            want += reasons if any(h[1] == "checks run" for h in above) else []
+    taken, refused = decide.reasons(end.join(lines), ON_LIST, ADDED)
+    assert [(" ".join(t["line"].split()), t["files"]) for t in taken] == [r for r in want if r[1]]
+    assert [" ".join(r["line"].split()) for r in refused] == [text for text, files in want if not files]
+
+
+# ---------------------------------------------------------------- what git says of two commits
+
+ODD = ["a", "a/b.py", "a b.py", ":c.py", "[d].py", "-e.py", "ü.py", "f000.py", "x/y/z.sh", "#.py"]
+if os.name != "nt":  # names that Windows doesn't have, or can't pass on to git
+    ODD += ["*.py", "tab\t1\t2.py", "new\nline.py", 'quo"te.py', "back\\slash.py", ":100644.py", os.fsdecode(b"\xff.py")]
+MANY = {f"f{n:03}.py": ("100644", b"same\n") for n in range(1, 206)}  # more than states() asks git about at once
+ONE = st.tuples(st.sampled_from(["100644", "100755"]), st.sets(st.integers(0, 60), max_size=4) | st.just(set(range(55)))).map(
+    lambda t: (t[0], b"".join(b"line %d\n" % n for n in sorted(t[1])))) | st.sampled_from([("100644", b"\0\1"), ("100644", b"\0\2\n"), ("120000", b"a b.py")])
+ODD_TREES = st.dictionaries(st.sampled_from(ODD), ONE, max_size=5).map(lambda t: {f: v for f, v in t.items() if f != "a/b.py" or "a" not in t})
+
+
+def state(tree, path):
+    if path not in tree:
+        return decide.GONE
+    mode, data = tree[path]
+    return f"{mode} {hashlib.sha1(b'blob %d' % len(data) + bytes(1) + data).hexdigest()}"
+
+
+def lines_between(old, new):
+    """Changed lines, for files in which no line is there twice and all are in one order. None for one with a zero byte."""
+    if b"\0" in old + new:
+        return None if old != new else 0
+    return len(set(old.splitlines(True)) ^ set(new.splitlines(True)))
+
+
+def imported(folder, trees):
+    """A repository with a commit for each tree, each on a branch of its own: b1, b2."""
+    out = []
+    for n, tree in enumerate(trees, 1):
+        out.append(b"commit refs/heads/b%d\ncommitter T <t@example.com> 1700000000 +0000\ndata 1\nx\ndeleteall\n" % n)
+        for path, (mode, data) in tree.items():
+            name = "".join(f"\\{b:03o}" for b in os.fsencode(path))
+            out.append(f'M {mode} inline "{name}"\ndata {len(data)}\n'.encode() + data + b"\n")
+    subprocess.run(["git", "init", "-q", folder], check=True)
+    subprocess.run(["git", "-C", folder, "fast-import", "--quiet"], input=b"".join(out), check=True)
+
+
+@settings(max_examples=min(25, settings.default.max_examples))  # each example starts git four times
+@given(ODD_TREES, ODD_TREES, st.booleans())
+@example({"a": ("100644", b"1\n")}, {"a/b.py": ("100644", b"1\n")}, True)
+@example({"a b.py": ("100644", b"1\n2\n3\n"), ":c.py": ("100644", b"1\n")}, {"a b.py": ("100755", b"2\n4\n"), ":c.py": ("100755", b"1\n")}, True)
+@example({"a b.py": ("100644", b"\0")}, {"a b.py": ("100644", b"1\n"), "ü.py": ("100644", b"\0")}, True)
+def test_what_git_says_of_two_commits_is_read_as_it_is(old, new, many):
+    more = MANY if many else {}
+    old, new = {**more, **old}, {**more, **new}
+    folder = tempfile.mkdtemp()
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        with mock.patch.dict(os.environ, dict(env, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull), clear=True):
+            imported(folder, [old, new])
+            files = decide.changed_files(folder, "b1", "b2")
+            asked = sorted({*old, *new, "not/there.py"})
+            assert decide.states(folder, "b2", asked) == {f: state(new, f) for f in asked}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    assert sorted(f[:3] for f in files) == sorted((f, f in old, state(new, f)) for f in {*old, *new} if state(old, f) != state(new, f))
+    nothing = (None, b"")
+    for f in files:
+        assert f.lines == lines_between(old.get(f.path, nothing)[1], new.get(f.path, nothing)[1]), f
 
 
 # ---------------------------------------------------------------- a pull request in a real repository, against a simple model of it
