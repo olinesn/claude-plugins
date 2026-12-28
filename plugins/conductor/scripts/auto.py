@@ -3,9 +3,9 @@
 
 At a turn's end it starts `ledger.py auto` in the background, at most every half hour on this computer, however many
 sessions are open, and returns at once: the session never waits for a drive or for GitHub. That update notes how each copy
-went (state.json, written by copies.note). When one has been behind through three days of updates, or updates have been
-started for three days and none has come to its end, the next turn's end says so in a line the user sees, and again each
-week while it lasts: a backup that stopped without a word is no backup.
+went (state.json, written by copies.note). When updates on three different days couldn't bring one level, or those started
+on three different days never came to their end, a turn's end says so in a line the user sees, and again each week while
+it lasts: a backup that stopped without a word is no backup.
 
 It stays out of two kinds of session:
   - a cloud session, which has no lasting folder;
@@ -20,7 +20,7 @@ import sys
 import time
 
 EVERY = 30 * 60       # seconds between two updates
-PATIENCE = 3 * 86400  # how long tries may go on failing before the user is told. Days without a try don't count
+DAYS = 3              # on how many days tries have to fail before the user is told. Days without a try don't count
 AGAIN = 7 * 86400     # and told again, while it lasts
 ELSEWHERE = ("AGENTOPS_HOME", "AGENTOPS_REGISTRY", "PR_STANDARDS_HOME")
 
@@ -40,37 +40,54 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def day_of(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
 def unanswered():
-    """(the first start that no update has come to its end since, the last start): each None when there is none."""
+    """What auto.json says of the updates started since one last came to its end: {"first", "last": when, "days": on how
+    many days, "day": the last of those}. Without "first" when the last one did; {} when none was ever started. The very
+    last start isn't counted yet: it can still be running."""
     started, tried = read_json("auto.json"), read_json("state.json").get("tried")
-    first, last = started.get("first"), started.get("last")
-    if not number(last):
-        return None, None
-    return (first if number(first) and not (number(tried) and tried >= first) else None), last
+    if not number(started.get("last")):
+        return {}
+    if not number(started.get("first")) or number(tried) and tried >= started["first"]:
+        return {"last": started["last"]}
+    return dict(started, days=started["days"] if number(started.get("days")) else 0)
 
 
 def claim(now):
     """Whether an update is due; then it counts as started from now on, for every session here."""
-    first, last = unanswered()
-    if last is not None and 0 <= now - last < EVERY:  # one from the future is a clock that was put right: due
+    open_since = unanswered()
+    if "last" in open_since and 0 <= now - open_since["last"] < EVERY:  # one from the future: a clock put right, so due
         return False
     import copies  # only now: most turns end before the next one is due
     if copies.in_git(home()):  # the ledger refuses to be there, and nothing of it may be written
         return False
     os.makedirs(home(), mode=0o700, exist_ok=True)
-    write_json("auto.json", {"first": now if first is None or first > now else first, "last": now})
+    if "first" in open_since and open_since["first"] <= now:  # the one before this never came to its end
+        day = day_of(open_since["last"])
+        write_json("auto.json", {"first": open_since["first"], "last": now, "day": day,
+                                 "days": open_since["days"] + (day != open_since.get("day"))})
+    else:
+        write_json("auto.json", {"first": now, "last": now, "days": 0})
     return True
 
 
+def apart(system=os.name):
+    """What starts a process on its own, so that it outlives the hook and the session. On Windows with a console of its own
+    that isn't shown: with none (DETACHED_PROCESS), each git it runs would open one."""
+    if system == "nt":
+        return {"creationflags": 0x08000000 | 0x00000200}  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    return {"start_new_session": True}
+
+
 def start():
-    """Starts the update on its own, so that it outlives the hook and the session. On Windows with a console of its own
-    that isn't shown: with none, each git it runs would open one."""
-    apart = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-             else {"start_new_session": True})
+    """Starts the update, and waits for nothing."""
     ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger.py")
     # -E -s: not with a project's own PYTHONPATH; in the ledger's folder, so that it holds no worktree
     subprocess.Popen([sys.executable, "-E", "-s", "-X", "utf8", ledger, "auto"], cwd=home(), stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **apart)
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **apart())
 
 
 def read_json(name):
@@ -92,19 +109,18 @@ def write_json(name, value):
 def overdue(now):
     """A line for the user on what has been wrong for long enough and wasn't said lately, or None."""
     state, told, lines = read_json("state.json"), read_json("told.json"), []
-    parts, tried = state.get("parts"), state.get("tried")
-    wrong = []  # (what, since when, until the last try, the words for it)
+    parts, wrong = state.get("parts"), []  # wrong: (what, since when, on how many days, the words for it)
     for name, part in (parts if isinstance(parts, dict) else {}).items():
-        if isinstance(part, dict) and number(part.get("since")) and number(tried):
+        if isinstance(part, dict) and number(part.get("since")) and number(part.get("days")):
             what = {"(import)": "the import", "(update)": "the automatic update"}.get(name, f'the copy "{name}"')
-            wrong.append((name, part["since"], tried, f"{what} has had trouble since %s ({str(part.get('why'))[:200]})"))
-    first, last = unanswered()
-    if first is not None:
-        wrong.append(("(started)", first, last, "no automatic update has come to its end since %s, though they were started: "
+            wrong.append((name, part["since"], part["days"], f"{what} has had trouble since %s ({str(part.get('why'))[:200]})"))
+    open_since = unanswered()
+    if "first" in open_since:
+        wrong.append(("(started)", open_since["first"], open_since["days"], "no automatic update has come to its end since %s, though they were started: "
                                                 "running `ledger.py update` by hand shows why"))
-    for name, since, until, words in wrong:
+    for name, since, days, words in wrong:
         before = told.get(name)
-        if until - since < PATIENCE or number(before) and since <= before and 0 <= now - before < AGAIN:
+        if days < DAYS or number(before) and since <= before and 0 <= now - before < AGAIN:
             continue
         told[name], t = now, time.localtime(since)
         lines.append(words.replace("%s", f"{t.tm_mday} {time.strftime('%B', t)}", 1))  # not %: `why` can hold one

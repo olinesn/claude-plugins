@@ -662,20 +662,21 @@ class AutoTest(Case):
             self.note(start + day * self.DAY, cup="not reached", here=None)
             if auto.overdue(start + day * self.DAY + 60):
                 said.append(day)
-        self.assertEqual(said, [4, 11, 18])
+        self.assertEqual(said, [3, 10, 17])  # days 1, 2 and 3 failed; then once a week
         self.note(start + 23 * self.DAY, cup=None, here=None)
         self.assertIsNone(auto.overdue(start + 40 * self.DAY))
-        self.note(start + 41 * self.DAY, cup="100% full", here=None)  # new trouble, told after its own three days
-        self.assertIsNone(auto.overdue(start + 43 * self.DAY))
-        self.assertIsNone(auto.overdue(start + 60 * self.DAY))  # one try failed, and then the computer was off
-        self.note(start + 44 * self.DAY, cup="100% full", here=None)
-        text = auto.overdue(start + 44 * self.DAY)
+        for day in (41, 41.1, 48):  # new trouble. It failed on two days, a week apart: the computer was off between them
+            self.note(start + day * self.DAY, cup="100% full", here=None)
+            self.assertIsNone(auto.overdue(start + day * self.DAY + 60), day)
+        self.assertIsNone(auto.overdue(start + 60 * self.DAY))
+        self.note(start + 61 * self.DAY, cup="100% full", here=None)
+        text = auto.overdue(start + 61 * self.DAY)
         t = time.localtime(start + 41 * self.DAY)
         self.assertIn(f'the copy "cup" has had trouble since {t.tm_mday} {time.strftime("%B", t)} (100% full)', text)
         self.assertNotIn("here", text)
 
     def test_what_the_user_hears_is_the_apps_own_line(self):
-        for days in (4, 0):
+        for days in (4, 2, 0):
             self.note(time.time() - days * self.DAY, **{copies.IMPORT: "GitHub: no answer"})
         self.assertTrue(auto.claim(time.time()))  # an update has just been started
         r = subprocess.run([sys.executable, AUTO], input='{"session_id": "s-1"}', capture_output=True, text=True, encoding="utf-8", env=dict(os.environ))
@@ -694,19 +695,33 @@ class AutoTest(Case):
                 said.append(half_hours / 48)
                 self.assertIn("no automatic update has come to its end since", text)
             self.assertTrue(auto.claim(now))
-        self.assertEqual([round(d) for d in said], [3, 10])
+        self.assertEqual([round(d) for d in said], [2, 9])  # on the third day, and a week later
         self.note(now + 60, here=None)  # one has
         self.assertIsNone(auto.overdue(now + 30 * self.DAY))
 
     def test_days_without_a_try_are_not_days_of_trouble(self):
         self.note(self.NOW - 60, here=None)
         self.assertTrue(auto.claim(self.NOW))  # cut short, as the computer was closed for a week
-        self.assertIsNone(auto.overdue(self.NOW + 7 * self.DAY))
-        self.assertTrue(auto.claim(self.NOW + 7 * self.DAY))
-        self.note(self.NOW + 7 * self.DAY + 30, here=None)
-        self.assertIsNone(auto.overdue(self.NOW + 7 * self.DAY + 60))
-        self.assertTrue(auto.claim(self.NOW + 8 * self.DAY))
-        self.assertEqual(auto.read_json("auto.json"), {"first": self.NOW + 8 * self.DAY, "last": self.NOW + 8 * self.DAY})
+        for week in (1, 2):
+            now = self.NOW + 7 * week * self.DAY
+            self.assertIsNone(auto.overdue(now))
+            self.assertTrue(auto.claim(now))  # cut short again
+            self.assertIsNone(auto.overdue(now + 20))  # and while it runs, nobody says that it didn't end
+        self.note(now + 30, here=None)
+        self.assertIsNone(auto.overdue(now + 60))
+        self.assertTrue(auto.claim(now + self.DAY))
+        self.assertEqual(auto.read_json("auto.json"), {"first": now + self.DAY, "last": now + self.DAY, "days": 0})
+
+    def test_the_update_is_started_apart_and_on_windows_shows_no_console(self):
+        self.assertEqual(auto.apart("posix"), {"start_new_session": True})
+        flags = auto.apart("nt")["creationflags"]
+        self.assertTrue(flags & 0x08000000)  # CREATE_NO_WINDOW
+        self.assertFalse(flags & 0x00000008)  # DETACHED_PROCESS: every git would open a window
+        if os.name == "nt":
+            self.assertEqual(flags, subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        with mock.patch.object(auto.subprocess, "Popen") as started:
+            auto.start()
+        self.assertEqual({k: started.call_args[1][k] for k in auto.apart()}, auto.apart())
 
     def test_an_update_whose_notes_cannot_be_written_says_that_it_failed(self):
         with mock.patch.object(ledger, "bring_level", mock.Mock(side_effect=KeyError("x"))), \

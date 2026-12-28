@@ -32,7 +32,7 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 
 **It keeps itself current.** At the end of a turn, in any session on this computer, a hook starts an `update` in the background when the last one was over half an hour ago. The session doesn't wait for it. Commands that record something update at once.
 
-- **You hear of it when it stops working:** a copy that three days of updates couldn't bring level (a drive that isn't connected, say) is named in a line at a turn's end, and so are updates that were started for three days and never finished; again each week while it lasts. Days without a try don't count. `copies` shows how each one went last.
+- **You hear of it when it stops working:** a copy that updates on three different days couldn't bring level (a drive that isn't connected, say) is named in a line at a turn's end, and so are updates started on three different days that never finished; again each week while it lasts. Days without a try don't count. `copies` shows how each one went last.
 - **It stays out of** cloud sessions, which have no lasting folder; of sessions whose `AGENTOPS_HOME`, `AGENTOPS_REGISTRY` or `PR_STANDARDS_HOME` is set, since those are tests with made-up events (set `CONDUCTOR_HOME` too if yours isn't one); and of a home folder that is a git working tree.
 - **A run's files are kept only when a session hands them over,** to `pass-open`, `pass-complete` or `add`: no other plugin does so yet. And until a second folder is added there is one copy, on this computer.
 

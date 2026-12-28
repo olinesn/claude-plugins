@@ -199,16 +199,20 @@ def read_state():
 
 def note(results, every=True):
     """Writes down how an update went, for the Stop hook (auto.py) and the `copies` command: {name: what was wrong, or None}.
-    A part that is wrong keeps the time since when; one that is right again starts afresh. With every, parts that aren't
+    A part that is wrong keeps the time since when, and on how many days it was tried and failed; one that is right again
+    starts afresh. With every, parts that aren't
     named are forgotten: a copy that was taken out of the config."""
     now = time.time()
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
     with locked():
         was = read_state().get("parts", {})
         parts = {} if every else dict(was)
         for name, why in results.items():
             old = was.get(name) if isinstance(was.get(name), dict) else {}
+            known = isinstance(old.get("since"), (int, float)) and isinstance(old.get("days"), int)
             parts[name] = {"good": now} if why is None else {
-                "good": old.get("good"), "since": old["since"] if isinstance(old.get("since"), (int, float)) else now, "why": why}
+                "good": old.get("good"), "since": old["since"] if known else now, "why": why, "day": today,
+                "days": old["days"] + (old.get("day") != today) if known else 1}
         write_whole(os.path.join(home(), "state.json"), json.dumps({"tried": now, "parts": parts}, indent=2) + "\n")
 
 
