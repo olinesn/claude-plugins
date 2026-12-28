@@ -13,9 +13,9 @@ ARGUMENTS: $ARGUMENTS
 
 ## Steps
 
-1. **Say the review has started, first, before anything else.** Your first output in this turn is one line saying the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. Write it before you start the architect (the same message will do), so the user sees it while the review runs.
+1. **Say the review has started, first, before anything else.** Your first output in this turn is one line saying the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. Write it before you start the architect (the same message will do).
 
-   **In every mode but quick,** run the mode's command first, by itself. A picture at the top is the user's header for this kind of review: put it above your one line, verbatim, in a plain code block. The page it prints says how the mode differs from the steps here. A quick review has no header.
+   **In every mode but quick,** run the mode's command first, by itself. A picture at the top is the user's header: put it above your one line, verbatim, in a plain code block. The page after it says how the mode differs. A quick review has no header.
 
    ```
    cat ~/.claude/architect-header-standard.txt 2>/dev/null || true      # standard
@@ -48,7 +48,7 @@ ARGUMENTS: $ARGUMENTS
 
    - **If the result says the report "was delivered to you as a message",** the report is not in the result: it arrives as a separate hand-back message from that agent (`<agent-message from="…">`), often while you are still in this turn. That message is the report: read it there. The app shows it to the user in full as a "Report from subagent" card. "Delivered" is not done: step 5 still applies.
    - **If it comes back as started in the background anyway,** wait for its report: do no other work on the task and change no files until the report arrives, then go on.
-   - **If no architect agent type is in your agent list,** the plugin isn't installed where this session runs (common in a fresh cloud session). Say so in one line, with the fix: install it with `/plugin install architect@olinesn-tools`, or for cloud sessions add it to the environment's setup script. Don't stand in for it with another agent type and the rubric: the user should know which reviewer they got.
+   - **If no architect agent type is in your agent list,** the plugin isn't installed where this session runs (common in a fresh cloud session). Say so in one line, with the fix: `/plugin install architect@olinesn-tools`, or for cloud sessions add it to the environment's setup script. Don't stand in for it with another agent type and the rubric: the user should know which reviewer they got.
 
 4. **Deep and audit modes only:** the second opinion, the outside opinion and (4b) an audit's arbiter, as `deep-and-audit.md` says. Quick and standard reviews go on to step 5. If the conversation was compacted during a deep review or an audit, print that file again by itself (step 1's `cat`, without its `date`) and keep the id already in the reviewers' briefs: a second id would split the review in two.
 
@@ -59,11 +59,12 @@ ARGUMENTS: $ARGUMENTS
 
    Either way, always add a short section, **Executor response**, even for a single minor finding: one line per finding, by its id (including the lines under "Since the last review"): *adopt*, *decline* (with the reason) or *needs your call*. Follow-ups under "Since the last review" that are done may share one line ("Done: R1.C4, R1.C5, R1.S2"); give one line each only to those not done, not followed or still open. Never fold the findings into a summary sentence instead: the user needs each id and your answer to it. With no findings, say so in one line. Be honest: if a finding is right, say so plainly.
    - **Check before you adopt.** If a finding rests on a fact you can check in a command or two, check it first and say what you found. Decline a finding whose fact turns out wrong, and say so.
+   - **When it makes sense, a change made on an *adopt* gets its own quick review** before anything relies on it: when it is more than wording, one a theme, in turn. A fix of a quick review's own finding needs none, unless large.
    - **"Adopt for next time" needs a home.** A lesson for later sessions counts as adopted only once it is written where they will read it. If it concerns this project or how the user likes to work, add it to the project's or the user's memory or CLAUDE.md now, and name the file. If it concerns a plugin, skill or shared script, name the file it should change and mark it *needs your call*, so the user can send it to whoever maintains that file.
 
 6. **Ask the user's questions as choices.** Put the report's "Questions for the user" and every *needs your call* item into one question to the user with the AskUserQuestion tool, if you have it. Ask at most 3 questions in plain words, with your recommended option first and marked "(Recommended)". If there are more, list the rest after it under **Still open**. The next review checks whether they were answered. Without AskUserQuestion, end your message with the same questions as a numbered list, each with its options.
 
-7. **Record the review**, with the verdicts you will give in your Executor response (step 5), in the agent registry, if agentops is set up, so its follow-through can be measured (`agentops reviews`, and `/architect:retro` across sessions). If agentops isn't installed or has no registry, skip this step silently. In one message, write the record to a file and run the command that passes it with `--data-file`, as two calls, the file first: a message for each would re-read the whole conversation once more (on Windows, where `python3` can be the Microsoft Store's shortcut that runs no Python, use `python`):
+7. **Record the review**, with the verdicts you will give in your Executor response (step 5), in the agent registry, if agentops is set up, so its follow-through can be measured (`agentops reviews`, and `/architect:retro` across sessions). If agentops isn't installed or has no registry, skip this step silently. In one message, write the record to a file and run the command that passes it with `--data-file`, as two calls, the file first: a message for each would re-read the whole conversation once more (on Windows, where `python3` can be a shortcut that runs no Python, use `python`):
 
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
@@ -78,4 +79,4 @@ ARGUMENTS: $ARGUMENTS
    - **If you believe you already answered them,** check before you argue with the hook or run the command again: the hook and the user see your text and your status updates, never your reasoning. In the session's `.jsonl` since the report, look for the ids in `text` blocks and in status updates (`thinking` blocks whose base64 `signature` decodes to bytes holding `narration`; reasoning holds `thinking` there).
    - **If agentops refuses the record** ("review.run not recorded", listing the fields that are missing or wrong), here or at the turn's end, fix the file and run the command again; if it fails for any other reason, say so in one line.
 
-8. **Do not change course on your own.** Speed-ups and fixes that keep the scope the same and that you marked *adopt* can be applied right away. When it makes sense (it is more than wording), a change made on an *adopt* then gets its own quick review. Anything that changes the scope or the approach, or that went to the user in step 6, waits for the user's answer. When the user answers, do what they chose; if you later think a different choice is needed, ask again rather than quietly reversing it.
+8. **Do not change course on your own.** Speed-ups and fixes that keep the scope the same and that you marked *adopt* can be applied right away. Anything that changes the scope or the approach, or that went to the user in step 6, waits for the user's answer. When the user answers, do what they chose; if you later think a different choice is needed, ask again rather than quietly reversing it.

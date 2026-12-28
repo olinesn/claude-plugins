@@ -9,8 +9,9 @@ owner's open drafts, in every repository their GitHub login can see, and lists t
 question for them, the longest waiting first.
 
 A question is a heading, or the bold or plain words that open a line, that says so: "For the owner to decide",
-"Question for you", "Decisions to review", "Choices for the owner", "Needs your call", "Waiting on you". One that says
-it was answered, or with "none" under it, doesn't count. Words in the middle of a sentence don't either.
+"Question for you", "Decisions to review", "Choices for the owner", "Needs your call", "Your decision", "Decision
+needed", "Waiting on you". One that says it was answered, or with "none" or "answered" under it, doesn't count. Words in
+the middle of a sentence don't either.
 
 Prints one JSON object:
   drafts    how many open drafts it read, or null
@@ -30,9 +31,14 @@ ASKS = re.compile(
     rf"|\bfor\s+{YOU}\s+to\s+(?:decide|answer|choose|confirm|settle)\b"
     rf"|\bneeds?\s+{YOURS}\s+(?:call|answer|decision|choice|word|ok|okay|approval)\b"
     rf"|\bwaiting\s+(?:on|for)\s+(?:{YOU}\b|{YOURS}\s+(?:call|answer|decision|choice|word|ok|okay|approval)\b)"
-    rf"|^{YOURS}\s+call\b", re.I)
-SETTLED = re.compile(r"\b(?:answered|decided|settled|resolved|closed|none|no\s+longer|not\s+waiting|nothing)\b", re.I)
-NOTHING = re.compile(r"^(?:none|nothing|no\s+questions?|n/a)\b", re.I)
+    rf"|\b(?:decision|answer|choice)s?\s+(?:is\s+|are\s+)?needed\b"
+    r"|^your\s+(?:call|decision|choice)\s*(?:[:?]|$)", re.I)  # "The owner's choice (3 December):" tells of one made
+# a question that is over says so right before or after those words, or at the start of what stands under them. The same
+# words inside the question itself ("delete the closed branches?", "keep nothing?") don't settle it
+OVER = r"(?:answered|decided|settled|resolved|done)"
+BEFORE = re.compile(rf"(?:\b(?:no\s+longer|not|nothing|none|no)|\b{OVER}\s*[:,–—-]?)\s*$", re.I)
+AFTER = re.compile(rf"^\s*[(\[:,;–—-]*\s*(?:now\s+|all\s+|already\s+)?(?:{OVER}|none)\s*(?:$|[).:\]]|(?:on|by|in|at|with|above|below)\b)", re.I)
+NOTHING = re.compile(rf"^(?:(?:none|nothing|no\s+questions?|n/a)\b|{OVER}\s*(?:$|[).:,–—-]|(?:on|by|in|at|with)\b))", re.I)
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 OPENING = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*(?P<bold>.+?)\*\*|__(?P<under>.+?)__|(?P<plain>[^:*_]{3,60}):)(?P<rest>.*)$")
 ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$")
@@ -70,7 +76,13 @@ def plain(text):
 def asks(label):
     """Whether a heading, or the words that open a line, put a question to the owner. Quoted code doesn't count."""
     label = re.sub(r"\s+", " ", re.sub(r"`[^`]*`", " ", label)).strip(" *_:.")
-    return bool(ASKS.search(label)) and not SETTLED.search(label)
+    m = ASKS.search(label)
+    return bool(m) and not BEFORE.search(label[:m.start()]) and not AFTER.search(label[m.end():])
+
+
+def over(text):
+    """Whether what stands under those words says there is nothing left to answer. A line that asks never does."""
+    return bool(NOTHING.match(text)) and "?" not in text
 
 
 def visible(body):
@@ -121,9 +133,7 @@ def questions(body):
         if h:
             if asks(h.group(2)):
                 found = under(lines[i + 1:], len(h.group(1)))
-                if found and NOTHING.match(found[0]):
-                    continue
-                out += found or [plain(h.group(2))]
+                out += [q for q in found if not over(q)] if found else [plain(h.group(2))]
                 skip = i + 1 + next((n for n, x in enumerate(lines[i + 1:]) if HEADING.match(x)), len(lines))
             continue
         m = OPENING.match(line)
@@ -132,7 +142,7 @@ def questions(body):
             rest = plain(m.group("rest")).lstrip(": ").strip()
             if not rest:  # the label stands alone: the question is what follows it
                 rest = next(iter(under(lines[i + 1:], 6)), "")
-            if not NOTHING.match(rest):
+            if not over(rest):
                 out.append(rest or plain(label))
     return [q if len(q) <= SHOWN else q[:SHOWN - 1].rstrip() + "…" for q in out]
 

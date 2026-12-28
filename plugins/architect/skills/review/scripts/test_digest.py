@@ -2586,7 +2586,9 @@ class BlindDigest(unittest.TestCase):
     def test_a_change_made_on_an_adopt_gets_its_own_quick_review(self):
         # the owner's rule of 27 December 2026
         skill, _ = self.skill_files()
-        self.assertIn("a change made on an *adopt* then gets its own quick review", skill)
+        self.assertIn("a change made on an *adopt* gets its own quick review", skill)
+        # and where it ends: or each review's fixes would start the next
+        self.assertIn("A fix of a quick review's own finding needs none, unless large", skill)
 
     def test_the_skill_gives_the_plugins_version(self):
         # the record needs it, and a folder synced from claude.ai or a checkout doesn't name it: sessions spent a call,
@@ -3013,11 +3015,22 @@ class RetroDraftsTest(unittest.TestCase):
                 ("**Decision for you**\n\nRed or blue?", ["Red or blue?"]),
                 ("## Decisions to review", ["Decisions to review"]),
                 ("## For the owner to decide\r\n\r\n- Red?\r\n", ["Red?"]),
+                ("**Your decision:** red or blue?", ["red or blue?"]), ("## Decision needed\n\n- Red?", ["Red?"]),
+                # the words that settle a question, inside one that is still open
+                ("## Question for you: delete the closed branches?", ["Question for you: delete the closed branches?"]),
+                ("## Needs your call: keep nothing, or the last run?", ["Needs your call: keep nothing, or the last run?"]),
+                ("**Question for you:** None of these fit: which one?", ["None of these fit: which one?"]),
+                ("## For you to decide\n\n- Which of the settled ones go?\n- Answered on 3 December: red.",
+                 ["Which of the settled ones go?"]),
                 # answered, empty, about something else, in passing, or only quoted
                 ("## For the owner to decide: answered on 3 December\n\n- Red", []),
+                ("## For you to decide (answered)\n\n- Red", []), ("## Answered: question for you\n\n- Red", []),
+                ("## For you to decide\n\nAnswered on 26 December: red.", []), ("## Nothing for you to decide", []),
+                ("**No longer waiting on you:** red.", []), ("## Your decision of 3 December\n\n- Red", []),
                 ("## For the owner to decide\n\nNone.", []), ("**Question for you:** none", []),
                 ("## Decisions\n\n- Red, as the owner chose.", []),
                 ("**What should happen was the owner's decision:** red.", []),
+                ("- **The owner's choice (3 December):** red.", []), ("**Your choice (3 December):** red.", []),
                 ("- **Not run on the rig.** That needs your OK.", []),
                 ("```\n## For the owner to decide\n- Red?\n```", []), ("<!--\n## Question for you\n-->", []),
                 ("- **`needs your call`** is asked with a card.", []), ("", []), (None, [])):
