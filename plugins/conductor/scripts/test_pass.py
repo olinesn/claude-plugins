@@ -17,6 +17,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import decide  # noqa: E402
+import entries as en  # noqa: E402
+import passes  # noqa: E402
 from test_ledger import Case  # noqa: E402
 
 LIST = decide.LIST
@@ -243,6 +245,15 @@ class DecideTest(Repo):
         d = self.decide("--since", done, expect="needed")
         self.assertEqual((d["size"], d["by_new_file"]), ("full", ["other.py"]))
 
+    def test_since_an_earlier_pass_what_was_taken_back_counts(self):
+        """Attacked as it was then: what is left of it now, nobody looked at."""
+        done = self.commit({"src/copy.py": "one\ntwo\nthree\nfour\n", "tool.py": "x\n", "src/show.py": "print(2)\n"})
+        self.commit({"src/copy.py": "one\ntwo\nthree\n"})
+        self.assertEqual(self.decide("--since", done, expect="needed")["by_list"], ["src/copy.py"])
+        self.git("reset", "-q", "--hard", done)
+        self.commit({"tool.py": None})
+        self.assertEqual(self.decide("--since", done, expect="needed")["by_list"], ["tool.py"])
+
     def test_the_answer_in_words(self):
         self.commit({"src/copy.py": "x\n"})
         r = subprocess.run([sys.executable, os.path.join(HERE, "decide.py"), "--base", "main", "--repo-dir", self.repo],
@@ -424,6 +435,38 @@ class CoverageTest(Repo):
         self.covered("HEAD", False)
         self.covered(final, True)
 
+    def test_a_commit_from_before_the_attacked_one_once_the_pull_request_is_merged(self):
+        other = self.commit({"src/clock/tick.py": "x\n"})
+        same = self.commit({"src/clock/tick.py": "t\n", "src/copy.py": "x\n"})
+        self.commit({"docs/how.md": "x\n"})
+        self.complete(self.open())
+        self.covered(same, True)
+        self.git("branch", "-f", "main", "HEAD")
+        self.covered(same, True)
+        self.assertIn("not the same there: src/clock/tick.py, src/copy.py", self.covered(other, False))
+
+    def test_a_pass_completed_against_another_branch_than_it_was_opened(self):
+        self.git("checkout", "-q", "-b", "below")
+        self.commit({"src/clock/tick.py": "below\n"})
+        self.git("checkout", "-q", "-B", "work")
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open(base="below")
+        done = self.complete(name, "--base", "main").strip()
+        held = self.own_entries().get(done)["held"]
+        self.assertEqual((held["ref"], held["base"], sorted(held["files"])), ("refs/heads/main", self.base, ["src/clock/tick.py", "src/copy.py"]))
+        self.covered("HEAD", True)
+
+    def test_a_pass_that_was_asked_for_stays_one(self):
+        """A listed file that changes while it runs doesn't take the others out of it."""
+        self.commit({"src/show.py": "print(3)\n"})
+        name = self.open()
+        self.commit({"src/copy.py": "x\n"})
+        done = self.complete(name).strip()
+        held = self.own_entries().get(done)["held"]
+        self.assertEqual((held["scope"], sorted(held["files"])), ("asked", ["src/copy.py", "src/show.py"]))
+        self.commit({"src/show.py": "print(4)\n"})
+        self.covered("HEAD", False)
+
     def test_a_pull_request_that_goes_into_another_branch_now(self):
         """One built on another's branch, which has been merged since: --base says so."""
         self.git("checkout", "-q", "-b", "below")
@@ -568,6 +611,29 @@ class CoverageTest(Repo):
             self.assertIn("not the same there: src/copy.py" if fix else "the files it answers for are the same at both", said)
             os.chdir(self.repo)
 
+    def test_a_file_that_a_fix_made_outside_the_checkout(self):
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        self.commit({"made.py": "x\n"})
+        self.complete(name)
+        os.chdir(self.tmp)
+        said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", attacked, expect=1)
+        self.assertIn("not the same there: made.py", said)
+
+    def test_passes_that_rest_on_each_other_cover_nothing(self):
+        """Corrections can make a ring of them."""
+        def entry(i, kind, commit, after, **more):
+            held = {"base": self.base, "ref": "main", "scope": "rules", "files": {"a.py": "100644 1"}, "left": {"since": after, "files": []}}
+            return en.sealed(dict({"id": i, "at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "kind": kind, "repo": "a/b", "pr": 1,
+                                   "commit": commit, "held": held}, **more))
+        score, rows = {"caught": 1, "planted": 1}, []
+        for n, commit, since in ((1, "a" * 40, "b" * 40), (2, "b" * 40, "c" * 40), (3, "c" * 40, "a" * 40)):
+            rows += [entry(f"p{n}", passes.OPENED, commit, since, size="small", attackers=[{"lens": "all"}], findings=[], since=since),
+                     entry(f"q{n}", passes.COMPLETED, commit, since, attacked=commit, fixes=[], planted={"first": score, "fresh": score}, **{"pass": f"p{n}"})]
+        self.assertFalse(passes.check(en.Ledger(rows), "a/b", 1, "a" * 40)[0])
+        rows[4:] = [en.sealed({k: v for k, v in rows[4].items() if k not in ("since", "sum")}), rows[5]]  # the third attacked the whole change
+        self.assertEqual(passes.check(en.Ledger(rows), "a/b", 1, "a" * 40)[0], True)
+
     def test_a_file_that_a_merge_during_the_pass_made_a_new_one(self):
         """main removed a program file that this pull request changed, so once main is merged it is the pull request's own."""
         self.on_main({"src/show.py": None})
@@ -613,6 +679,9 @@ class CoverageTest(Repo):
         self.assertEqual((entry["counts"], entry["follow_up"]), ({"fix attack findings": 3, "fix attack confirmed": 2}, ["fixes-2"]))
         self.covered("HEAD", True)
         self.covered(fix, False)
+        # a small one can't take a serious one's name, and hide it
+        self.complete(name, "--fix-attack", self.write("bad.json", json.dumps([dict(FAULT, severity="S4")])), expect=2)
+        self.assertIn("two findings are called contract-1", self.said)
         for bad in ('[{"id": "contract-1", "verdict": "rejected"}]', '[{"id": "x-1"}]', '{"found": 1}'):
             self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", bad), expect=2)
 
