@@ -184,6 +184,8 @@ def lines(opening, done):
         again = [f for f in fixes if f["finding"] not in first]
         out += (f", {len(again)} fixed here ({commits(again)})" if again else "") + "."
     out += f" {len(later)} listed for a follow-up." if later else ""
+    waits = sum(f["verdict"] == "needs-human" for f in opening.get("findings", []) + (second or []))
+    out += f" {waits} wait{'s' if waits == 1 else ''} for the owner." if waits else ""
 
     def score(name):
         return f"{done['planted'][name]['caught']} of {done['planted'][name]['planted']}"

@@ -33,7 +33,7 @@ python3 <decide.py> --base origin/<the branch it goes into> --description <out>/
 - **Tools:** `python3 ${CLAUDE_SKILL_DIR}/scripts/find_tools.py` prints where the other plugins' tools are. If it exits 1, or you have no agent type `redteam:red-team`, say what is missing and stop: the pull request stays a draft.
 - **The limit:** $20 for a small pass and $70 for a full one, at API list prices, your own turns included. `python3 <agentops.py> budget start --limit <20 or 70> --for pass`. **If it says that a limit is open already, leave that one as it is:** don't stop, raise or replace it. Say so, write down what `budget` says is spent now, and keep to your own figure from there. Look at `budget` before each step. At your figure, stop: say what was found and what is left, to whoever asked for the work. The ledger entry stays open and the pull request a draft.
 - **The change:** `git diff $(git merge-base origin/<base> HEAD) HEAD -- . ':(exclude)<tests and docs>' > <out>/run/change.patch` (from the earlier pass's final commit instead, with `--since`).
-- **The attacked commit** is HEAD now. Each helper that runs code gets its own worktree at it: `git worktree add --detach <out>/wt/<name> HEAD`.
+- **The attacked commit** is HEAD now. Each helper that runs code gets its own worktree at it: `git worktree add --detach <out>/wt/<name> HEAD`. Where a sandbox keeps git from adding one, a clone does as well: `git clone -q --no-hardlinks . <out>/wt/<name>`.
 - **The computer's own rules,** such as a lock for test runs, hold for the helpers too: put them in their briefs.
 
 ## 3. Attack
@@ -90,7 +90,7 @@ Results that wait in a scratch folder get lost. Do these three before anything e
 
 - **S1 and S2, confirmed:** fix each in this pull request, in a commit of its own, with a test that fails before the fix and passes after it. The attacker's test is a start.
 - **S3 and S4, confirmed:** don't fix them here. List them in the pull request, for a follow-up. On a public repository, say what they are about, not how to trigger them.
-- **`needs-human`:** ask once, and put the question at the top of the pull request's description too. While a serious one waits, the pull request stays a draft and the entry open. With the answer, `python3 <ledger.py> correct <id> --set-file <json with the whole "findings" list> --note "<the answer>"`.
+- **`needs-human`:** ask the user once, and put the question at the top of the pull request's description too. While a serious one waits, the pull request stays a draft and the entry open. With the answer, `python3 <ledger.py> correct <id> --set-file <json with the whole "findings" list> --note "<the answer>"`.
 
 ## 6. Attack the fixes, once
 

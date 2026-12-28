@@ -547,6 +547,9 @@ class CoverageTest(Repo):
         self.assertEqual(self.run_ledger("pass-lines", name).splitlines(), [
             f"Red team ({attacked}): 2 attackers, 2 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: none confirmed. 1 listed for a follow-up.",
             f"Planted bugs ({final}): 7 of 10 caught at first, 10 of 10 after new tests; fresh batch 6 of 10."])
+        asks = self.open(findings=[{"id": "contract-2", "verdict": "needs-human", "severity": "S3"}])
+        self.complete(asks)
+        self.assertIn("1 attacker, none confirmed. 1 waits for the owner.", self.run_ledger("pass-lines", asks))
         clean = self.open(findings=[])
         self.complete(clean)
         self.assertEqual(self.run_ledger("pass-lines", clean).splitlines(), [
