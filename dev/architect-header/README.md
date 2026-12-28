@@ -1,7 +1,9 @@
 # architect review header (generator)
 
-`/architect:review` opens with a header when `~/.claude/architect-header.txt` exists on the machine running the
-review, and with none otherwise. The plugin ships no header: yours stays on your machine.
+`/architect:review` opens with a header of yours where one exists on the machine running the review: a file for each
+kind of review, `~/.claude/architect-header-<standard, approach, deep or audit>.txt`, with `architect-header.txt`
+for deep reviews and audits that have none of their own. Quick reviews have none. The plugin ships no header: yours
+stays on your machine.
 
 `make_header.py` makes one from a photo: a Braille line drawing of the people in it with a tagline under it, 64
 columns wide, so it fits the Claude desktop app's chat pane (which wraps Braille past about 68 columns).

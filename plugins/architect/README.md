@@ -89,6 +89,18 @@ Every finding has an id (`R2.C1`: the second review's first course correction), 
 
 **Records and retro.** With the agentops plugin and a registry, each review is recorded as a `review.run` event: its findings, the executor's verdict on each, and, from the next review in the same session, what became of the last one's findings. `agentops reviews` shows the follow-through and answer rates. A hook holds the record until the session has answered each finding by id: an agentops command that records a `review.run` is refused while any of its finding ids is missing from the session's own messages since the review's report arrived, so the verdicts in the registry are answers the user saw. It reads each record the command names, one or several (a `for` loop over files, or `{1,2}`), and looks again for a few seconds before refusing, since the app can write the session's last words to the transcript a moment late. When it can't tell (no record it can read, no report in the transcript), it lets the command through. `/architect:retro [days]` reads a period's reviews, checks follow-through itself where no later review did (from the sessions' redacted digests), and reports what wasn't carried out, problems that recur across sessions, and where the reviewer is weak. With the loopguard plugin it also reports the loops loopguard recorded in the period (`loop.detected`, `loop.escalated`, `loop.cleared`): how many of each kind and in which repos, how many cleared or went to the user, which come back across sessions, and the review findings of the same session that saw them coming or missed them. It can run as a weekly scheduled task.
 
+**Drafts waiting on you.** `/architect:retro` also lists your open draft pull requests whose description carries a question for you, the longest waiting first, in every repository your GitHub login can see. It knows a question by the heading, or the words that open a line, that say so: "For the owner to decide", "Question for you", "Decisions to review", "Needs your call". One buried in a sentence is missed. The wait runs from the day the question entered the description; where GitHub doesn't give the description's history (a cloud session), it is "at most" the pull request's age. It needs `gh`, signed in.
+
+**Headers.** A review can open with a picture of yours, one for each kind of review. The plugin ships none; it prints these files where they exist:
+
+| Review | File in `~/.claude/` | Without it |
+|---|---|---|
+| quick | none, ever | |
+| standard | `architect-header-standard.txt` | nothing |
+| approach | `architect-header-approach.txt` | nothing |
+| deep | `architect-header-deep.txt` | `architect-header.txt`, or nothing |
+| audit | `architect-header-audit.txt` | `architect-header.txt`, or nothing |
+
 The working agent starts the architect with nothing but a focus. The architect builds a digest of the transcript and takes the goal word for word from the user's messages. That way the working agent's own summary of its work can't steer the review. A fork of a session made after a compaction has a transcript that starts at the compaction; the digest puts the record from before it first, from the session's own transcript. The working agent shows the report in full and answers each finding with *adopt*, *decline* (with a reason) or *needs your call*. It checks a finding's facts before adopting it, and applies adopted fixes that keep the scope the same. Anything that changes scope goes to the user as a question with choices (at most 3, recommended option first).
 
 What the architect checks besides speed and blind spots:
@@ -149,6 +161,7 @@ The in-lab rule (list steps that need the owner in person under `In the lab:` be
 | `agents/retro.md` | The retro's rubric: reading a period's reviews across sessions |
 | `skills/retro/SKILL.md` | The `/architect:retro` command |
 | `skills/retro/scripts/loops.py` | The retro's reader of loopguard's loop events in the registry |
+| `skills/retro/scripts/drafts.py` | The retro's list of your open draft pull requests that wait on your answer, with how long each has waited |
 | `skills/review/SKILL.md` | The `/architect:review` command: every step of a quick or standard review. It is loaded whole each time the skill is called, so what only deep reviews and audits need is in the next file |
 | `skills/review/deep-and-audit.md` | The steps deep reviews and audits add: the header, the review's id, the second and outside opinions, the arbiter, the answer key and the grades. Sessions read it in those two modes only |
 | `skills/review/approach-review.md` | The approach review: what the session does in it, the reviewer's order of work, and how its report opens. Read only in that mode |

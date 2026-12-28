@@ -17,13 +17,18 @@ A review looks at one session. The retro looks at all the reviews recorded in th
    python3 "${A}skills/ops/scripts/agentops.py" reviews --days <days> --json > "$F"
    L=$(mktemp "${TMPDIR:-/tmp}/architect-retro-loops-XXXXXX")
    python3 "${CLAUDE_SKILL_DIR}/scripts/loops.py" --days <days> --reviews "$F" > "$L"
+   D=$(mktemp "${TMPDIR:-/tmp}/architect-retro-drafts-XXXXXX")
+   python3 "${CLAUDE_SKILL_DIR}/scripts/drafts.py" > "$D"
    ```
-   The second file holds the loops loopguard recorded in the period (its "you are going in circles" notes, its stops and the loops that cleared), each linked to its session's reviews; it is empty when loopguard isn't installed. If agentops isn't installed or has no registry, say that the retro needs the agentops plugin and a registry, and stop. If the period has neither reviews nor loops, say so and stop.
+   The second file holds the loops loopguard recorded in the period (its "you are going in circles" notes, its stops and the loops that cleared), each linked to its session's reviews; it is empty when loopguard isn't installed. The third lists the user's open draft pull requests whose description carries a question for them, with how long each has waited, whatever the period. It needs only `gh`, signed in.
+
+   If agentops isn't installed or has no registry, say that the retro needs the agentops plugin and a registry. If the period has neither reviews nor loops, say so. Either way, list the waiting drafts yourself, as `Drafts waiting on you` in the retro agent's report format does (the link, how long, the question), or say why they couldn't be read (`failed`), and stop.
 
 2. **Spawn the retro agent** with the Agent tool: `subagent_type: "architect:retro"` (or `"retro"`), `model: "opus"`, `effort: "high"`, `run_in_background: false`. The whole brief is:
    ```
    Reviews: <the file from step 1>
    Loops: <the loops file from step 1>
+   Drafts: <the drafts file from step 1>
    Agentops: <path to agentops.py>
    Days: <days>
    ```

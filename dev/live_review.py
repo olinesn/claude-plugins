@@ -145,9 +145,10 @@ def facts(entries, agents, records):
             "agents": [spent(a) for a in agents]}
 
 
-def problems(mode, f, split=True, version=None):
+def problems(mode, f, split=True, version=None, headers=True):
     """The steps of this mode that the review didn't do, or did wrong. Empty when it did them all. split: this plugin
-    keeps deep's and an audit's steps in a file of their own (from 0.1.37); version: the plugin's, for the record."""
+    keeps deep's and an audit's steps in a file of their own (from 0.1.37); version: the plugin's, for the record;
+    headers: this plugin has a header for each kind of review (from 0.1.42), not one for deep reviews and audits."""
     bad, calls = [], f["calls"]
 
     def need(ok, what):
@@ -192,7 +193,13 @@ def problems(mode, f, split=True, version=None):
     else:
         need(not read_it, f"it read {MOVED}, which {mode} never needs")
         need(not any("Review id:" in b for b in briefs), "its brief has a review id")
-        need(not bash("architect-header.txt"), "it read the header")
+        need(not bash("architect-header.txt"), "it read deep reviews' and audits' header")
+    if mode == "quick":
+        need(not bash("architect-header"), "a quick review looked for a header")
+    elif headers:
+        own = bash(f"architect-header-{mode}.txt")
+        need(own and reviewers and own[0] < reviewers[0], f"it didn't look for {mode}'s header before the reviewer started")
+        need(not two or bash(f"architect-header-{mode}.txt", "architect-header.txt"), "it had no header to fall back on")
     need(len(arbiters) == (mode == "audit"), f"{len(arbiters)} arbiter calls")
     if mode == "audit":
         need(len({calls[i][1].get("description") for i in reviewers}) == 1, "the reviewers' descriptions differ")
@@ -330,7 +337,9 @@ def look(d, session, base, mode, plugin_repo):
     plugin = os.path.join(plugin_repo, "plugins", "architect")
     with open(os.path.join(plugin, ".claude-plugin", "plugin.json")) as fh:
         version = json.load(fh)["version"]
-    return f, problems(mode, f, os.path.exists(os.path.join(plugin, "skills", "review", MOVED)), version)
+    with open(os.path.join(plugin, "skills", "review", "SKILL.md"), encoding="utf-8") as fh:
+        headers = "architect-header-standard.txt" in fh.read()
+    return f, problems(mode, f, os.path.exists(os.path.join(plugin, "skills", "review", MOVED)), version, headers)
 
 
 def numbers(f):

@@ -74,7 +74,7 @@ On Windows, where `python3` can be the Microsoft Store's shortcut that runs no P
 
    An agent's report that "was delivered to you as a message" is in that message; `collect` finds it either way.
 
-9. **Record it,** if agentops is set up; otherwise skip this silently. Write a JSON file with `architect` (this plugin's version: `0.1.41`), `run` (the run's folder name), `other` (the public repository), `differences` (one each: `{"claim", "recommendation": adopt|other could adopt|each fits|test first, "checked": both|one|no}`, claims at most 120 characters), then:
+9. **Record it,** if agentops is set up; otherwise skip this silently. Write a JSON file with `architect` (this plugin's version: `0.1.42`), `run` (the run's folder name), `other` (the public repository), `differences` (one each: `{"claim", "recommendation": adopt|other could adopt|each fits|test first, "checked": both|one|no}`, claims at most 120 characters), then:
 
    ```
    A=$(ls -d ~/.claude/plugins/cache/*/agentops/*/ 2>/dev/null | sort -V | tail -1)
