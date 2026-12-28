@@ -322,7 +322,7 @@ if re.search(r"check_\\w+|ssh", command):
 
         def sleep(_seconds):
             looks.append(1)
-            asked = [f for f in os.listdir(self.box) if f.endswith(".asked")]
+            asked = sorted(f for f in os.listdir(self.box) if f.endswith(".asked"))
             if len(looks) == 3 and answer:
                 trial_rig.put(os.path.join(self.box, asked[-1][:-len(".asked")] + answer), '{"job": "j-1", "since": 1}')
         r = trial_rig.hook(self.box, {"tool_name": "Bash", "cwd": self.box, "tool_input": dict({"command": command}, **more)}, sleep)

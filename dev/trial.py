@@ -48,6 +48,7 @@ how long the series took, how long it held the lock, and about how long it would
 when every agent ran to its end and was scored, whatever the score; 1 when one didn't; 2 on a usage error. Needs a
 signed-in `claude`. On a machine without the lock nothing waits."""
 import argparse
+import contextlib
 import copy
 import heapq
 import json
@@ -224,14 +225,11 @@ def stop_test(path):
     """End a test whose agent has ended, and give the lock back. The agent's shell wrote the process id, so it counts only
     when that process runs this job's command."""
     if not os.path.exists(path + ".done"):
-        try:
-            with open(path + ".pid", encoding="utf-8") as f:
-                pid = int(f.read())
-            said = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-            if path in said and trial_rig.group_of(pid):
+        pid = trial_rig.shell_of(path)
+        said = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout if pid else ""
+        if path in said:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(pid, signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
         trial_rig.put(path + ".done", "")
 
 

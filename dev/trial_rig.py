@@ -147,20 +147,22 @@ def held_since(busy):
     return time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) if m else None
 
 
-def group_of(pid):
-    """The process group a command's shell leads, or None when it leads none."""
+def group_alive(leader):
+    """Whether anything is left of the process group a command's shell led. Its own id names it after it has ended."""
     try:
-        return pid if os.getpgid(pid) == pid else None
-    except (ProcessLookupError, PermissionError):
-        return None
-
-
-def group_alive(group):
-    try:
-        os.killpg(group, 0)
+        os.killpg(leader, 0)
     except (ProcessLookupError, PermissionError):  # on macOS a group with only a zombie left refuses the signal
         return False
     return True
+
+
+def shell_of(path):
+    """The process id of a job's shell, or None while there is none."""
+    try:
+        with open(path + ".pid", encoding="utf-8") as f:
+            return int(f.read())
+    except (FileNotFoundError, ValueError):  # not there yet, or not written yet
+        return None
 
 
 def hold(path, seconds, clock=time):
@@ -175,21 +177,14 @@ def hold(path, seconds, clock=time):
     now, job = time.time(), os.environ.get("RIG_JOB", "")
     since = held_since(busy) if f"job={job} " in busy else None
     put(path + ".go", json.dumps({"job": job, "since": min(since or now, now)}))
-    began, pid, group = clock.monotonic(), None, None
+    began = clock.monotonic()
     while not os.path.exists(path + ".done"):
-        if pid is None:
-            try:
-                with open(path + ".pid", encoding="utf-8") as f:
-                    pid = int(f.read())
-                group = group_of(pid)
-            except (FileNotFoundError, ValueError):  # not there yet, or not written yet
-                if clock.monotonic() - began > START_S:
-                    break
-        elif not alive(pid):
+        pid = shell_of(path)
+        if not alive(pid) if pid else clock.monotonic() - began > START_S:
             break
         clock.sleep(POLL)
-    until = clock.monotonic() + seconds
-    while group and group_alive(group) and clock.monotonic() < until:
+    until, pid = clock.monotonic() + seconds, shell_of(path)
+    while pid and group_alive(pid) and clock.monotonic() < until:
         clock.sleep(POLL)
     put(path + ".done", "")
 
