@@ -332,6 +332,7 @@ SAME = dict.fromkeys(FILES, "1\n")
 @given(TREES, TREES, st.lists(TREES, min_size=2, max_size=3), st.integers(0, 3), st.integers(0, 3))
 @example(dict(SAME, **{"src/copy.py": None}), dict(SAME, **{"src/copy.py": None, "tool.py": None}), [dict(SAME, **{"tool.py": "2\n"})] * 2, 0, 2)
 @example(SAME, dict(SAME, **{"src/clock/tick.py": "2\n"}), [dict(SAME, **{"src/copy.py": "2\n"})] * 3, 0, 1)
+@example(SAME, SAME, [dict(SAME, **{"src/copy.py": "2\n"}), SAME, SAME], 0, 1)  # it took back all that the pass attacked
 def test_what_is_held_and_covered_agrees_with_a_simple_model(base, main, work, attacked, final):
     """main moves on by itself; the pull request has two or three commits and then a merge of main."""
     merged = {f: work[-1][f] if work[-1][f] != base[f] else main[f] for f in FILES}
@@ -361,7 +362,7 @@ def test_what_is_held_and_covered_agrees_with_a_simple_model(base, main, work, a
             for k, commit in enumerate(ids):
                 covered, why = passes.check(known, "a/b", 1, commit, ledger.seen_here(None))
                 same = all(mine[k][0][f] == text for f, text in held[final].items()) and all(held[final].get(f, "") == text for f, text in held[k].items())
-                assert covered == (k == final or same), (k, attacked, final, why)
+                assert covered == (k == final or bool(held[final]) and same), (k, attacked, final, why)  # one that holds nothing: its final commit alone
     finally:
         os.chdir(was)
         shutil.rmtree(folder, ignore_errors=True)
