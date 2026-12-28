@@ -42,7 +42,8 @@ hook therefore isn't there to refuse an agent's tests: it does so for any comman
 job too. An agent that ran `rig.sh run` by itself would spend its own time in line.
 
 **What waiting costs an agent.** No time: the clock of `limit` stops while it waits, and a command's own time limit starts
-when it has the lock. When several of an agent's helpers work at once and one of them waits, the agent counts as waiting.
+when it has the lock. When several of an agent's helpers work at once and one of them waits, the agent counts as waiting, but not
+while a test of its own has the lock. So a test that never ends keeps the lock no longer than its agent's `limit`.
 A command that is to run in the background is waited for before the agent goes on. `budget` is `claude`'s own
 --max-budget-usd, which counts dollars only, and waiting costs none by itself. But the prompt cache lasts an hour (Claude
 Code 2.1.357), so after a longer wait the next reply pays for the whole conversation again, out of the same budget:
@@ -195,6 +196,8 @@ class Line:
                 run["gave_up"] = said["no"]
             else:
                 run.update(waited=now - run["asked"], hold=said["hold"])
+        # with a test of its own under the lock the agent is at work: one that never ends must meet the agent's limit
+        waiting = waiting and not any(r["waited"] is not None and not os.path.exists(p + ".done") for p, r in self.runs.items())
         if waiting and self.since is None:
             self.since = now
         elif not waiting and self.since is not None:

@@ -121,6 +121,10 @@ class Clock:
     def monotonic(self):
         return self.now
 
+    def whole(self):
+        """Whole seconds: what polls every 0.2 s is a little late, and that adds up."""
+        return int(self.now + 0.1)
+
     def sleep(self, seconds):
         self.now += seconds
         for when in sorted(w for w in self.at if w <= self.now):
@@ -166,7 +170,7 @@ class Waiting(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def queue(self, tag, path):
-        self.rigs.append({"tag": tag, "path": path, "process": Process(), "asked": round(self.clock.now), "had": None})
+        self.rigs.append({"tag": tag, "path": path, "process": Process(), "asked": self.clock.whole(), "had": None})
         return self.rigs[-1]["process"]
 
     def step(self):
@@ -175,16 +179,16 @@ class Waiting(unittest.TestCase):
         for path, test in self.tests.items():
             heard = test["began"] is None and trial_rig.said(path + ".answer")
             if heard and "job" in heard:
-                test.update(began=round(now), hold=heard["hold"])
+                test.update(began=self.clock.whole(), hold=heard["hold"])
                 trial_rig.put(path + ".pid", "7")
             if test["began"] is not None and now >= test["began"] + test["takes"] and not os.path.exists(path + ".done"):
                 trial_rig.put(path + ".done", "")
         for rig in self.rigs:
             if not self.hold and rig["process"].code is None and now >= self.free:
-                rig["had"] = [round(now), None]
+                rig["had"] = [self.clock.whole(), None]
                 self.hold = rig, trial_rig.once(rig["path"] + ".took", {"since": now}) and trial_rig.Hold(rig["path"], "j", 600, now)
         if self.hold and (not self.hold[1] or self.hold[1].look(now)):
-            self.hold[0]["had"][1] = round(now)
+            self.hold[0]["had"][1] = self.clock.whole()
             self.hold[0]["process"].code, self.hold, self.free = 0, None, now + self.others
 
     def had(self):
@@ -228,6 +232,15 @@ class Waiting(unittest.TestCase):
         self.asks("001", 1, 1000)
         self.assertEqual(self.follow(limit=60), ("hung: stopped after 60 s of its own time", 60, 10))
 
+    def test_a_test_that_never_ends_keeps_the_lock_only_until_its_agents_limit(self):
+        self.asks("001", 1, 1e9)
+        self.asks("002", 10 + trial_rig.JOIN_S, 10)  # the agent waits in line behind its own test
+        self.assertEqual(self.follow(limit=400)[0], "hung: stopped after 400 s of its own time")
+        self.assertAlmostEqual(self.ended[0], 400, delta=2)
+        self.line.close()
+        self.step()
+        self.assertIsNone(self.hold)
+
     def test_two_tests_in_line_at_once_are_one_wait(self):
         self.free = 300
         self.asks("001", 100, 10)
@@ -259,8 +272,7 @@ class Waiting(unittest.TestCase):
         self.ends(300)
         self.assertEqual(self.follow(), ("", 250, 50))
         self.assertIn("rig.sh ended without the lock (exit 1)", trial_rig.said(path + ".answer")["no"])
-        self.assertEqual((self.tests[path]["began"], len(self.rigs)), (None, 2))
-        self.assertAlmostEqual(self.began()[1], 250, delta=1)
+        self.assertEqual((self.began(), len(self.rigs)), ([None, 250], 2))
 
     def test_a_stopped_series_stops_its_agents(self):
         self.when(50, self.series.stopped.set)
@@ -312,6 +324,16 @@ class Waiting(unittest.TestCase):
         self.ends(500)
         self.follow()
         self.assertEqual((self.began(), self.had(), [r["process"].code for r in self.rigs]), ([None, None], [], [-15]))
+
+    def test_the_series_says_that_it_leaves_before_it_does(self):
+        self.free, said = 400, []  # else a lock that comes just then tells a test to start, and is taken away
+        self.asks("001", 100, 10)
+        self.when(150, lambda: setattr(self.rigs[0]["process"], "terminate",
+                                       lambda: said.append(os.path.exists(self.rigs[0]["path"] + ".took"))))
+        self.when(200, self.line.close)
+        self.ends(210)
+        self.follow()
+        self.assertEqual(said, [True])
 
     def test_one_agents_end_leaves_the_others_in_line(self):
         self.free = 400
