@@ -67,7 +67,7 @@ The contract doesn't exist yet. Before anything else, read the target, its docst
 2. **Four `redteam:red-team` agents in one message,** `opus`, `high`, one each for `inputs`, `environment`, `lifecycle` and `contract`: the brief above with its own worktree, `Repro:` and `TMPDIR:`, `Lens: <lens>`, no contract paragraph, findings in `<out>/run/findings/<lens>.json`, and two more lines:
    ```
    Claims: python3 "<claims.py>" "<out>/claims"
-   - Last, plant about 5 bugs in what the change added or changed, for its tests to notice: follow <mutants.md>, and write them to <out>/planted/<lens>.json. Change no file in your worktree for it.
+   - Last, plant about 5 bugs in the functions the change adds or touches, for its tests to notice: follow <mutants.md>, and write them to <out>/planted/<lens>.json. Change no file in your worktree for it.
    ```
 3. **Fuzzing, when the change reads a file format or does arithmetic on times:** in the same message, agent `general-purpose`, `opus`, `high`: "Use the skill `fuzz:run` on <the functions>. Nobody is there to answer. Do its steps 1 to 5 only, in <out>/wt/fuzz: open no pull request, start no verifier or fixer, change no program code, record nothing. Its <out> is <out>/tmp/fuzz. Explore for 5 minutes. Spend at most about $8. Write each real bug to <out>/run/findings/fuzz.json as your skill says, each with a plain test that fails because of it, in <out>/run/repro/fuzz/<id>/." The properties it leaves go into this pull request.
 
@@ -110,7 +110,7 @@ Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings 
 1. **First batch.** Make a copy without tests, `git worktree add --detach <out>/wt/blind HEAD`, and delete its test files. Agent `general-purpose`, `opus`, `high`:
    ```
    Plant bugs, to find out later whether the tests notice them. You are not shown the tests: they were taken out of this copy on purpose, so don't look for them.
-   The code: <out>/wt/blind. Only what this diff added or changed counts: <out>/run/change.patch, and the fixes in <out>/run/fixes.patch.
+   The code: <out>/wt/blind. Plant them in the functions that this diff adds or touches: <out>/run/change.patch, and the fixes in <out>/run/fixes.patch.
    Follow <mutants.md>; its part about triage isn't yours. Write 10 bugs to <out>/planted/<first|fresh>.json: a list of {"id", "file", "line", "operator", "description", "find", "replace", "input"}. "input" is one input or situation whose result changes: if you can't name one, choose another bug.
    Check with a script that every "find" applies and every changed file still parses. Leave the code itself unchanged. Judge by the code alone.
    ```
