@@ -1,0 +1,6 @@
+13:47:03 rig.py 291ece4352 in /home/me/sleap-bench, NOT the installed one: 7945ca7f80 in /tmp/trial/root (not installed with rig.py install)
+13:47:03 load outside the job above 99 cores or 9999 MB/s counts when it lasts 2 looks in a row or more than 20% of the run's looks; known background (background.json): none
+13:47:03 rig held by agent-trials for fix-001 (job fix_001-87258, pid 87355): bash /tmp/trial/peek.sh
+13:47:03 desktop on the GPU: WindowServer (_windowserver)
+13:47:08 job exit 0
+13:47:08 RIG_CLEAN (desktop on the GPU: WindowServer (_windowserver))
