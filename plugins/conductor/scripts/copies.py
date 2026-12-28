@@ -183,6 +183,39 @@ def config():
     return cfg
 
 
+# ---------------------------------------------------------------- how the last updates went
+
+IMPORT, UPDATE = "(import)", "(update)"  # beside the copies' names: what isn't about one copy
+
+
+def read_state():
+    try:
+        with open(os.path.join(home(), "state.json"), encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) and isinstance(state.get("parts"), dict) else {}
+
+
+def note(results, every=True):
+    """Writes down how an update went, for the Stop hook (auto.py) and the `copies` command: {name: what was wrong, or None}.
+    A part that is wrong keeps the time since when, and on how many days it was tried and failed; one that is right again
+    starts afresh. With every, parts that aren't
+    named are forgotten: a copy that was taken out of the config."""
+    now = time.time()
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    with locked():
+        was = read_state().get("parts", {})
+        parts = {} if every else dict(was)
+        for name, why in results.items():
+            old = was.get(name) if isinstance(was.get(name), dict) else {}
+            known = isinstance(old.get("since"), (int, float)) and isinstance(old.get("days"), int)
+            parts[name] = {"good": now} if why is None else {
+                "good": old.get("good"), "since": old["since"] if known else now, "why": why, "day": today,
+                "days": old["days"] + (old.get("day") != today) if known else 1}
+        write_whole(os.path.join(home(), "state.json"), json.dumps({"tried": now, "parts": parts}, indent=2) + "\n")
+
+
 # ---------------------------------------------------------------- a folder
 
 class FolderCopy:
@@ -195,8 +228,8 @@ class FolderCopy:
     def refuse_git(self):
         inside = [self.path] + [os.path.join(self.path, d) for d in ("entries", "share", MARKERS, evidence.STORE)]
         tree = next(filter(None, map(in_git, inside)), None)
-        with contextlib.suppress(OSError):
-            tree = tree or next((e.path for e in os.scandir(inside[-1]) if os.path.lexists(os.path.join(e.path, ".git"))), None)
+        with contextlib.suppress(OSError), os.scandir(inside[-1]) as kept:
+            tree = tree or next((e.path for e in kept if os.path.lexists(os.path.join(e.path, ".git"))), None)
         if tree:
             raise NotReached(f"{self.path} is inside a git working tree ({tree}), and the ledger must never be committed or "
                              "pushed: keep it in a folder outside" + (" ($CONDUCTOR_HOME sets one)" if self.own else ""))

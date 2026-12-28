@@ -20,6 +20,7 @@ from hypothesis import strategies as st  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "conductor", "scripts"))
+import auto  # noqa: E402
 import copies  # noqa: E402
 import entries as en  # noqa: E402
 import evidence  # noqa: E402
@@ -628,5 +629,52 @@ def test_a_private_name_is_found_however_it_is_written(name, data):
         with mock.patch.dict(os.environ, PR_STANDARDS_PRIVATE_NAMES=path):
             assert render.names_in(files, render.private_names()) == [2]
             assert render.names_in({"SUMMARY.md": "| 2026-01-02 | nobody |"}, render.private_names()) == []
+    finally:
+        shutil.rmtree(tmp)
+
+
+# ---------------------------------------------------------------- what the user hears of updates that fail
+
+@given(st.lists(st.tuples(st.sampled_from([1800, 6 * 3600, 86400, 86400, 5 * 86400]), st.sampled_from(["good", "bad", "never ends"]), st.integers(1, 4)),
+                max_size=10))
+@example([(86400, "never ends", 1), (5 * 86400, "good", 1)])
+@example([(86400, "bad", 1), (5 * 86400, "bad", 1)])
+@example([(86400, "never ends", 4), (1800, "good", 1), (86400, "bad", 4), (7 * 86400, "bad", 1)])
+def test_the_user_hears_of_trouble_by_the_rule_said_plainly(history):
+    """Each step, some times over: time goes by, a turn ends (which may warn, and starts an update), another turn ends while
+    the update runs, and the update ends in one of three ways."""
+    tmp, now, told = tempfile.mkdtemp(), 1_800_000_000.0, {}
+    failed, unended, running = set(), set(), None  # the days it failed on, and those with a start that never ended, since it last didn't
+
+    def heard(now):
+        want = set()
+        for name, days in (("cup", failed), ("(started)", unended)):
+            if len(days) >= 3 and (name not in told or now - told[name] >= 7 * 86400):
+                want.add(name)
+                told[name] = now
+            elif not days:
+                told.pop(name, None)
+        said = auto.overdue(now) or ""
+        assert {n for n, words in (("cup", 'the copy "cup"'), ("(started)", "no automatic update")) if words in said} == want
+    try:
+        with mock.patch.dict(os.environ, CONDUCTOR_HOME=tmp):
+            for gap, end, times in history:
+                for _ in range(times):
+                    now += gap
+                    heard(now)
+                    assert auto.claim(now)
+                    unended |= {running} if running else set()  # only now is it known that the one before didn't end
+                    running = auto.day_of(now)
+                    heard(now + 1)
+                    if end == "never ends":
+                        continue
+                    running = None
+                    unended.clear()
+                    if end == "good":
+                        failed.clear()
+                    else:
+                        failed.add(auto.day_of(now + 2))
+                    with mock.patch.object(copies.time, "time", lambda now=now: now + 2):
+                        copies.note({"cup": None if end == "good" else "not reached"})
     finally:
         shutil.rmtree(tmp)

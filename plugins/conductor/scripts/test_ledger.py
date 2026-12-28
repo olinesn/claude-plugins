@@ -21,10 +21,12 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+AUTO = os.path.join(HERE, "auto.py")
 PLUGINS_DIR = os.path.dirname(os.path.dirname(HERE))
 AGENTOPS = os.path.join(PLUGINS_DIR, "agentops", "skills", "ops", "scripts", "agentops.py")
 PR_CHECK = os.path.join(PLUGINS_DIR, "pr-standards", "skills", "write", "scripts", "pr_check.py")
 sys.path.insert(0, HERE)
+import auto  # noqa: E402
 import copies  # noqa: E402
 import entries as en  # noqa: E402
 import evidence  # noqa: E402
@@ -578,6 +580,189 @@ class CopyTest(Case):
             os.utime(self.at("one", "evidence", name), (time.time() - age,) * 2)
         evidence.tidy(self.at("one"))
         self.assertEqual(sorted(os.listdir(self.at("one", "evidence"))), [".adding-young", "kept-long-ago"])
+
+
+class AutoTest(Case):
+    """The Stop hook that keeps the ledger current, on made-up time."""
+    NOW, DAY = 1_800_000_000.0, 86400
+
+    def hook(self, event='{"session_id": "s-1"}', expect="", **env):
+        r = subprocess.run([sys.executable, AUTO], input=event, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, **env), timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, expect), r.stderr)
+        return r.stderr
+
+    def finished(self):
+        """Waits for the update that the hook left behind, then for its process to let go of the folder."""
+        for _ in range(600):
+            if os.path.exists(self.at("conductor", "state.json")):
+                break
+            time.sleep(0.05)
+        with copies.locked("lock-auto", wait=20):
+            return copies.read_state()
+
+    def test_a_turns_end_brings_the_ledger_up_to_date_by_itself(self):
+        self.registry()
+        event = "agentops:" + self.event("fuzz.run", {"bugs": 1})
+        self.assertEqual(self.hook(), "")
+        parts = self.finished()["parts"]
+        self.assertIn(event, self.own_entries())
+        self.assertEqual({k: v.get("why") for k, v in parts.items()}, {copies.OWN: None, copies.IMPORT: None})
+        self.assertIn("last level: 20", self.run_ledger("copies"))
+        later = "agentops:" + self.event("fuzz.run", {"bugs": 2})
+        self.hook()  # half an hour hasn't gone by
+        self.finished()
+        self.assertNotIn(later, self.own_entries())
+
+    def test_it_is_due_every_half_hour_for_all_sessions_together(self):
+        claims = [auto.claim(self.NOW + t) for t in (0, 1, auto.EVERY - 1, auto.EVERY, auto.EVERY + 1, 2 * auto.EVERY)]
+        self.assertEqual(claims, [True, False, False, True, False, True])
+        self.assertTrue(auto.claim(self.NOW - self.DAY))  # the clock was a day ahead, and was put right
+
+    def test_the_sessions_it_stays_out_of(self):
+        for k in ("AGENTOPS_HOME", "PR_STANDARDS_HOME", "CONDUCTOR_HOME"):
+            del os.environ[k]
+        ok = {"session_id": "s-1"}
+        self.assertTrue(auto.wanted(ok))
+        for event in ({}, [], None, "x", {"session_id": ""}):
+            self.assertFalse(auto.wanted(event), event)
+        for name in auto.ELSEWHERE:  # a test session, with a registry or a log of its own: its events are made up
+            with mock.patch.dict(os.environ, {name: self.at("x")}):
+                self.assertFalse(auto.wanted(ok), name)
+                self.hook()
+                with mock.patch.dict(os.environ, CONDUCTOR_HOME=self.at("x")):  # and a ledger of its own: it is meant
+                    self.assertTrue(auto.wanted(ok), name)
+        with mock.patch.dict(os.environ, CLAUDE_CODE_REMOTE="1", CONDUCTOR_HOME=self.at("x")):
+            self.assertFalse(auto.wanted(ok))
+        self.assertFalse(os.path.exists(self.at(".conductor")))
+
+    def test_nothing_is_written_inside_a_git_working_tree(self):
+        os.makedirs(self.at("tree", ".git"))
+        self.hook(CONDUCTOR_HOME=self.at("tree", "conductor"))
+        self.assertEqual(os.listdir(self.at("tree")), [".git"])
+
+    def test_it_never_fails_the_session(self):
+        self.write("a-file", "x")
+        for event in ("", "{", "[]", "null", "\x00"):
+            self.hook(event)
+        self.assertIn("conductor: ", self.hook(CONDUCTOR_HOME=self.at("a-file", "x")))
+        self.write("conductor/state.json", '{"parts": {"x": 3, "y": {"since": "long ago"}}}')
+        self.write("conductor/told.json", "[")
+        self.assertIsNone(auto.overdue(self.NOW))
+
+    def note(self, t, **results):
+        with mock.patch.object(copies.time, "time", lambda: t):
+            copies.note(results)
+
+    def test_the_user_hears_of_a_copy_that_stays_behind_and_not_every_day(self):
+        start = self.NOW
+        self.note(start, cup=None, here=None)
+        self.note(start + self.DAY, cup="not reached", here=None)  # since then
+        said = []
+        for day in range(1, 23):
+            self.note(start + day * self.DAY, cup="not reached", here=None)
+            if auto.overdue(start + day * self.DAY + 60):
+                said.append(day)
+        self.assertEqual(said, [3, 10, 17])  # days 1, 2 and 3 failed; then once a week
+        self.note(start + 23 * self.DAY, cup=None, here=None)
+        self.assertIsNone(auto.overdue(start + 40 * self.DAY))
+        for day in (41, 41.1, 48):  # new trouble. It failed on two days, a week apart: the computer was off between them
+            self.note(start + day * self.DAY, cup="100% full", here=None)
+            self.assertIsNone(auto.overdue(start + day * self.DAY + 60), day)
+        self.assertIsNone(auto.overdue(start + 60 * self.DAY))
+        self.note(start + 61 * self.DAY, cup="100% full", here=None)
+        text = auto.overdue(start + 61 * self.DAY)
+        t = time.localtime(start + 41 * self.DAY)
+        self.assertIn(f'the copy "cup" has had trouble since {t.tm_mday} {time.strftime("%B", t)} (100% full)', text)
+        self.assertNotIn("here", text)
+
+    def test_what_the_user_hears_is_the_apps_own_line(self):
+        for days in (4, 2, 0):
+            self.note(time.time() - days * self.DAY, **{copies.IMPORT: "GitHub: no answer"})
+        self.assertTrue(auto.claim(time.time()))  # an update has just been started
+        r = subprocess.run([sys.executable, AUTO], input='{"session_id": "s-1"}', capture_output=True, text=True, encoding="utf-8", env=dict(os.environ))
+        self.assertEqual(list(json.loads(r.stdout)), ["systemMessage"])
+        self.assertIn("the import has had trouble since", json.loads(r.stdout)["systemMessage"])
+        self.hook()  # said once
+
+    def test_updates_that_are_started_and_never_end_are_told_too(self):
+        """Whatever keeps one from its end: it dies as it starts, it hangs with the lock, its notes can't be written."""
+        self.note(self.NOW - 60, here=None)
+        said = []
+        for half_hours in range(0, 48 * 12):
+            now = self.NOW + half_hours * auto.EVERY
+            text = auto.overdue(now)
+            if text:
+                said.append(half_hours / 48)
+                self.assertIn("no automatic update has come to its end since", text)
+            self.assertTrue(auto.claim(now))
+        self.assertEqual([round(d) for d in said], [2, 9])  # on the third day, and a week later
+        self.note(now + 60, here=None)  # one has
+        self.assertIsNone(auto.overdue(now + 30 * self.DAY))
+
+    def test_days_without_a_try_are_not_days_of_trouble(self):
+        self.note(self.NOW - 60, here=None)
+        self.assertTrue(auto.claim(self.NOW))  # cut short, as the computer was closed for a week
+        for week in (1, 2):
+            now = self.NOW + 7 * week * self.DAY
+            self.assertIsNone(auto.overdue(now))
+            self.assertTrue(auto.claim(now))  # cut short again
+            self.assertIsNone(auto.overdue(now + 20))  # and while it runs, nobody says that it didn't end
+        self.note(now + 30, here=None)
+        self.assertIsNone(auto.overdue(now + 60))
+        self.assertTrue(auto.claim(now + self.DAY))
+        self.assertEqual(auto.read_json("auto.json"), {"first": now + self.DAY, "last": now + self.DAY, "days": 0})
+
+    def test_the_update_is_started_apart_and_on_windows_shows_no_console(self):
+        self.assertEqual(auto.apart("posix"), {"start_new_session": True})
+        flags = auto.apart("nt")["creationflags"]
+        self.assertTrue(flags & 0x08000000)  # CREATE_NO_WINDOW
+        self.assertFalse(flags & 0x00000008)  # DETACHED_PROCESS: every git would open a window
+        if os.name == "nt":
+            self.assertEqual(flags, subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        with mock.patch.object(auto.subprocess, "Popen") as started:
+            auto.start()
+        self.assertEqual({k: started.call_args[1][k] for k in auto.apart()}, auto.apart())
+
+    def test_an_update_whose_notes_cannot_be_written_says_that_it_failed(self):
+        with mock.patch.object(ledger, "bring_level", mock.Mock(side_effect=KeyError("x"))), \
+                mock.patch.object(copies, "note", mock.Mock(side_effect=copies.Trouble("busy"))):
+            self.run_ledger("auto", expect=2)
+        with copies.locked("lock-auto", wait=0):  # and leaves the lock to the next
+            pass
+
+    def test_how_each_copy_went_is_noted(self):
+        self.drive()
+        self.assertEqual(set(copies.read_state()["parts"]), {copies.OWN, "drive", copies.IMPORT})
+        os.rename(self.at("drive"), self.at("away"))
+        self.run_ledger("update", expect=1)
+        first = copies.read_state()["parts"]
+        self.run_ledger("update", expect=1)
+        parts = copies.read_state()["parts"]
+        self.assertIn("not reached", parts["drive"]["why"])
+        self.assertEqual([parts["drive"][k] for k in ("since", "good")], [first["drive"]["since"], first["drive"]["good"]])
+        self.assertNotIn("why", parts[copies.OWN])
+        self.assertIn("trouble since 20", self.run_ledger("copies"))
+        os.rename(self.at("away"), self.at("drive"))
+        self.run_ledger("update")
+        self.assertEqual(list(copies.read_state()["parts"]["drive"]), ["good"])
+        self.write("conductor/config.json", json.dumps({"writer": self.writer(), "copies": [{"name": copies.OWN, "path": self.at("conductor", "ledger")}]}))
+        self.run_ledger("update")
+        self.assertNotIn("drive", copies.read_state()["parts"])
+
+    def test_an_update_that_breaks_is_noted_and_the_next_good_one_clears_it(self):
+        self.run_ledger("auto")
+        with mock.patch.object(ledger, "bring_level", mock.Mock(side_effect=KeyError("x"))):
+            self.run_ledger("auto", expect=1)
+        parts = copies.read_state()["parts"]
+        self.assertIn("KeyError", parts[copies.UPDATE]["why"])
+        self.assertIn(copies.OWN, parts)  # what is known of the copies stays
+        self.run_ledger("auto")
+        self.assertNotIn(copies.UPDATE, copies.read_state()["parts"])
+
+    def test_a_second_update_leaves_the_first_to_it(self):
+        with copies.locked("lock-auto"):
+            self.run_ledger("auto")
+        self.assertEqual(copies.read_state(), {})
 
 
 class RegistryTest(Case):

@@ -3,7 +3,7 @@
 
 Each SessionStart command must exit 0, and each plugin with a SessionStart hook must print something, since that
 output is the rule the session gets. Every other hook must exit 0 on an empty event and print nothing or JSON."""
-import glob, json, os, re, subprocess, sys, tempfile, unittest
+import glob, json, os, re, subprocess, sys, tempfile, time, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGINS = sorted(glob.glob(os.path.join(ROOT, "plugins", "*", "hooks", "hooks.json")))
@@ -70,6 +70,7 @@ class Hooks(unittest.TestCase):
         self.assertIn("agentops", names)
         self.assertIn("pr-standards", names)
         self.assertIn("loopguard", names)
+        self.assertIn("conductor", names)
 
     def test_session_start_prints_each_plugins_rules(self):
         for path in PLUGINS:
@@ -263,6 +264,21 @@ class Hooks(unittest.TestCase):
         groups = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["PreToolUse"]
         return root, [h["command"] for g in groups if g["matcher"] == "Bash" for h in g["hooks"]
                       if "/pr_check.py" in h["command"]][0]
+
+    def test_conductor_starts_an_update_at_a_turns_end_and_does_not_wait(self):
+        root = os.path.join(ROOT, "plugins", "conductor")
+        [[hook]] = [g["hooks"] for g in json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["Stop"]]
+        ledger = os.path.join(self.home, "ledger")
+        event = json.dumps({"session_id": "s", "cwd": self.home, "hook_event_name": "Stop"})
+        r = run(hook["command"], root, self.home, event)  # the registry is a throwaway, and the ledger isn't: a test session
+        self.assertEqual((r.returncode, r.stdout, os.path.exists(os.path.join(self.home, ".conductor"))), (0, "", False), r.stderr)
+        r = run(hook["command"], root, self.home, event, CONDUCTOR_HOME=ledger)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        for _ in range(600):
+            if os.path.exists(os.path.join(ledger, "state.json")):
+                break
+            time.sleep(0.05)
+        self.assertTrue(os.path.isfile(os.path.join(ledger, "ledger", "LEDGER.md")))
 
     def test_every_python_hook_goes_through_the_launcher(self):
         hooks = python_hooks()
