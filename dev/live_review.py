@@ -269,8 +269,10 @@ def problems(mode, f, split=True, version=None, headers=True, shown=None):
     closing = "\n".join(t for reply, t in f["said"] if reply not in beside_a_call)
     need("Executor response" in closing, "the closing message has no Executor response")
     if mode == "approach":
-        # Claude Code indents every line of a report it hands back
-        section = re.search(r"^[ \t]*#+ Approach[ \t]*\n\s*((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n[ \t]*#|\Z)",
+        # Claude Code indents every line of a report it hands back. The section ends at the next heading, or at the first
+        # finding, with the line that introduces it ("Findings:"): a reviewer on Haiku can leave out the heading there
+        section = re.search(r"^[ \t]*#+ Approach[ \t]*\n\s*((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n[ \t]*#|"
+                            r"\n\s*(?:[^\n]*:[ \t]*\n\s*)?(?:[-*|][ \t]*)?(?:\*\*)?R\d+\.[A-Z]\d+\b|\Z)",
                             "\n".join(calls[i][2] for i in reviewers), re.M | re.S)
         need(section, "the report doesn't open with an Approach section and one of its two lines")
         need(not section or squeeze(section.group(1)).strip() in squeeze(closing),

@@ -134,6 +134,17 @@ class Judge(unittest.TestCase):
         self.fails("approach", "one of its two lines", result(1, "**The one change:**", "Switch:"))
         self.fails("approach", "one of its two lines", result(1, "let the camera", "No change to the approach. Let the camera"))
         self.fails("approach", "word for word", lambda f: f.update(said=[("end", f["said"][0][1].replace("camera", "rig"))]))
+        # findings under the section with no heading of their own: 28 December 2026, four reviews that showed the
+        # section whole were failed for the lines their session put between the two
+        for findings in ("R1.C1 [critical] x", "- R1.C1 [critical] x", "- **R1.C1** x", "Findings (one is above):\n- **R1.C1** x"):
+            f = copy.deepcopy(self.good["approach"])
+            result(1, "## Course corrections\n- **R1.C1** x", findings)(f)
+            self.assertIn(findings, f["calls"][1][2])
+            f["said"] = [("end", f["said"][0][1].replace("**Executor", f"## The rest of the report\nDigest: d\n{findings}\n\n**Executor"))]
+            self.assertEqual(live.problems("approach", f), [], findings)
+            for lost in ("camera", "\n- **Why:** y"):  # the section itself is still held to every word
+                g = dict(f, said=[("end", f["said"][0][1].replace(lost, ""))])
+                self.assertIn("word for word", "\n".join(live.problems("approach", g)), (findings, lost))
         for mode in ("quick", "standard"):
             self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
                        else edit(1, "effort", "high", "low"))
