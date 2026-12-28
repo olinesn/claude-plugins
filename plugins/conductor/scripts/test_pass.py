@@ -92,7 +92,8 @@ class DecideTest(Repo):
         self.assertEqual((d["base"], d["list"]), (self.base, LIST))
 
     def test_what_no_rule_names_needs_none(self):
-        self.commit({"src/show.py": "print(1)\n", "docs/new.py": "x\n", "tests/new_tool.py": "x\n", "a/test_b.py": "x\n", "data.json": "{}\n"})
+        self.commit({"src/show.py": "print(1)\n", "docs/new.py": "x\n", "tests/new_tool.py": "x\n", "a/test_b.py": "x\n", "data.json": "{}\n",
+                     "a/__init__.py": "x\n", ".github/workflows/checks.yml": "x\n"})
         d = self.decide(expect="not needed")
         self.assertEqual((d["by_list"], d["by_new_file"], d["size"], d["held"]), ([], [], None, False))
         self.assertEqual(d["if_asked"], {"files": ["src/show.py"], "size": "small", "lines": 2})
@@ -104,7 +105,9 @@ class DecideTest(Repo):
             self.assertEqual((d["size"], d["lines"]), (size, lines))
 
     def test_a_new_program_file_anywhere_needs_a_full_pass(self):
-        for name in ("tool.py", "dev/run.PS1", "rig/deep/down/box.ino", ".claude/hooks/hold.sh", "docs2/a.cpp", "src/clock/tock.py"):
+        """fuzz-2: one in .github/, vendor/ or third_party/ was passed over."""
+        for name in ("tool.py", "dev/run.PS1", "rig/deep/down/box.ino", ".claude/hooks/hold.sh", ".github/scripts/release.py", "vendor/clock.py",
+                     "lib/third_party/clock.c", "docs2/a.cpp", "src/clock/tock.py"):
             self.git("reset", "-q", "--hard", self.base)
             self.commit({name: "x\n"})
             d = self.decide(expect="needed")

@@ -5,7 +5,8 @@
 
 Two rules, on what the change does between where it left the base and its head:
   - it touches a file on the repository's list, .claude/pass-files.txt;
-  - it adds a program file anywhere in the repository, outside its tests and docs.
+  - it adds a program file anywhere in the repository, outside its tests and docs: also in .github/ or vendor/, but a
+    package's __init__.py isn't one.
 
 The list: one pattern a line. "*" stands for any text, "/" included, and "?" for one character; a folder with "/" at its
 end is everything in it; "#" starts a comment. It is read at the base, never from the change itself, so a pull request
@@ -48,9 +49,6 @@ LIST = ".claude/pass-files.txt"
 SMALL = 50  # changed lines
 PROGRAM = (".py", ".ino", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".bat", ".cmd", ".c", ".cc", ".cpp", ".h", ".hpp")
 TEST_OR_DOC = re.compile(r"(^|/)(tests?|e2e|docs?|testdata)/|(^|/)(test[_-][^/]*|conftest\.py)$|[._-]test\.[a-z]+$|\.(md|rst)$")
-NOT_CODE = re.compile(
-    r"(^|/)(tests?|e2e|docs?|testdata|\.github|third_party|vendor)/|(^|/)(test[_-][^/]*|conftest\.py)$|[._-]test\.[a-z]+$"
-    r"|__init__\.py$|\.(md|json|ya?ml|png|svg|txt|toml|cfg|ini|lock|css|html|tsv|csv|gif|jpg)$")
 GONE = "gone"  # what a file is at a commit that doesn't have it
 
 Changed = namedtuple("Changed", "path existed state lines")  # state: its mode and blob at the head, or GONE; lines: None when git can't count them
@@ -199,7 +197,7 @@ def matcher(pattern):
 
 
 def is_program(path):
-    return path.lower().endswith(PROGRAM) and not NOT_CODE.search(path)
+    return path.lower().endswith(PROGRAM) and not TEST_OR_DOC.search(path) and path.split("/")[-1] != "__init__.py"
 
 
 def listed(patterns, path):
