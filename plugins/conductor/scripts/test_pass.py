@@ -527,6 +527,30 @@ class CoverageTest(Repo):
         for bad in ('[{"id": "contract-1", "verdict": "rejected"}]', '[{"id": "x-1"}]', '{"found": 1}'):
             self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", bad), expect=2)
 
+    def test_a_fix_is_a_commit_made_after_the_attack(self):
+        """contract-1: an uncommitted fix, with --fix contract-1=HEAD, completed the pass with the fault still in it."""
+        earlier = self.commit({"src/copy.py": "w\n"})
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open(findings=[FAULT])
+        self.complete(name, "--fix", "contract-1=HEAD", *self.none(), expect=2)
+        self.assertIn("the very commit that was attacked", self.said)
+        self.git("checkout", "-q", "-b", "aside")
+        aside = self.commit({"src/copy.py": "y\n"})
+        self.git("checkout", "-q", "work")
+        fix = self.commit({"src/copy.py": "z\n"})
+        for wrong, why in ((attacked, "the very commit"), (earlier, "holds that one already"), (aside, "doesn't hold that one here"), ("c" * 40, "doesn't hold")):
+            self.complete(name, "--fix", "contract-1=" + wrong, "--fix", "contract-1=" + fix, *self.none(), expect=2)
+            self.assertIn(why, self.said)
+        done = self.complete(name, "--fix", "contract-1=" + fix, *self.none()).strip()
+        self.covered("HEAD", True)
+        for wrong in (attacked, aside):
+            change = self.write("c.json", json.dumps({"fixes": [{"finding": "contract-1", "commit": wrong}]}))
+            self.run_ledger("correct", done, "--set-file", change, "--note", "n", "--offline", expect=2)
+        os.chdir(self.tmp)
+        self.run_ledger("correct", done, "--set-file", change, "--note", "n", "--offline", expect=2)
+        self.assertIn("can't be told here", self.said)
+        self.run_ledger("correct", done, "--set-file", self.write("c.json", '{"cost_usd": 9}'), "--note", "n", "--offline")  # needs no checkout
+
     def test_a_fault_that_planting_bugs_brought_to_light(self):
         """It joins the attack's findings by a correction of the opening, as the skill says, and is held to the same rules."""
         attacked = self.commit({"src/copy.py": "x\n"})

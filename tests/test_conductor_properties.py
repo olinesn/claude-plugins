@@ -280,7 +280,7 @@ def plainly_covered(held, pr, commit):
         for o in openings:
             findings = o.get("findings", [])
             ok = ok and o["pr"] == pr and o["repo"] == "a/b" and o["commit"] == done["attacked"] and len({f["id"] for f in findings}) == len(findings)
-            ok = ok and fixed <= {f["id"] for f in findings if f["verdict"] == "confirmed"}
+            ok = ok and fixed <= {f["id"] for f in findings if f["verdict"] == "confirmed"} and all(f["commit"] != o["commit"] for f in done.get("fixes", []))
             ok = ok and not any(f["verdict"] in ("needs-human", "confirmed") and f["severity"] is None for f in findings)
             ok = ok and not any(f["severity"] in ("S1", "S2") and (f["verdict"] == "needs-human" or f["verdict"] == "confirmed" and f["id"] not in fixed)
                                 for f in findings)

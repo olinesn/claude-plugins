@@ -382,6 +382,24 @@ def held_files(base, commit, scope=None):
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
 
 
+def fix_problems(done):
+    """What keeps a completed pass's fixes from being ones, by this folder's checkout: its final commit has to hold each,
+    and the attacked one mustn't. One that says nothing of its files can come from anywhere, so it isn't looked up."""
+    if not done.get("held"):
+        return []
+    try:
+        top, out = decide.top_of(os.getcwd()), []
+    except decide.CantTell as e:
+        return [f"whether its fixes are ones can't be told here: {e}"]
+    for f in done.get("fixes", []):
+        said = f"it says that {f['finding']} was fixed by {f['commit'][:12]}, and "
+        if not decide.holds(top, done["commit"], f["commit"]):
+            out.append(said + f"the final commit {done['commit'][:12]} doesn't hold that one here")
+        elif decide.holds(top, done["attacked"], f["commit"]):
+            out.append(said + f"the attacked commit {done['attacked'][:12]} holds that one already")
+    return out
+
+
 def seen_here(base):
     """passes.check's way to look files up: in this folder's checkout. base is what the pull request goes into now, when
     that isn't what it was at the pass."""
@@ -675,7 +693,7 @@ def cmd_pass_complete(a):
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
             "held": held_files(a.base or was["ref"], final, was["scope"]) if was else None,
             "fix_attack": None if second is None else {"findings": second}})
-        refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)])
+        refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
         already = same(everything, entry)
         if already:
@@ -764,7 +782,8 @@ def cmd_correct(a):
             name = entry.get("pass")
             openings = passes.standing_openings(everything, name) if name in everything else []
             refuse(["its pass isn't on record"] if not openings else
-                   [w for o in openings for w in passes.completion_problems(entry, o)])
+                   [w for o in openings for w in passes.completion_problems(entry, o)]
+                   or (fix_problems(entry) if {"fixes", "commit", "attacked"} & set(change) else []))
             entry = sealed(dict(entry, follow_up=passes.follow_ups(openings[-1], entry.get("fixes", []), passes.second_attack(entry)),
                                 counts=passes.completion_counts(entry)))
         else:

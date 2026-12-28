@@ -154,6 +154,8 @@ def completion_problems(done, opening):
     fixed = {f["finding"] for f in fixes}
     out += [f"it fixes {i}, which isn't a confirmed finding of this pass" for i in sorted(fixed)
             if findings.get(i, {}).get("verdict") != "confirmed"]
+    out += [f"it says that {f['finding']} was fixed by {f['commit'][:12]}, the very commit that was attacked: is the fix committed?"
+            for f in fixes if f["commit"] == done.get("attacked")]
     for i, f in findings.items():
         if f.get("severity") in SERIOUS and f["verdict"] == "confirmed" and i not in fixed:
             out.append(f"{i} ({f['severity']}, confirmed) has no fix")
