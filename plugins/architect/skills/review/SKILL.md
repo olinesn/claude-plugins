@@ -13,9 +13,9 @@ ARGUMENTS: $ARGUMENTS
 
 ## Steps
 
-1. **Say the review has started before you start it,** in one line: the architect is reviewing the session (and in which mode, step 2) and its report follows when it finishes. In a quick review it is your first output, with no header; the same message can start the architect.
-
-   **In every mode but quick,** write nothing yet: run the mode's command, by itself. If it prints a picture, the user's header, your first output is that picture, verbatim, in a plain code block, the one line under it. The page after it says how the mode differs.
+1. **Open the review** with a one-line notice: the architect is reviewing the session (in which mode, step 2) and its report follows.
+   - **Quick:** your first output is the notice, with no header; the same message can start the architect.
+   - **Every other mode:** run the mode's command first, by itself, no words before it, not even the notice. Open the message that starts the architect with the header picture it printed, if any, verbatim, in a plain code block, the notice under it. The page it prints says how the mode differs.
 
    ```
    cat ~/.claude/architect-header-standard.txt 2>/dev/null || true      # standard

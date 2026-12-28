@@ -2884,7 +2884,7 @@ class ReviewHeaderTest(unittest.TestCase):
     def setUp(self):
         with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
             self.skill = f.read()
-        step = self.skill.split("**In every mode but quick,**", 1)[1].split("```", 2)[1]
+        step = self.skill.split("**Every other mode:**", 1)[1].split("```", 2)[1]
         self.commands = {}
         for line in step.strip().split("\n"):
             command, _, modes = line.strip().rpartition("      # ")
@@ -2906,7 +2906,7 @@ class ReviewHeaderTest(unittest.TestCase):
 
     def test_quick_prints_none_whatever_files_exist(self):
         self.assertEqual(sorted(self.commands), ["approach", "audit", "deep", "standard"])  # no command of quick's
-        self.assertIn("In a quick review it is your first output, with no header", self.skill)
+        self.assertIn("**Quick:** your first output is the notice, with no header", self.skill)
 
     def test_standard_prints_its_own_or_nothing(self):
         self.assertEqual(self.printed("standard", self.ALL), ("STANDARD\n", False))

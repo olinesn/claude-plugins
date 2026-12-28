@@ -3,7 +3,8 @@
 `/architect:review` opens with a header of yours where one exists on the machine running the review: a file for each
 kind of review, `~/.claude/architect-header-<standard, approach, deep or audit>.txt`, with `architect-header.txt`
 for deep reviews and audits that have none of their own. Quick reviews have none. The plugin ships no header: yours
-stays on your machine.
+stays on your machine. Keep it at 1,000 characters or more, blanks included, or the app can cut it (one of 420 never
+showed): fill a narrow one's lines with blanks (U+2800).
 
 `make_header.py` makes one from a photo: a Braille line drawing of the people in it with a tagline under it, 64
 columns wide, so it fits the Claude desktop app's chat pane (which wraps Braille past about 68 columns).

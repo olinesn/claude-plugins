@@ -101,6 +101,8 @@ Every finding has an id (`R2.C1`: the second review's first course correction), 
 | deep | `architect-header-deep.txt` | `architect-header.txt`, or nothing |
 | audit | `architect-header-audit.txt` | `architect-header.txt`, or nothing |
 
+Make a picture at least 1,000 characters, blanks included: the Claude app can cut a shorter one, leaving a one-sentence status update in its place. A narrow picture gets there with blanks (U+2800) at the end of its lines.
+
 The working agent starts the architect with nothing but a focus. The architect builds a digest of the transcript and takes the goal word for word from the user's messages. That way the working agent's own summary of its work can't steer the review. A fork of a session made after a compaction has a transcript that starts at the compaction; the digest puts the record from before it first, from the session's own transcript. The working agent shows the report in full and answers each finding with *adopt*, *decline* (with a reason) or *needs your call*. It checks a finding's facts before adopting it, and applies adopted fixes that keep the scope the same. Anything that changes scope goes to the user as a question with choices (at most 3, recommended option first).
 
 What the architect checks besides speed and blind spots:

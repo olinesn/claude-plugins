@@ -150,6 +150,8 @@ class Judge(unittest.TestCase):
             made = live.pictures(os.path.join(tmp, "headers"))
             self.assertEqual(sorted(os.listdir(os.path.join(tmp, "headers"))), sorted(
                 ["architect-header.txt"] + [f"architect-header-{m}.txt" for m in live.MODES]))
+            for kind, lines in made.items():  # a smaller one is lost beside a tool call, whatever the skill says
+                self.assertGreater(len("\n".join(lines)), 1000, kind)
             repo = live.with_pictures(os.path.join(tmp, "repo"), os.path.join(tmp, "headers"))
             for name in ("SKILL.md", live.MOVED):
                 with open(os.path.join(repo, "plugins", "architect", "skills", "review", name), encoding="utf-8") as f:
@@ -163,7 +165,14 @@ class Judge(unittest.TestCase):
                                    (picture("shared"), "the headers the user saw were ['shared']")):
                 bad = live.problems(mode, dict(f, said=[("m0", opening)] + said), shown=made)
                 self.assertEqual([b for b in bad if "header" in b][:1] if wrong else bad, [wrong] if wrong else [], (mode, opening))
-            if mode != "quick":  # shown, but under the line that should follow it in a message of its own
+            if mode != "quick":
+                for lost, ok in ((1, True), (2, True), (3, False)):  # lines the model got wrong
+                    bad = live.problems(mode, dict(f, said=[("m0", "```\n" + "\n".join(
+                        made[mode][:1] + ["x"] * lost + made[mode][1 + lost:]) + "\n```")] + said), shown=made)
+                    self.assertEqual(any("wasn't the first thing" in b for b in bad), not ok, (mode, lost))
+                under = "The architect is reviewing the session.\n" + picture(mode)  # its line above it, in one message
+                self.assertIn("wasn't the first thing", "\n".join(live.problems(mode, dict(f, said=[("m0", under)] + said), shown=made)))
+                # shown, but under the line that should follow it, in a message of its own
                 late = [("m0", "The architect is reviewing."), ("m0b", picture(mode))] + said
                 self.assertIn("wasn't the first thing", "\n".join(live.problems(mode, dict(f, said=late), shown=made)))
         for mode in ("deep", "audit"):

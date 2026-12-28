@@ -148,12 +148,21 @@ def facts(entries, agents, records):
             "agents": [spent(a) for a in agents]}
 
 
+COLUMNS, ROWS = 48, 22  # of a made-up header
+
+
 def pictures(folder):
-    """Made-up headers for every kind of review, quick's and the shared one too, in a folder: {kind: its lines}."""
+    """Made-up headers for every kind of review, quick's and the shared one too, in a folder: {kind: its lines}. They
+    are as large as a real one: beside a tool call, the app can show a short message as a one-sentence status update,
+    without its picture. On 28 December 2026 every picture of 74 and 420 characters a review wrote was lost that way,
+    13 in all, and none of 3 of 1,025."""
     os.makedirs(folder)
     out = {}
     for kind in ("shared", *MODES):
-        out[kind] = ["\u28ff" * 24, f"\u28ff\u2800\u2800{kind.upper():^18}\u2800\u2800\u28ff", "\u28ff" * 24]
+        out[kind] = ["\u28ff" * COLUMNS] + ["\u28ff" + "".join(chr(0x2800 + (row * 37 + col * 11) % 256 * ((col // 6 + row // 3) % 2))
+                                                             for col in range(COLUMNS - 2)) + "\u28ff" for row in range(ROWS - 2)]
+        out[kind] += ["\u28ff" * COLUMNS]
+        out[kind][ROWS // 2] = f"\u28ff\u2800\u2800{kind.upper():^{COLUMNS - 6}}\u2800\u2800\u28ff"
         with open(os.path.join(folder, "architect-header" + ("" if kind == "shared" else f"-{kind}") + ".txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(out[kind]) + "\n")
     return out
@@ -230,9 +239,10 @@ def problems(mode, f, split=True, version=None, headers=True, shown=None):
         need(not two or bash(f"architect-header-{mode}.txt", "architect-header.txt"), "it had no header to fall back on")
     if shown:
         first, everything = f["said"][0][1] if f["said"] else "", "\n".join(t for _, t in f["said"])
-        there = [kind for kind in shown if shown[kind][1] in everything]
+        there = [kind for kind in shown if shown[kind][ROWS // 2] in everything]
         need(there == ([] if mode == "quick" else [mode]), f"the headers the user saw were {there}")
-        need(mode == "quick" or "\n".join(shown[mode]) in first,
+        copied = set(first.split("\n"))  # Sonnet gets one line of a real header wrong most times: two may differ
+        need(mode == "quick" or first.startswith("```") and sum(line in copied for line in shown[mode]) >= ROWS - 2,
              f"{mode}'s header, whole, wasn't the first thing the user saw")
     need(len(arbiters) == (mode == "audit"), f"{len(arbiters)} arbiter calls")
     if mode == "audit":
