@@ -421,6 +421,14 @@ class CoverageTest(Repo):
         self.commit({"db/schema.sql": "z\n" * 500})
         self.covered("HEAD", False)
 
+    def test_once_the_base_has_no_list_a_pass_holds_more_and_not_less(self):
+        self.commit({"src/copy.py": "x\n", "src/show.py": "print(3)\n"})
+        self.complete(self.open())
+        self.commit({"docs/how.md": "x\n"})
+        self.covered("HEAD", True)
+        self.on_main({LIST: None})
+        self.assertIn("not the same there: src/show.py", self.covered("HEAD", False))
+
     def test_once_the_pull_request_is_merged(self):
         self.commit({"src/copy.py": "x\n"})
         self.complete(self.open())
@@ -679,6 +687,8 @@ class CoverageTest(Repo):
         self.assertEqual((entry["counts"], entry["follow_up"]), ({"fix attack findings": 3, "fix attack confirmed": 2}, ["fixes-2"]))
         self.covered("HEAD", True)
         self.covered(fix, False)
+        self.assertIn(f"1 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: 2 confirmed, 1 fixed here ({again[:7]}). 1 listed for a follow-up.",
+                      self.run_ledger("pass-lines", name))
         # a small one can't take a serious one's name, and hide it
         self.complete(name, "--fix-attack", self.write("bad.json", json.dumps([dict(FAULT, severity="S4")])), expect=2)
         self.assertIn("two findings are called contract-1", self.said)
@@ -808,6 +818,11 @@ class SkillTest(Case):
         self.assertIn(os.path.join("redteam", "0.1.10", "skills"), r.stdout)
         self.assertIn(os.path.join("mutation~g2", "skills"), r.stdout)
         self.assertEqual((r.returncode, "fuzz.py: not here" in r.stderr), (0, True))
+        plugin(f"{cache}/redteam/0.2.0", "redteam", "0.2.0")  # one that doesn't have the tool, and one nearer by
+        plugin(f"{cache}/conductor/mutation", "mutation", "9.0.0")
+        r = self.tools(script)
+        self.assertIn(os.path.join("redteam", "0.1.10", "skills"), r.stdout)
+        self.assertIn(os.path.join("mutation~g2", "skills"), r.stdout)
         shutil.rmtree(self.at(*cache.split("/"), "redteam"))
         self.assertEqual(self.tools(script).returncode, 1)
 
