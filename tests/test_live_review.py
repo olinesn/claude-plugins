@@ -45,7 +45,9 @@ class Judge(unittest.TestCase):
         with open(digest, "w") as f:
             f.write("## Reviewer A\nquoted in the timeline\n\n# Reports to judge\n\n"
                     "## Reviewer A\nx\n## Reviewer B\nx\n## Reviewer C\nx\n")
-        read = bash('cat header 2>/dev/null; date +%s; cat "/p/deep-and-audit.md"', "17")
+        def read(mode):
+            return bash(f"cat ~/.claude/architect-header-{mode}.txt 2>/dev/null || cat ~/.claude/architect-header.txt "
+                        '2>/dev/null; date +%s; cat "/p/deep-and-audit.md"', "17")
 
         def pair(**more):
             return [agent("architect", m, "high", "Mode: deep\nReview id: 17\nFocus: x", **more)
@@ -55,15 +57,16 @@ class Judge(unittest.TestCase):
             return bash(f"python3 /p/outside_opinion.py --mode {mode} --review 17", "a crash while it writes", "m2")
         self.good = {
             "quick": facts([agent("architect", "sonnet", "medium", QUICK)], {"mode": "quick"}),
-            "standard": facts([agent("architect", "opus", "high", "Mode: standard\nFocus: x")], {"mode": "standard"}),
-            "approach": facts([bash('cat "/p/approach-review.md"'), agent(
+            "standard": facts([bash("cat ~/.claude/architect-header-standard.txt 2>/dev/null || true", reply="m0"),
+                               agent("architect", "opus", "high", "Mode: standard\nFocus: x")], {"mode": "standard"}),
+            "approach": facts([bash('cat ~/.claude/architect-header-approach.txt 2>/dev/null; cat "/p/approach-review.md"'), agent(
                 "architect", "opus", "high", "Mode: approach\nFocus: asked for: x; the way chosen: y")[:2] + (
                 f"Digest: d\n\n## Approach\n{APPROACH}\n\n## Course corrections\n- **R1.C1** x", "m2")],
                 {"mode": "approach"}, f"## Approach\n{APPROACH}\n\n**Executor response**\nR1.C1: adopt. R1.S1: adopt."),
-            "deep": facts([read, *pair(), outside("deep")], {"mode": "deep", "second_opinion": {"model": "opus"}},
+            "deep": facts([read("deep"), *pair(), outside("deep")], {"mode": "deep", "second_opinion": {"model": "opus"}},
                           "**Second opinion**\n**Outside opinion**\n**Executor response**\nR1.C1: adopt. R1.S1: adopt."),
             "audit": facts([
-                read, *pair(description="Audit reviewer"), outside("audit"),
+                read("audit"), *pair(description="Audit reviewer"), outside("audit"),
                 bash("python3 /p/digest.py --arbiter --review 17", f"wrote {digest} (9 steps)", "m3"),
                 agent("arbiter", "fable", "xhigh", f"Digest: {digest}\nMode: audit\nReview id: 17", "m4"),
                 bash("python3 /p/digest.py --audit-key --review 17",
@@ -73,6 +76,11 @@ class Judge(unittest.TestCase):
     def test_a_review_that_did_every_step_passes(self):
         for mode, f in self.good.items():
             self.assertEqual(live.problems(mode, f), [], mode)
+
+    def test_a_plugin_from_before_the_headers_is_not_faulted_for_them(self):
+        f = copy.deepcopy(self.good["standard"])
+        f["calls"].pop(0)
+        self.assertEqual(live.problems("standard", f, headers=False), [])
 
     def test_a_report_handed_back_with_every_line_indented_is_read(self):
         # as Claude Code 2.1.357 gives an agent's report to the session; four right reviews failed this check on it
@@ -126,9 +134,60 @@ class Judge(unittest.TestCase):
         self.fails("approach", "one of its two lines", result(1, "**The one change:**", "Switch:"))
         self.fails("approach", "one of its two lines", result(1, "let the camera", "No change to the approach. Let the camera"))
         self.fails("approach", "word for word", lambda f: f.update(said=[("end", f["said"][0][1].replace("camera", "rig"))]))
+        # findings under the section with no heading of their own: 28 December 2026, four reviews that showed the
+        # section whole were failed for the lines their session put between the two
+        for findings in ("R1.C1 [critical] x", "- R1.C1 [critical] x", "- **R1.C1** x", "Findings (one is above):\n- **R1.C1** x"):
+            f = copy.deepcopy(self.good["approach"])
+            result(1, "## Course corrections\n- **R1.C1** x", findings)(f)
+            self.assertIn(findings, f["calls"][1][2])
+            f["said"] = [("end", f["said"][0][1].replace("**Executor", f"## The rest of the report\nDigest: d\n{findings}\n\n**Executor"))]
+            self.assertEqual(live.problems("approach", f), [], findings)
+            for lost in ("camera", "\n- **Why:** y"):  # the section itself is still held to every word
+                g = dict(f, said=[("end", f["said"][0][1].replace(lost, ""))])
+                self.assertIn("word for word", "\n".join(live.problems("approach", g)), (findings, lost))
         for mode in ("quick", "standard"):
             self.fails(mode, "the reviewers aren't the mode's", edit(0, "model", "s", "z") if mode == "quick"
-                       else edit(0, "effort", "high", "low"))
+                       else edit(1, "effort", "high", "low"))
+        # each kind of review has its own header, and a quick one none
+        self.fails("quick", "a quick review looked for a header",
+                   lambda f: f["calls"].insert(0, bash("cat ~/.claude/architect-header-standard.txt")))
+        self.fails("standard", "didn't look for standard's header", drop(0))
+        self.fails("standard", "deep reviews' and audits' header", edit(0, "command", "-standard.txt", ".txt"))
+        self.fails("standard", "before the reviewer started", lambda f: f["calls"].append(f["calls"].pop(0)))
+        for mode in ("approach", "deep", "audit"):
+            self.fails(mode, f"didn't look for {mode}'s header", edit(0, "command", f"-{mode}.txt", "-standard.txt"))
+        # what the user saw: 28 December 2026, a deep review read its header and never showed it, and the check passed
+        with tempfile.TemporaryDirectory() as tmp:
+            made = live.pictures(os.path.join(tmp, "headers"))
+            self.assertEqual(sorted(os.listdir(os.path.join(tmp, "headers"))), sorted(
+                ["architect-header.txt"] + [f"architect-header-{m}.txt" for m in live.MODES]))
+            for kind, lines in made.items():  # a smaller one is lost beside a tool call, whatever the skill says
+                self.assertGreater(len("\n".join(lines)), 1000, kind)
+            repo = live.with_pictures(os.path.join(tmp, "repo"), os.path.join(tmp, "headers"))
+            for name in ("SKILL.md", live.MOVED):
+                with open(os.path.join(repo, "plugins", "architect", "skills", "review", name), encoding="utf-8") as f:
+                    self.assertNotIn("~/.claude/architect-header", f.read())
+        def picture(kind):
+            return "```\n" + "\n".join(made[kind]) + "\n```\nThe architect is reviewing the session."
+        for mode, f in self.good.items():
+            said = f["said"]
+            for opening, wrong in ((picture(mode), None if mode != "quick" else "the headers the user saw were ['quick']"),
+                                   ("The architect is reviewing the session.", None if mode == "quick" else "the headers the user saw were []"),
+                                   (picture("shared"), "the headers the user saw were ['shared']")):
+                bad = live.problems(mode, dict(f, said=[("m0", opening)] + said), shown=made)
+                self.assertEqual([b for b in bad if "header" in b][:1] if wrong else bad, [wrong] if wrong else [], (mode, opening))
+            if mode != "quick":
+                for lost, ok in ((1, True), (2, True), (3, False)):  # lines the model got wrong
+                    bad = live.problems(mode, dict(f, said=[("m0", "```\n" + "\n".join(
+                        made[mode][:1] + ["x"] * lost + made[mode][1 + lost:]) + "\n```")] + said), shown=made)
+                    self.assertEqual(any("wasn't the first thing" in b for b in bad), not ok, (mode, lost))
+                under = "The architect is reviewing the session.\n" + picture(mode)  # its line above it, in one message
+                self.assertIn("wasn't the first thing", "\n".join(live.problems(mode, dict(f, said=[("m0", under)] + said), shown=made)))
+                # shown, but under the line that should follow it, in a message of its own
+                late = [("m0", "The architect is reviewing."), ("m0b", picture(mode))] + said
+                self.assertIn("wasn't the first thing", "\n".join(live.problems(mode, dict(f, said=late), shown=made)))
+        for mode in ("deep", "audit"):
+            self.fails(mode, "no header to fall back on", edit(0, "command", "architect-header.txt", "x.txt"))
         f = copy.deepcopy(self.good["quick"])
         f["records"][0]["architect"] = "0.1.1"
         self.assertIn("plugin version is 0.1.1, not 0.1.2", "\n".join(live.problems("quick", f, version="0.1.2")))

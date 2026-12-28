@@ -7,7 +7,7 @@ For `/architect:review deep` and `/architect:review audit` only. `SKILL.md`'s st
 ## Step 1: the header and the review's id
 
 The command that printed this file also printed two things before it:
-- **The header,** where `~/.claude/architect-header.txt` exists. Your first output is its contents, verbatim, in a plain code block (no language tag), so it keeps its alignment; then the one line saying the architect is reviewing the session, in which mode, and that its report follows when it finishes. Write both before you start the architect, so the user sees them while the review runs. Don't repeat the header later.
+- **The header,** where the user has one: `~/.claude/architect-header-deep.txt` for a deep review, `architect-header-audit.txt` for an audit, and `architect-header.txt` for either without its own. Your first output is its contents, verbatim, in a plain code block (no language tag), so it keeps its alignment; then the one line saying the architect is reviewing the session, in which mode, and that its report follows when it finishes. Write no words before the command that printed this, and both of these in the message that starts the two reviewers, above the calls, so the user sees them while the review runs. Don't repeat the header later.
 - **The review's id,** the number `date +%s` prints: a new one for each review. Every call of the review carries it: both reviewers, one you run again, the outside opinion, the arbiter, and `digest.py --arbiter` and `--audit-key`. It is how the digest knows which reports belong together.
 
 ## Step 3: the reviewers' brief

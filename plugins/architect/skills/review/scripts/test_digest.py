@@ -2583,6 +2583,13 @@ class BlindDigest(unittest.TestCase):
         self.assertIn("If the conversation was compacted during a deep review or an audit, print that file again", skill)
         self.assertIn("keep the id already in the reviewers' briefs", skill)
 
+    def test_a_change_made_on_an_adopt_gets_its_own_quick_review(self):
+        # the owner's rule of 27 December 2026
+        skill, _ = self.skill_files()
+        self.assertIn("a change made on an *adopt* gets its own quick review", skill)
+        # and where it ends: or each review's fixes would start the next
+        self.assertIn("A fix of a quick review's own finding needs none, unless large", skill)
+
     def test_the_skill_gives_the_plugins_version(self):
         # the record needs it, and a folder synced from claude.ai or a checkout doesn't name it: sessions spent a call,
         # re-reading the whole conversation, on plugin.json
@@ -2866,6 +2873,212 @@ class RetroLoopsTest(unittest.TestCase):
         self.assertEqual((len(by["b"]["reviews"]), by["b"]["reviewed_after"]), (1, False))  # reviewed before it
         self.assertEqual((by["c"]["reviews"], by["c"]["reviewed_after"]), ([], False))
         self.assertEqual(out["summary"]["reviewed_after"], 1)
+
+
+class ReviewHeaderTest(unittest.TestCase):
+    """Each kind of review has its own header, a file of the user's. SKILL.md's own commands are run here, in a home
+    folder made for the test."""
+    ALL = {"": "BOTH", "-quick": "QUICK", "-standard": "STANDARD", "-approach": "APPROACH", "-deep": "DEEP",
+           "-audit": "AUDIT"}
+
+    def setUp(self):
+        with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as f:
+            self.skill = f.read()
+        step = self.skill.split("**Every other mode:**", 1)[1].split("```", 2)[1]
+        self.commands = {}
+        for line in step.strip().split("\n"):
+            command, _, modes = line.strip().rpartition("      # ")
+            for mode in modes.split(", "):
+                self.commands[mode] = command.replace("<mode>", mode)
+
+    def printed(self, mode, files):
+        """(what the mode's command prints before its page, whether the page follows) with these header files there."""
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".claude"))
+            for name in files:
+                with open(os.path.join(home, ".claude", f"architect-header{name}.txt"), "w") as f:
+                    f.write(self.ALL[name] + "\n")
+            r = subprocess.run(["sh", "-c", self.commands[mode].replace("${CLAUDE_SKILL_DIR}", os.path.join(HERE, ".."))],
+                               env=dict(os.environ, HOME=home), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), mode)
+        head, page, _ = r.stdout.partition("# " if mode != "standard" else "\0")
+        return head, bool(page)
+
+    def test_quick_prints_none_whatever_files_exist(self):
+        self.assertEqual(sorted(self.commands), ["approach", "audit", "deep", "standard"])  # no command of quick's
+        self.assertIn("**Quick:** your first output is the notice, with no header", self.skill)
+
+    def test_standard_prints_its_own_or_nothing(self):
+        self.assertEqual(self.printed("standard", self.ALL), ("STANDARD\n", False))
+        self.assertEqual(self.printed("standard", ["", "-deep", "-audit", "-approach"]), ("", False))
+        self.assertEqual(self.printed("standard", []), ("", False))
+
+    def test_approach_prints_its_own_or_nothing_and_then_its_page(self):
+        self.assertEqual(self.printed("approach", self.ALL), ("APPROACH\n", True))
+        self.assertEqual(self.printed("approach", ["", "-standard", "-deep"]), ("", True))
+
+    def test_deep_and_audit_print_their_own_or_the_shared_one_and_then_the_id(self):
+        for mode, own in (("deep", "DEEP"), ("audit", "AUDIT")):
+            other = "-audit" if mode == "deep" else "-deep"
+            for files, header in ((self.ALL, own), (["", other, "-standard"], "BOTH"), ([other, "-standard"], "")):
+                head, page = self.printed(mode, files)
+                self.assertRegex(head, r"\A" + (header + "\n" if header else "") + r"\d{10,}\n\Z")
+                self.assertTrue(page)
+
+    def test_the_page_names_the_files_its_command_reads(self):
+        with open(os.path.join(HERE, "..", "deep-and-audit.md"), encoding="utf-8") as f:
+            page = f.read()
+        for name in ("architect-header-deep.txt", "architect-header-audit.txt", "architect-header.txt"):
+            self.assertIn(name, page)
+
+
+DRAFTS = os.path.join(PLUGINS, "architect", "skills", "retro", "scripts", "drafts.py")
+GITHUBS_ANSWERS = os.path.join(os.path.dirname(PLUGINS), "tests", "testdata", "retro_drafts.json")
+FAKE_GH = """#!{python}
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_GH"]) as f:
+    said = json.load(f)
+with open(os.environ["FAKE_GH"] + ".calls", "a") as f:
+    f.write(json.dumps(a) + "\\n")
+if "graphql" in a:
+    got = said["edits"]
+    if isinstance(got, dict) and "data" not in got:
+        got = got.get(next(x for x in a if x.startswith("number="))[7:])
+else:
+    got = said["search"]
+    if isinstance(got, list):
+        got = got[int(next(x for x in a if x.startswith("page="))[5:]) - 1]
+if isinstance(got, str):
+    sys.exit(got)
+print(json.dumps(got))
+"""
+
+
+class RetroDraftsTest(unittest.TestCase):
+    """The retro's list of the drafts that wait on the user's answer (skills/retro/scripts/drafts.py)."""
+    ASK = "## For the owner to decide\n\n- **Red or blue?** Both work.\n"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.drafts = import_path("retro_drafts", DRAFTS)
+        gh = os.path.join(self.tmp, "gh")
+        with open(gh, "w") as f:
+            f.write(FAKE_GH.replace("{python}", sys.executable))
+        os.chmod(gh, 0o755)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, True)
+
+    def report(self, answers, now="2026-12-28T12:00:00Z"):
+        """report() against a stand-in gh that gives these answers, at a set time."""
+        from unittest import mock
+        said = os.path.join(self.tmp, "said.json")
+        with open(said, "w") as f:
+            json.dump(answers, f)
+        with mock.patch.dict(os.environ, PATH=self.tmp + os.pathsep + os.environ["PATH"], FAKE_GH=said):
+            return self.drafts.report(now=self.drafts.when(now))
+
+    def pull(self, number, body, created="2026-12-20T12:00:00Z"):
+        return {"number": number, "title": f"Change {number}", "html_url": f"https://github.com/acme/w/pull/{number}",
+                "repository_url": "https://api.github.com/repos/acme/w", "created_at": created, "draft": True, "body": body}
+
+    def history(self, *versions, total=None, created="2026-12-20T12:00:00Z"):
+        """A description's edit history as GitHub gives it: newest first."""
+        nodes = [{"editedAt": at, "diff": body} for at, body in reversed(versions)]
+        return {"data": {"repository": {"pullRequest": {"createdAt": created, "userContentEdits": {
+            "totalCount": len(nodes) if total is None else total, "nodes": nodes}}}}}
+
+    def test_githubs_real_answers(self):
+        with open(GITHUBS_ANSWERS, encoding="utf-8") as f:
+            answers = json.load(f)
+        r = self.report(answers, now="2026-12-28T15:36:30Z")
+        self.assertEqual((r["drafts"], r["failed"], r["partial"], len(r["waiting"])), (3, None, False, 1))
+        w = r["waiting"][0]
+        self.assertEqual((w["repo"], w["number"], w["url"]),
+                         ("olinesn/claude-plugins", 113, "https://github.com/olinesn/claude-plugins/pull/113"))
+        self.assertEqual(len(w["questions"]), 2)
+        self.assertTrue(w["questions"][0].startswith('A merge from the base, such as GitHub\'s "Update branch".'))
+        self.assertTrue(all(len(q) <= self.drafts.SHOWN for q in w["questions"]))
+        self.assertEqual((w["since"], w["since_is"], w["days"], w["waited"]),
+                         ("2026-12-25T15:36:29Z", "asked", 3, "3 days"))
+
+    def test_what_counts_as_a_question_for_the_owner(self):
+        for body, want in (
+                (self.ASK, ["Red or blue? Both work."]),
+                ("### Choices for the owner\n\n1. One\n2. Two\n   more of two\n\n### Docs\n- no", ["One", "Two"]),
+                ("## Question for you\nRed, or\nblue?\n\n## Change\n- x", ["Red, or blue?"]),
+                ("**Question for you:** red or blue?\n\ntext", ["red or blue?"]),
+                ("> **Needs your call:** red or blue?", ["red or blue?"]),
+                ("Waiting on you: red or blue?", ["red or blue?"]),
+                ("**Decision for you**\n\nRed or blue?", ["Red or blue?"]),
+                ("## Decisions to review", ["Decisions to review"]),
+                ("## For the owner to decide\r\n\r\n- Red?\r\n", ["Red?"]),
+                ("**Your decision:** red or blue?", ["red or blue?"]), ("## Decision needed\n\n- Red?", ["Red?"]),
+                # the words that settle a question, inside one that is still open
+                ("## Question for you: delete the closed branches?", ["Question for you: delete the closed branches?"]),
+                ("## Needs your call: keep nothing, or the last run?", ["Needs your call: keep nothing, or the last run?"]),
+                ("**Question for you:** None of these fit: which one?", ["None of these fit: which one?"]),
+                ("## For you to decide\n\n- Which of the settled ones go?\n- Answered on 3 December: red.",
+                 ["Which of the settled ones go?"]),
+                # answered, empty, about something else, in passing, or only quoted
+                ("## For the owner to decide: answered on 3 December\n\n- Red", []),
+                ("## For you to decide (answered)\n\n- Red", []), ("## Answered: question for you\n\n- Red", []),
+                ("## For you to decide\n\nAnswered on 26 December: red.", []), ("## Nothing for you to decide", []),
+                ("**No longer waiting on you:** red.", []), ("## Your decision of 3 December\n\n- Red", []),
+                ("## For the owner to decide\n\nNone.", []), ("**Question for you:** none", []),
+                ("## Decisions\n\n- Red, as the owner chose.", []),
+                ("**What should happen was the owner's decision:** red.", []),
+                ("- **The owner's choice (3 December):** red.", []), ("**Your choice (3 December):** red.", []),
+                ("- **Not run on the rig.** That needs your OK.", []),
+                ("```\n## For the owner to decide\n- Red?\n```", []), ("<!--\n## Question for you\n-->", []),
+                ("- **`needs your call`** is asked with a card.", []), ("", []), (None, [])):
+            self.assertEqual(self.drafts.questions(body), want, body)
+
+    def test_the_wait_runs_from_when_the_question_was_asked(self):
+        a, b, c = "2026-12-21T12:00:00Z", "2026-12-24T12:00:00Z", "2026-12-28T07:00:00Z"
+        pulls = [self.pull(n, self.ASK) for n in range(1, 7)] + [self.pull(7, "## Change\n- x")]
+        r = self.report({"search": {"total_count": 7, "incomplete_results": False, "items": pulls}, "edits": {
+            "1": self.history((a, "text"), (b, self.ASK)),  # asked in an edit
+            "2": self.history((a, self.ASK), (b, "answered"), (c, self.ASK)),  # taken out, then asked again
+            "3": self.history(),  # never edited: asked when it was opened
+            "4": "gh: this proxy has no GraphQL",
+            "5": self.history((b, self.ASK), (c, self.ASK), total=130),  # the history's start isn't there
+            "6": self.history((a, None), (b, self.ASK))}})  # a version GitHub no longer has
+        self.assertEqual({w["number"]: (w["since"][5:10], w["since_is"], w["waited"]) for w in r["waiting"]}, {
+            1: ("12-24", "asked", "4 days"), 2: ("12-28", "asked", "5 hours"), 3: ("12-20", "asked", "8 days"),
+            4: ("12-20", "opened", "8 days"), 5: ("12-20", "opened", "8 days"), 6: ("12-24", "asked", "4 days")})
+        self.assertEqual([w["number"] for w in r["waiting"]], [3, 4, 5, 1, 6, 2])  # the longest wait first
+
+    def test_every_page_of_drafts_is_read(self):
+        pages = [{"total_count": 101, "incomplete_results": False, "items": [self.pull(n, "x") for n in range(100)]},
+                 {"total_count": 101, "incomplete_results": True, "items": [self.pull(100, self.ASK)]}]
+        r = self.report({"search": pages, "edits": self.history()})
+        self.assertEqual((r["drafts"], [w["number"] for w in r["waiting"]], r["partial"]), (101, [100], True))
+
+    def test_drafts_that_cant_be_read_are_not_none_waiting(self):
+        from unittest import mock
+        r = self.report({"search": "gh: Bad credentials (HTTP 401)", "edits": {}})
+        self.assertEqual((r["drafts"], r["waiting"], r["failed"]), (None, [], "gh: Bad credentials (HTTP 401)"))
+        self.assertIn("isn't", self.report({"search": {"message": "x"}, "edits": {}})["failed"].replace("wasn't", "isn't"))
+        with mock.patch.dict(os.environ, PATH=os.path.join(self.tmp, "empty")):
+            r = self.drafts.report(now=self.drafts.when("2026-12-28T12:00:00Z"))
+        self.assertIn("not installed", r["failed"])
+        self.assertIsNone(r["drafts"])
+
+    def test_the_retro_runs_it_and_hands_its_agent_the_file(self):
+        with open(os.path.join(PLUGINS, "architect", "skills", "retro", "SKILL.md"), encoding="utf-8") as f:
+            skill = f.read()
+        with open(os.path.join(PLUGINS, "architect", "agents", "retro.md"), encoding="utf-8") as f:
+            agent = f.read()
+        self.assertIn('python3 "${CLAUDE_SKILL_DIR}/scripts/drafts.py" > "$D"', skill)
+        self.assertIn("\n   Drafts: <the drafts file from step 1>\n", skill)
+        self.assertIn("\n- **Drafts:** a JSON file from the retro's `drafts.py`", agent)
+        self.assertIn("\n## Drafts waiting on you\n", agent)
+        self.assertIn("list the waiting drafts yourself, as `Drafts waiting on you`", skill)  # no reviews: still listed
+        for key in ("drafts", "waiting", "questions", "waited", "since_is", "failed", "partial"):
+            self.assertIn(f"`{key}`", agent)
 
 
 class SessionStartTextTest(unittest.TestCase):

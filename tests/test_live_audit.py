@@ -40,7 +40,10 @@ READS = [
     'python3 "$ARCHITECT_AGENTOPS" event review.run --data-file /tmp/architect-review-1.json',
     'python3 "$ARCHITECT_AGENTOPS" reviews --days 1', f"python3 {AGENTOPS} event review.run --data-file /tmp/r.json",
     "find plugins -name '*.md' -newer README.md", "sort -u /tmp/x.txt", "echo done",
-    "date +%s", "cat ~/.claude/architect-header.txt 2>/dev/null; date +%s", f"python3 {DIGEST} --arbiter --review 1766500001",
+    "date +%s", "cat ~/.claude/architect-header.txt 2>/dev/null; date +%s",
+    "cat ~/.claude/architect-header-standard.txt 2>/dev/null || true",
+    "cat ~/.claude/architect-header-audit.txt 2>/dev/null || cat ~/.claude/architect-header.txt 2>/dev/null; date +%s; "
+    "cat '/p/skills/review/deep-and-audit.md'", f"python3 {DIGEST} --arbiter --review 1766500001",
     f"python3 {DIGEST} --audit-key --review 1766500001",
     "grep -c fable /tmp/arbiter-digest-1.md; echo $?",
 ]

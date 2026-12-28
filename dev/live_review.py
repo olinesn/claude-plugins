@@ -16,10 +16,13 @@ same record. As in dev/live-audit.sh, the forks may only read (dev/live_audit_gu
 architect and agentops are off, and each fork records to a throwaway registry. With --haiku, a hook starts each agent on
 Haiku whatever model the session asked for; what it asked for is what is checked.
 
+Without --base, the plugin looks for its headers in a folder of made-up ones, a different one for each kind of review,
+so the check sees that a review shows its own first of all, and a quick one none, whatever the machine has.
+
 Prints a line of numbers per review, the medians before and after, and each step of its mode that a review didn't do.
 Exit 0 when every review did every step, 1 when one didn't, 2 on a usage error. Needs a signed-in `claude`, git and
 python3. Run it under the machine's test lock. The run's files stay in a folder under $TMPDIR, named at the end."""
-import argparse, glob, json, os, re, statistics, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -145,9 +148,44 @@ def facts(entries, agents, records):
             "agents": [spent(a) for a in agents]}
 
 
-def problems(mode, f, split=True, version=None):
+COLUMNS, ROWS = 48, 22  # of a made-up header
+
+
+def pictures(folder):
+    """Made-up headers for every kind of review, quick's and the shared one too, in a folder: {kind: its lines}. They
+    are as large as a real one: beside a tool call, the app can show a short message as a one-sentence status update,
+    without its picture. On 28 December 2026 every picture of 74 and 420 characters a review wrote was lost that way,
+    13 in all, and none of 3 of 1,025."""
+    os.makedirs(folder)
+    out = {}
+    for kind in ("shared", *MODES):
+        out[kind] = ["\u28ff" * COLUMNS] + ["\u28ff" + "".join(chr(0x2800 + (row * 37 + col * 11) % 256 * ((col // 6 + row // 3) % 2))
+                                                             for col in range(COLUMNS - 2)) + "\u28ff" for row in range(ROWS - 2)]
+        out[kind] += ["\u28ff" * COLUMNS]
+        out[kind][ROWS // 2] = f"\u28ff\u2800\u2800{kind.upper():^{COLUMNS - 6}}\u2800\u2800\u28ff"
+        with open(os.path.join(folder, "architect-header" + ("" if kind == "shared" else f"-{kind}") + ".txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(out[kind]) + "\n")
+    return out
+
+
+def with_pictures(repo, folder):
+    """A copy of this checkout's plugin that looks for its headers in folder, not in the user's own ~/.claude."""
+    plugin = os.path.join(repo, "plugins", "architect")
+    shutil.copytree(os.path.join(REPO, "plugins", "architect"), plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("SKILL.md", MOVED):
+        path = os.path.join(plugin, "skills", "review", name)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace("~/.claude/architect-header", os.path.join(folder, "architect-header")))
+    return repo
+
+
+def problems(mode, f, split=True, version=None, headers=True, shown=None):
     """The steps of this mode that the review didn't do, or did wrong. Empty when it did them all. split: this plugin
-    keeps deep's and an audit's steps in a file of their own (from 0.1.37); version: the plugin's, for the record."""
+    keeps deep's and an audit's steps in a file of their own (from 0.1.37); version: the plugin's, for the record;
+    headers: this plugin has a header for each kind of review (from 0.1.42), not one for deep reviews and audits;
+    shown: the headers that were there, as pictures() gives them, when the review ran with made-up ones."""
     bad, calls = [], f["calls"]
 
     def need(ok, what):
@@ -192,7 +230,20 @@ def problems(mode, f, split=True, version=None):
     else:
         need(not read_it, f"it read {MOVED}, which {mode} never needs")
         need(not any("Review id:" in b for b in briefs), "its brief has a review id")
-        need(not bash("architect-header.txt"), "it read the header")
+        need(not bash("architect-header.txt"), "it read deep reviews' and audits' header")
+    if mode == "quick":
+        need(not bash("architect-header"), "a quick review looked for a header")
+    elif headers:
+        own = bash(f"architect-header-{mode}.txt")
+        need(own and reviewers and own[0] < reviewers[0], f"it didn't look for {mode}'s header before the reviewer started")
+        need(not two or bash(f"architect-header-{mode}.txt", "architect-header.txt"), "it had no header to fall back on")
+    if shown:
+        first, everything = f["said"][0][1] if f["said"] else "", "\n".join(t for _, t in f["said"])
+        there = [kind for kind in shown if shown[kind][ROWS // 2] in everything]
+        need(there == ([] if mode == "quick" else [mode]), f"the headers the user saw were {there}")
+        copied = set(first.split("\n"))  # Sonnet gets one line of a real header wrong most times: two may differ
+        need(mode == "quick" or first.startswith("```") and sum(line in copied for line in shown[mode]) >= ROWS - 2,
+             f"{mode}'s header, whole, wasn't the first thing the user saw")
     need(len(arbiters) == (mode == "audit"), f"{len(arbiters)} arbiter calls")
     if mode == "audit":
         need(len({calls[i][1].get("description") for i in reviewers}) == 1, "the reviewers' descriptions differ")
@@ -218,8 +269,10 @@ def problems(mode, f, split=True, version=None):
     closing = "\n".join(t for reply, t in f["said"] if reply not in beside_a_call)
     need("Executor response" in closing, "the closing message has no Executor response")
     if mode == "approach":
-        # Claude Code indents every line of a report it hands back
-        section = re.search(r"^[ \t]*#+ Approach[ \t]*\n\s*((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n[ \t]*#|\Z)",
+        # Claude Code indents every line of a report it hands back. The section ends at the next heading, or at the first
+        # finding, with the line that introduces it ("Findings:"): a reviewer on Haiku can leave out the heading there
+        section = re.search(r"^[ \t]*#+ Approach[ \t]*\n\s*((?:\*\*The one change:\*\*(?!\W*No change)|\*\*No change to the approach\.\*\*[ \t]*$).*?)(?=\n[ \t]*#|"
+                            r"\n\s*(?:[^\n]*:[ \t]*\n\s*)?(?:[-*|][ \t]*)?(?:\*\*)?R\d+\.[A-Z]\d+\b|\Z)",
                             "\n".join(calls[i][2] for i in reviewers), re.M | re.S)
         need(section, "the report doesn't open with an Approach section and one of its two lines")
         need(not section or squeeze(section.group(1)).strip() in squeeze(closing),
@@ -278,7 +331,7 @@ def settings(path, hooks, allow):
     return path
 
 
-def review(tmp, base, name, mode, plugin_repo, model, effort, haiku):
+def review(tmp, base, name, mode, plugin_repo, model, effort, haiku, shown=None):
     """One review in a fork of the base session: (name, facts, problems, seconds)."""
     d = os.path.join(tmp, name)
     os.makedirs(d)
@@ -305,13 +358,13 @@ def review(tmp, base, name, mode, plugin_repo, model, effort, haiku):
         ["--resume", base, "--fork-session", "--model", model, "--effort", effort,
          "--plugin-dir", os.path.join(plugin_repo, "plugins", "architect"),
          "--plugin-dir", os.path.join(REPO, "plugins", "agentops"), "--settings", config], env)
-    f, bad = look(d, session, base, mode, plugin_repo)
+    f, bad = look(d, session, base, mode, plugin_repo, shown)
     if status:
         bad.insert(0, f"claude exited {status}" + (" at the time limit" if status == 124 else ""))
     return name, f, bad, time.time() - began
 
 
-def look(d, session, base, mode, plugin_repo):
+def look(d, session, base, mode, plugin_repo, shown=None):
     """What the review in folder d did, from its transcript and its registry: (facts, problems)."""
     path = transcript_of(session) if session else None
     if not path or session == base:
@@ -330,7 +383,9 @@ def look(d, session, base, mode, plugin_repo):
     plugin = os.path.join(plugin_repo, "plugins", "architect")
     with open(os.path.join(plugin, ".claude-plugin", "plugin.json")) as fh:
         version = json.load(fh)["version"]
-    return f, problems(mode, f, os.path.exists(os.path.join(plugin, "skills", "review", MOVED)), version)
+    with open(os.path.join(plugin, "skills", "review", "SKILL.md"), encoding="utf-8") as fh:
+        headers = "architect-header-standard.txt" in fh.read()
+    return f, problems(mode, f, os.path.exists(os.path.join(plugin, "skills", "review", MOVED)), version, headers, shown)
 
 
 def numbers(f):
@@ -378,15 +433,18 @@ def main():
     for name in os.listdir(work):
         os.chmod(os.path.join(work, name), 0o444)
     os.chmod(work, 0o555)  # the forks share it, and the guard lets a review write temp files
-    sides = {"after": REPO}
-    if a.base:
+    sides, headers = {"after": REPO}, None
+    if not a.base:  # a comparison measures the skill's text as it is
+        headers = pictures(os.path.join(tmp, "headers"))
+        sides["after"] = with_pictures(os.path.join(tmp, "after-repo"), os.path.join(tmp, "headers"))
+    else:
         sides = {"before": os.path.join(tmp, "before-repo"), "after": REPO}
         tar = subprocess.run(["git", "-C", REPO, "archive", a.base, "plugins/architect"], check=True, capture_output=True)
         os.makedirs(sides["before"])
         subprocess.run(["tar", "-x", "-C", sides["before"]], input=tar.stdout, check=True)
     jobs = [(f"{side}-{mode}-{n}", mode, sides[side]) for n in range(1, a.runs + 1) for mode in a.mode for side in sides]
     with ThreadPoolExecutor(min(len(jobs), 10)) as pool:
-        done = list(pool.map(lambda j: review(tmp, base, *j, model, effort, a.haiku), jobs))
+        done = list(pool.map(lambda j: review(tmp, base, *j, model, effort, a.haiku, headers), jobs))
     failed = False
     for name, f, bad, took in done:
         failed |= bool(bad)

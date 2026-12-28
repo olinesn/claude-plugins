@@ -9,6 +9,7 @@ The first part is for the session that starts the review, the second for the rev
 `SKILL.md`'s steps hold, with these differences.
 
 - **When.** Only when the user asks for it or takes up your offer; never start it yourself. In a test on 18 past decisions it left a sound way alone 5 times in 6, but named the way that later worked in only 1 of 12 troubled ones, so whether it is worth its few minutes is the user's call. Offer it where you ask the user to choose between ways of solving something new, or propose one. It is worth the most before much is built.
+- **Step 1, the header.** A picture printed above this page is the user's header, `~/.claude/architect-header-approach.txt`. Open the message that starts the architect with it, verbatim, in a plain code block, then the one-line notice, above the call, so the user sees both while the review runs.
 - **Step 2, the reviewer:** `model: "opus"`, `effort: "high"`.
 - **Step 3, the brief.** The whole brief is:
 
