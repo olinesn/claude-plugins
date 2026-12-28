@@ -51,10 +51,12 @@
 Once per batch of merges (pull requests the owner merges within about an hour of each other), not after each one:
 
 - **Cloud sessions:** a plugin that syncs from the owner's claude.ai account needs nothing after a merge. Only if a merged pull request bumped a plugin that the Default cloud environment's setup script still installs (its `for p in ...` line), change the date on the script's first line (`# plugin refresh: 2026-12-11d`: the day's date, with a letter after it from the second change of the day on), using `update_environment`, which the owner approves. New cloud sessions then install the latest; containers that are already running keep the ones they have.
+  A brand-new plugin does not sync until the owner turns it on: the account's marketplace lists it but doesn't add it. Ask the owner to click `Add <plugin>` on `claude.ai/plugins`, under "From your marketplaces" (the entry that names this repository; the public directory can hold other plugins of the same name), then check that the account's plugin list shows it turned on. A session's browser tools can read that page but not click on it. On 27 December 2026 conductor 0.1.0 was on the owner's Mac within the hour and in no cloud session: `/agentops:fresh-check` failed twice with "conductor not installed", and passed three minutes after the click.
 - **Give the owner the Mac update commands**, once, with an `update` line for each plugin whose version changed, then say that no relaunch is needed: desktop sessions, open ones included, pick up the new versions by themselves, and a terminal session needs `/reload-plugins` or a new session:
   ```bash
   claude plugin marketplace update olinesn-tools
   claude plugin update <plugin>@olinesn-tools
   ```
+  A brand-new plugin isn't installed yet, so `update` has nothing to update: give `claude plugin install <plugin>@olinesn-tools` for it instead.
 - **Check a fresh session**, once new cloud sessions get the new versions: run `/agentops:fresh-check`, and report PASS, or each FAIL line with its evidence. Until an agentops with that skill is installed, follow `plugins/agentops/skills/fresh-check/SKILL.md` from this repo instead.
 - **Batch follow-up fixes:** fixes that come up within the same hour go into one pull request, so a batch costs one round of these chores.
