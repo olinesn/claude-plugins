@@ -74,6 +74,28 @@ class DigestTest(unittest.TestCase):
         out = self.run_digest("--include-subagents").stdout
         self.assertIn("wall time: 31.0 min", out)
 
+    def test_a_subagents_time_starts_at_its_brief(self):
+        # the app puts the user's earlier messages before a subagent's brief, with the times they were first sent at:
+        # one that ran 2 minutes, handed a message from 12 minutes earlier, ran 2 minutes, not 14
+        def handed(text, at):
+            return json.dumps({"type": "attachment", "isSidechain": True, "timestamp": at, "attachment": {
+                "type": "queued_command", "prompt": text, "origin": {"kind": "unclassified"}, "isMeta": True}})
+        write(os.path.join(self.home, ".claude", "projects", "-b", SID, "subagents", "agent-w.jsonl"),
+              [handed("AN EARLIER REQUEST", "2026-01-01T00:11:00Z"),
+               handed("A LATER ONE", "2026-01-01T00:20:00Z"),
+               msg("user", "SUBAGENT W BRIEF", "2026-01-01T00:23:00Z", True),
+               # sent while it ran: this one's time counts
+               handed("SENT WHILE IT RAN", "2026-01-01T00:24:00Z"),
+               msg("assistant", "w report", "2026-01-01T00:25:00Z", True)], time.time())
+        line = next(x for x in self.run_digest().stdout.splitlines() if "agent-w.jsonl" in x)
+        self.assertIn("agent-w.jsonl: 2.0 min,", line)
+        # what it was handed is still shown, and the wait before the brief is not taken for the subagent's own
+        out = self.run_digest("--include-subagents").stdout
+        self.assertIn("EVENT: AN EARLIER REQUEST", out)
+        self.assertIn("EVENT: SENT WHILE IT RAN", out)
+        brief = next(x for x in out.splitlines() if "SUBAGENT W BRIEF" in x)
+        self.assertNotIn("(+", brief)
+
     def test_messages_sent_while_a_turn_ran_are_the_users(self):
         # Typed mid-turn, a message is kept as a queued_command attachment, not a user message; a task notification
         # can arrive the same way, or as a user message, and is an event, not the person

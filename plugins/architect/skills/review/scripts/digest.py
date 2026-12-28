@@ -540,6 +540,7 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
             early[aid] = (len(steps), text)
         handbacks[aid] = text
         return False
+    briefed = not sidechain_ok  # only a subagent's transcript starts with messages handed on to it
     # a line cut mid-character (the app was still writing it) is replaced, not fatal
     with open(path, encoding="utf-8", errors="replace") as f:
         for i, line in enumerate(f if lines is None else lines):
@@ -574,7 +575,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                     # fast mode and US-only inference cost more than the table's standard prices
                     if as_text(usage.get("speed")) not in ("", "standard") or as_text(usage.get("inference_geo")) == "us":
                         stats.setdefault("dearer", set()).add(reply)
-            t = ts(e.get("timestamp", ""))
+            briefed = briefed or not queued
+            # in a subagent's transcript, the user's earlier messages come before its brief, with the times they were
+            # first sent at, often long before it started: its clock starts at the brief
+            t = ts(e.get("timestamp", "")) if briefed else None
             if t:
                 stats["first"] = stats["first"] or t
                 stats["last"] = t
