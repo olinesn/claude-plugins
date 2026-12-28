@@ -387,17 +387,21 @@ def cmd_update(a):
 
 
 def cmd_auto(_):
-    """What the Stop hook starts. Nobody reads what it prints: how it went is in state.json."""
+    """What the Stop hook starts. Nobody reads what it prints: how it went is in state.json, and when nothing gets there
+    for three days, the hook says that."""
+    alone = locked("lock-auto", wait=0)
     try:
-        with locked("lock-auto", wait=0):
-            try:
-                level()
-                return 0
-            except Exception as e:  # anything at all: otherwise nobody would hear of it
-                copies.note({copies.UPDATE: f"{type(e).__name__}: {e}"}, every=False)
-                return 1
+        alone.__enter__()
     except Trouble:  # another one is at work
         return 0
+    try:
+        level()
+        return 0
+    except Exception as e:  # anything at all: otherwise nobody would hear of it
+        copies.note({copies.UPDATE: f"{type(e).__name__}: {e}"}, every=False)
+        return 1
+    finally:
+        alone.__exit__(None, None, None)
 
 
 def cmd_verify(a):

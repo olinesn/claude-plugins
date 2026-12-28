@@ -3,8 +3,9 @@
 
 At a turn's end it starts `ledger.py auto` in the background, at most every half hour on this computer, however many
 sessions are open, and returns at once: the session never waits for a drive or for GitHub. That update notes how each copy
-went (state.json, written by copies.note). When one has been behind for three days, the next turn's end says so in a line
-the user sees, and again each week while it lasts: a backup that stopped without a word is no backup.
+went (state.json, written by copies.note). When one has been behind through three days of updates, or updates have been
+started for three days and none has come to its end, the next turn's end says so in a line the user sees, and again each
+week while it lasts: a backup that stopped without a word is no backup.
 
 It stays out of two kinds of session:
   - a cloud session, which has no lasting folder;
@@ -19,7 +20,7 @@ import sys
 import time
 
 EVERY = 30 * 60       # seconds between two updates
-PATIENCE = 3 * 86400  # how long a copy may be behind before the user is told
+PATIENCE = 3 * 86400  # how long tries may go on failing before the user is told. Days without a try don't count
 AGAIN = 7 * 86400     # and told again, while it lasts
 ELSEWHERE = ("AGENTOPS_HOME", "AGENTOPS_REGISTRY", "PR_STANDARDS_HOME")
 
@@ -35,27 +36,36 @@ def wanted(event):
     return bool(os.environ.get("CONDUCTOR_HOME")) or not any(os.environ.get(k) for k in ELSEWHERE)
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def unanswered():
+    """(the first start that no update has come to its end since, the last start): each None when there is none."""
+    started, tried = read_json("auto.json"), read_json("state.json").get("tried")
+    first, last = started.get("first"), started.get("last")
+    if not number(last):
+        return None, None
+    return (first if number(first) and not (number(tried) and tried >= first) else None), last
+
+
 def claim(now):
     """Whether an update is due; then it counts as started from now on, for every session here."""
-    path = os.path.join(home(), "auto")
-    try:
-        if 0 <= now - os.path.getmtime(path) < EVERY:  # one from the future is a clock that was put right: due
-            return False
-    except FileNotFoundError:
-        pass
+    first, last = unanswered()
+    if last is not None and 0 <= now - last < EVERY:  # one from the future is a clock that was put right: due
+        return False
     import copies  # only now: most turns end before the next one is due
     if copies.in_git(home()):  # the ledger refuses to be there, and nothing of it may be written
         return False
     os.makedirs(home(), mode=0o700, exist_ok=True)
-    with open(path, "w", encoding="utf-8"):
-        pass
-    os.utime(path, (now, now))
+    write_json("auto.json", {"first": now if first is None or first > now else first, "last": now})
     return True
 
 
 def start():
-    """Starts the update on its own, so that it outlives the hook and the session."""
-    apart = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+    """Starts the update on its own, so that it outlives the hook and the session. On Windows with a console of its own
+    that isn't shown: with none, each git it runs would open one."""
+    apart = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
     ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger.py")
     # -E -s: not with a project's own PYTHONPATH; in the ledger's folder, so that it holds no worktree
@@ -72,27 +82,35 @@ def read_json(name):
     return value if isinstance(value, dict) else {}
 
 
+def write_json(name, value):
+    tmp = os.path.join(home(), f"{name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    os.replace(tmp, os.path.join(home(), name))
+
+
 def overdue(now):
     """A line for the user on what has been wrong for long enough and wasn't said lately, or None."""
-    parts = read_json("state.json").get("parts")
-    told, lines = read_json("told.json"), []
+    state, told, lines = read_json("state.json"), read_json("told.json"), []
+    parts, tried = state.get("parts"), state.get("tried")
+    wrong = []  # (what, since when, until the last try, the words for it)
     for name, part in (parts if isinstance(parts, dict) else {}).items():
-        since = part.get("since") if isinstance(part, dict) else None
-        if not isinstance(since, (int, float)) or now - since < PATIENCE:
+        if isinstance(part, dict) and number(part.get("since")) and number(tried):
+            what = {"(import)": "the import", "(update)": "the automatic update"}.get(name, f'the copy "{name}"')
+            wrong.append((name, part["since"], tried, f"{what} has had trouble since %s ({str(part.get('why'))[:200]})"))
+    first, last = unanswered()
+    if first is not None:
+        wrong.append(("(started)", first, last, "no automatic update has come to its end since %s, though they were started: "
+                                                "running `ledger.py update` by hand shows why"))
+    for name, since, until, words in wrong:
+        before = told.get(name)
+        if until - since < PATIENCE or number(before) and since <= before and 0 <= now - before < AGAIN:
             continue
-        last = told.get(name)
-        if isinstance(last, (int, float)) and since <= last and 0 <= now - last < AGAIN:
-            continue
-        told[name] = now
-        t = time.localtime(since)
-        what = {"(import)": "the import", "(update)": "the automatic update"}.get(name, f'the copy "{name}"')
-        lines.append(f"{what} has had trouble since {t.tm_mday} {time.strftime('%B', t)} ({str(part.get('why'))[:200]})")
+        told[name], t = now, time.localtime(since)
+        lines.append(words.replace("%s", f"{t.tm_mday} {time.strftime('%B', t)}", 1))  # not %: `why` can hold one
     if not lines:
         return None
-    tmp = os.path.join(home(), "told.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(told, f)
-    os.replace(tmp, os.path.join(home(), "told.json"))
+    write_json("told.json", told)
     return "conductor's ledger: " + "; ".join(lines) + ". It catches up by itself once that is put right."
 
 

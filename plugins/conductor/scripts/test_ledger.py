@@ -665,20 +665,55 @@ class AutoTest(Case):
         self.assertEqual(said, [4, 11, 18])
         self.note(start + 23 * self.DAY, cup=None, here=None)
         self.assertIsNone(auto.overdue(start + 40 * self.DAY))
-        self.note(start + 41 * self.DAY, cup="full", here=None)  # new trouble, told after its own three days
+        self.note(start + 41 * self.DAY, cup="100% full", here=None)  # new trouble, told after its own three days
         self.assertIsNone(auto.overdue(start + 43 * self.DAY))
+        self.assertIsNone(auto.overdue(start + 60 * self.DAY))  # one try failed, and then the computer was off
+        self.note(start + 44 * self.DAY, cup="100% full", here=None)
         text = auto.overdue(start + 44 * self.DAY)
         t = time.localtime(start + 41 * self.DAY)
-        self.assertIn(f'the copy "cup" has had trouble since {t.tm_mday} {time.strftime("%B", t)} (full)', text)
+        self.assertIn(f'the copy "cup" has had trouble since {t.tm_mday} {time.strftime("%B", t)} (100% full)', text)
         self.assertNotIn("here", text)
 
     def test_what_the_user_hears_is_the_apps_own_line(self):
-        self.note(time.time() - 4 * self.DAY, **{copies.IMPORT: "GitHub: no answer"})
-        self.write("conductor/auto", "")  # an update has just been started
+        for days in (4, 0):
+            self.note(time.time() - days * self.DAY, **{copies.IMPORT: "GitHub: no answer"})
+        self.assertTrue(auto.claim(time.time()))  # an update has just been started
         r = subprocess.run([sys.executable, AUTO], input='{"session_id": "s-1"}', capture_output=True, text=True, encoding="utf-8", env=dict(os.environ))
         self.assertEqual(list(json.loads(r.stdout)), ["systemMessage"])
         self.assertIn("the import has had trouble since", json.loads(r.stdout)["systemMessage"])
         self.hook()  # said once
+
+    def test_updates_that_are_started_and_never_end_are_told_too(self):
+        """Whatever keeps one from its end: it dies as it starts, it hangs with the lock, its notes can't be written."""
+        self.note(self.NOW - 60, here=None)
+        said = []
+        for half_hours in range(0, 48 * 12):
+            now = self.NOW + half_hours * auto.EVERY
+            text = auto.overdue(now)
+            if text:
+                said.append(half_hours / 48)
+                self.assertIn("no automatic update has come to its end since", text)
+            self.assertTrue(auto.claim(now))
+        self.assertEqual([round(d) for d in said], [3, 10])
+        self.note(now + 60, here=None)  # one has
+        self.assertIsNone(auto.overdue(now + 30 * self.DAY))
+
+    def test_days_without_a_try_are_not_days_of_trouble(self):
+        self.note(self.NOW - 60, here=None)
+        self.assertTrue(auto.claim(self.NOW))  # cut short, as the computer was closed for a week
+        self.assertIsNone(auto.overdue(self.NOW + 7 * self.DAY))
+        self.assertTrue(auto.claim(self.NOW + 7 * self.DAY))
+        self.note(self.NOW + 7 * self.DAY + 30, here=None)
+        self.assertIsNone(auto.overdue(self.NOW + 7 * self.DAY + 60))
+        self.assertTrue(auto.claim(self.NOW + 8 * self.DAY))
+        self.assertEqual(auto.read_json("auto.json"), {"first": self.NOW + 8 * self.DAY, "last": self.NOW + 8 * self.DAY})
+
+    def test_an_update_whose_notes_cannot_be_written_says_that_it_failed(self):
+        with mock.patch.object(ledger, "bring_level", mock.Mock(side_effect=KeyError("x"))), \
+                mock.patch.object(copies, "note", mock.Mock(side_effect=copies.Trouble("busy"))):
+            self.run_ledger("auto", expect=2)
+        with copies.locked("lock-auto", wait=0):  # and leaves the lock to the next
+            pass
 
     def test_how_each_copy_went_is_noted(self):
         self.drive()
