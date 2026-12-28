@@ -614,6 +614,8 @@ def cmd_pass_open(a):
     held = held_files(a.base, commit) if a.base else None
     if not held:
         say("no --base given, so this pass will cover its final commit and no other")
+    elif not held["files"]:
+        say("the change has no file on the list and no program file, so this pass will cover its final commit and no other")
     since = full_commit(a.since, os.getcwd()) if a.since else None
     attackers = []
     for text in a.attacker:

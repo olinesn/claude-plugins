@@ -8,7 +8,8 @@ whether a completed pass covers a commit. It says yes only when everything it ne
 A pass covers its final commit, and any other commit at which the files it answers for are the same as there. Both
 entries keep those files under "held": {"base", "ref", "scope", "files": {path: its mode and blob}}, as decide.held()
 gives them. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did; and a
-merge from the base that leaves them alone changes nothing. An entry without "held" covers its final commit alone.
+merge from the base that leaves them alone changes nothing. An entry without "held", or one that holds no file, covers
+its final commit alone.
 
 A change made after a pass gets a pass of its own, on that change only. Its opening says so ("since": the commit it
 attacked from), and it counts as long as another completed pass covers that commit.
@@ -221,6 +222,8 @@ def apart(ledger, done, commit, seen):
     files = held_files(done)
     if files is None:
         return "its entry doesn't say which files it answers for, so it covers that commit alone"
+    if not files:  # nothing would ever differ
+        return "it answers for no file, so it covers that commit alone"
     found, where = seen(done, commit) if seen else (None, "what its files are there can't be looked up")
     if found is not None:
         there, where = [found], f" ({where})"

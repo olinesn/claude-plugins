@@ -397,6 +397,19 @@ class CoverageTest(Repo):
             self.commit({"src/clock/tick.py": "v\n"})
             self.covered("HEAD", False)
 
+    def test_a_pass_that_holds_no_file_covers_its_final_commit_alone(self):
+        """inputs-1: with nothing to compare, nothing differed, and every commit was covered."""
+        attacked = self.commit({"Makefile": "all: x\n", "db/schema.sql": "x\n"})
+        name = self.open(findings=[FAULT])
+        self.assertIn("will cover its final commit and no other", self.said)
+        self.assertEqual(self.own_entries().get(name)["held"]["files"], {})
+        final = self.commit({"db/schema.sql": "y\n"})
+        self.complete(name, "--fix", "contract-1=" + final, *self.none())
+        self.covered(final, True)
+        self.assertIn("it answers for no file", self.covered(attacked, False))
+        self.commit({"db/schema.sql": "z\n" * 500})
+        self.covered("HEAD", False)
+
     def test_once_the_pull_request_is_merged(self):
         self.commit({"src/copy.py": "x\n"})
         self.complete(self.open())
