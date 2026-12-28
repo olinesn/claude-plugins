@@ -15,8 +15,8 @@ its longest test, and no other session's run is ever beside them. Waiting brings
 moment as there are agents at work (--jobs), and more with agents that have helpers: fewer jobs for heavy test suites.
 
 Each hold begins with rig.py waiting, with the lock in hand, for the machine to be quiet (10 s on average on 28 December,
-but 4 minutes while macOS was analysing photos). Agents that hardly think may hold the lock no shorter this way than from start to finish. The last lines give both
-figures.
+but 4 minutes while macOS was analysing photos). Agents that hardly think may hold the lock no shorter this way than from
+start to finish. The last lines give both figures.
 
 SERIES.json is {"defaults": {...}, "agents": [{...}, ...]}. An agent has the defaults' values and its own:
     name          its folder's name in DIR; letters, digits, _, . and -
