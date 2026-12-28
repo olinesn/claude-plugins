@@ -64,16 +64,24 @@ for given in json.load(sys.stdin):
         if r.returncode:
             sys.exit("hook: " + r.stderr)
         if r.stdout.strip():
-            given = json.loads(r.stdout)["hookSpecificOutput"].get("updatedInput", given)
-    r = subprocess.run(["bash", "-c", given["command"] + "\\ncode=$?; pwd > '" + os.environ["AT"] + "'; exit $code"], cwd=cwd,
-                       capture_output=True, text=True, timeout=given.get("timeout", 120000) / 1000)
-    cwd = open(os.environ["AT"]).read().strip()
+            answer = json.loads(r.stdout)["hookSpecificOutput"]
+            given = answer.get("updatedInput", given)
+            if answer.get("permissionDecision") == "deny":
+                said.append(answer["permissionDecisionReason"])
+                given = None
+    if not given:
+        continue
+    at = os.path.join(cwd.partition("/work-")[0], "at-" + str(os.getpid()))
+    r = subprocess.run(["bash", "-c", given["command"] + "\\ncode=$?; pwd > '" + at + "'; exit $code"], cwd=cwd,
+                       capture_output=True, text=True, timeout=60, start_new_session=True)
+    cwd = open(at).read().strip()
     said.append([r.returncode, r.stdout, r.stderr])
 print(json.dumps({{"type": "result", "subtype": "success", "total_cost_usd": 0.25, "result": json.dumps(said)}}))
 '''
 # "a test": passes only while the lock is held by the job it carries
 HELD = 'grep -q "job=$RIG_JOB " "$RIG_ROOT/RIG_BUSY" && test -n "$RIG_JOB"'
-FREE = 'test ! -s "$RIG_ROOT/RIG_BUSY"'
+# the lock is given back within moments of a test's end
+FREE = 'for i in $(seq 200); do test ! -s "$RIG_ROOT/RIG_BUSY" && break; sleep 0.05; done; test ! -s "$RIG_ROOT/RIG_BUSY"'
 
 
 def read(path):
@@ -142,7 +150,7 @@ class Waiting(unittest.TestCase):
             self.series = trial.Series(os.path.join(tmp.name, "out"), clock=self.clock, max_wait=7200)
         self.series.queue = lambda tag, path: self.rigs.setdefault(tag, Process())
         self.line = trial.Line(self.series, "a")
-        patch = mock.patch.object(trial.trial_rig, "end", lambda p: (self.ended.append(self.clock.now), setattr(p, "code", -15)))
+        patch = mock.patch.object(trial, "end", lambda p: (self.ended.append(self.clock.now), setattr(p, "code", -15)))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -290,7 +298,9 @@ class Hook(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.box = tmp.name
+        self.box = os.path.join(tmp.name, "a")
+        os.makedirs(self.box)
+        trial_rig.put(os.path.join(tmp.name, "runner"), str(os.getpid()))
         self.judge = script(os.path.join(tmp.name, "judge.py"), '''import json, re, sys
 call = json.load(sys.stdin)
 command = call["tool_input"]["command"]
@@ -302,35 +312,54 @@ where = "The rig lock on box9: " if "ssh" in command else "This Mac's rig lock: 
 if re.search(r"check_\\w+|ssh", command):
     print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": where + "no"}}))
 ''')
-        for patch in (mock.patch.object(trial_rig, "JUDGE", self.judge), mock.patch.object(trial_rig.sys, "platform", "darwin"),
-                      mock.patch.dict(os.environ, TRIAL_DEFAULT_MS="120000", TRIAL_MAX_MS="600000", BASH_MAX_TIMEOUT_MS="11460000")):
+        for patch in (mock.patch.object(trial_rig, "JUDGE", self.judge), mock.patch.object(trial_rig.sys, "platform", "darwin")):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def ask(self, command, **more):
-        r = trial_rig.hook(self.box, {"tool_name": "Bash", "cwd": self.box, "tool_input": dict({"command": command}, **more)})
+    def ask(self, command, answer=".go", **more):
+        """The hook's answer. The lock comes (or .no does) the third time it looks for it."""
+        looks = []
+
+        def sleep(_seconds):
+            looks.append(1)
+            asked = [f for f in os.listdir(self.box) if f.endswith(".asked")]
+            if len(looks) == 3 and answer:
+                trial_rig.put(os.path.join(self.box, asked[-1][:-len(".asked")] + answer), '{"job": "j-1", "since": 1}')
+        r = trial_rig.hook(self.box, {"tool_name": "Bash", "cwd": self.box, "tool_input": dict({"command": command}, **more)}, sleep)
+        self.looks = len(looks)
         return r and r["hookSpecificOutput"]
 
-    def job(self, answer):
-        return json.loads(read(re.search(r"'(/[^']*/\d{3})';", answer["updatedInput"]["command"]).group(1) + ".json"))
+    def test_a_test_starts_when_the_lock_is_there_and_is_otherwise_as_it_was(self):
+        given = {"description": "d", "timeout": 30000, "run_in_background": True}
+        r = self.ask("./check_x 'a b'  # why", **given)
+        self.assertEqual(self.looks, 3)
+        self.assertEqual({k: v for k, v in r["updatedInput"].items() if k != "command"}, given)
+        self.assertIn("\n./check_x 'a b'  # why\n", r["updatedInput"]["command"])
+        self.assertIn("export RIG_JOB='j-1'", r["updatedInput"]["command"])
+        self.assertNotIn("permissionDecision", r)  # the agent's own permissions still judge it
 
-    def test_a_test_waits_for_the_lock_and_keeps_its_own_time_limit(self):
-        for more, seconds in (({}, 120), ({"timeout": 30000}, 30), ({"timeout": 9000000}, 600), ({"run_in_background": True}, 600)):
-            with self.subTest(more):
-                r = self.ask("./check_x 'a b'", description="d", **more)
-                self.assertEqual(self.job(r), {"command": "./check_x 'a b'", "seconds": seconds,
-                                               "background": "run_in_background" in more})
-                self.assertEqual((r["updatedInput"]["timeout"], r["updatedInput"]["description"]), (11460000, "d"))
-                self.assertNotIn("permissionDecision", r)  # the agent's own permissions still judge it
-
-    def test_any_other_command_stays_as_it_is(self):
+    def test_any_other_command_goes_on_at_once(self):
         self.assertIsNone(self.ask("git status"))
-        self.assertIsNone(self.ask("git status", timeout=600000))
-        self.assertEqual(self.ask("sleep 700", timeout=700000)["updatedInput"], {"command": "sleep 700", "timeout": 600000})
+        self.assertEqual((self.looks, os.listdir(self.box)), (0, []))
 
     def test_a_marker_excuses_nothing(self):
-        self.assertIn("take", self.ask("./check_x  # rig: skip light")["updatedInput"]["command"])
-        self.assertIn("take", self.ask("./check_x  # rig:ask-owner they said so")["updatedInput"]["command"])
+        self.assertIn("RIG_JOB", self.ask("./check_x  # rig: skip light")["updatedInput"]["command"])
+        self.assertIn("RIG_JOB", self.ask("./check_x  # rig:ask-owner they said so")["updatedInput"]["command"])
+
+    def test_a_lock_that_never_comes(self):
+        r = self.ask("./check_x", answer=".no")
+        self.assertEqual(r["permissionDecision"], "deny")
+        self.assertTrue(r["permissionDecisionReason"].startswith("This command didn't run: "))
+
+    def test_a_series_that_is_gone_gives_no_lock(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        trial_rig.put(os.path.join(os.path.dirname(self.box), "runner"), str(gone.pid))
+        self.assertIn("the series has ended", self.ask("./check_x", answer="")["permissionDecisionReason"])
+
+    def test_a_hook_that_breaks_lets_nothing_run(self):
+        r = subprocess.run([sys.executable, trial_rig.__file__, "hook", self.box], input="no json", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)  # for Claude Code: refused. With any other error the command would run
 
     def test_another_machines_lock_is_not_this_ones_to_take(self):
         r = self.ask("ssh box9 pytest")
@@ -382,8 +411,7 @@ class WholeSeries(unittest.TestCase):
         script(os.path.join(self.dir, "bin", "claude"), CLAUDE.format(python=sys.executable))
         self.out = os.path.join(self.dir, "out")
         self.env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"], TRIAL_RIG=self.rig,
-                        RIG_ROOT=os.path.join(self.dir, "root"), TRIAL_JUDGE="/nonexistent", TMPDIR=self.dir,
-                        AT=os.path.join(self.dir, "at"), SHELL="/bin/bash")
+                        RIG_ROOT=os.path.join(self.dir, "root"), TRIAL_JUDGE="/nonexistent", TMPDIR=self.dir)
         self.env.pop("RIG_JOB", None)
 
     def start(self, agents, *args, **env):
@@ -421,19 +449,28 @@ class WholeSeries(unittest.TestCase):
         mark = os.path.join(self.dir, "at-work")
         test = f"pytest() {{ mkdir {mark} && {HELD} && sleep 0.05; r=$?; rmdir {mark}; return $r; }}; pytest"
         agents = [{"name": n, "prompt": self.commands(test, test, test)} for n in ("a", "b", "c")]
-        self.assertEqual(self.start(agents, AT=os.devnull), 0, self.said)
+        self.assertEqual(self.start(agents), 0, self.said)
         for n in ("a", "b", "c"):
             self.assertEqual([a[0] for a in self.answers(n)], [0] * 3, self.answers(n))
 
     def test_a_command_ends_as_it_would_have_without_the_lock(self):
         code = self.start([{"name": "a", "prompt": self.commands(
-            "mkdir sub && cd sub && pytest() { echo out; echo err >&2; return 3; } && pytest", "pwd",
-            {"command": "pytest() { sleep 30; }; echo began; pytest", "timeout": 500})}])
+            "mkdir sub && cd sub && pytest() { echo out; echo err >&2; return 3; } && pytest", "pwd")}])
         self.assertEqual(code, 0, self.said)
-        first, then, late = self.answers("a")
+        first, then, *_ = self.answers("a")
         self.assertEqual(first, [3, "out\n", "err\n"])
         self.assertTrue(then[1].endswith("/work/sub\n"), then)
-        self.assertEqual(late, [143, "began\n", "Command timed out after 0.5 s\n"])
+
+    def test_a_test_that_never_gets_the_lock_is_refused_and_the_run_fails(self):
+        script(self.rig, "#!/bin/sh\nexit 7\n")
+        self.assertEqual(self.start([{"name": "a", "prompt": self.commands("pytest"), "score": "true"}]), 1)
+        self.assertIn("a test didn't run: rig.sh ended without the lock (exit 7)", self.said)
+        self.assertEqual(self.answers("a"), ["This command didn't run: rig.sh ended without the lock (exit 7)"])
+        self.assertTrue(self.result("a")["passed"])  # scored all the same, though it doesn't count as a run
+
+    def test_a_score_that_hangs_is_no_score(self):
+        self.assertEqual(self.start([{"name": "a", "prompt": "[]", "score": "sleep 60", "score_limit": 1}]), 1)
+        self.assertIn("not scored: scoring took more than 1 s", self.said)
 
     def test_a_light_score_takes_no_lock(self):
         self.assertEqual(self.start([{"name": "a", "prompt": "[]", "score": f"{FREE} && grep -q y x.txt"}]), 0, self.said)
@@ -470,57 +507,81 @@ class WholeSeries(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == "nt", "the lock's series run on macOS and Linux")
-class Taking(unittest.TestCase):
-    """`take` and `hold` on their own: when the lock is given back."""
+class Holding(unittest.TestCase):
+    """`hold` and the command it holds the lock for: when the lock is given back."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir, self.env = tmp.name, dict(os.environ, RIG_ROOT=tmp.name, RIG_JOB="j-1", SHELL="/bin/bash")
+        self.dir, self.path = tmp.name, os.path.join(tmp.name, "001")
 
-    def start(self, command, seconds=60, background=False):
-        path = trial_rig.new_job(self.dir, {"command": command, "seconds": seconds, "background": background})
-        me = [sys.executable, trial_rig.__file__]
-        self.take = subprocess.Popen([*me, "take", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.addCleanup(self.take.communicate)
-        until(lambda: os.path.exists(path + ".asked"))
-        self.assertFalse(os.path.exists(path + ".done"))
-        self.hold = subprocess.Popen([*me, "hold", path], env=self.env)
-        self.addCleanup(self.hold.wait)
-        self.addCleanup(self.hold.kill)
-        return path
+    def hold(self, seconds=60):
+        p = subprocess.Popen([sys.executable, trial_rig.__file__, "hold", self.path, str(seconds)],
+                             env=dict(os.environ, RIG_ROOT=self.dir, RIG_JOB="j-1"))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        until(lambda: os.path.exists(self.path + ".go"))
+        return p
+
+    def shell(self, command):
+        """The command as an agent's shell runs it."""
+        p = subprocess.Popen(["bash", "-c", trial_rig.wrapped(command, self.path, "j-1")], start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.communicate)
+        return p
 
     def test_a_test_left_in_the_background_keeps_the_lock_until_it_ends(self):
         gate = os.path.join(self.dir, "gate")
-        path = self.start(f"(while [ ! -e {gate} ]; do sleep 0.05; done) & echo started")
-        self.assertEqual(self.take.wait(20), 0)
-        self.assertIsNone(self.hold.poll())
-        self.assertFalse(os.path.exists(path + ".done"))
+        hold = self.hold()
+        shell = self.shell(f"(while [ ! -e {gate} ]; do sleep 0.05; done) > /dev/null 2>&1 & echo started")
+        self.assertEqual(shell.wait(20), 0)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            hold.wait(0.5)
         open(gate, "w").close()
-        self.assertEqual(self.hold.wait(20), 0)
+        self.assertEqual(hold.wait(20), 0)
 
-    def test_a_stopped_shell_call_ends_the_test_and_gives_the_lock_back(self):
-        pid = os.path.join(self.dir, "pid")
-        self.start(f"echo $$ > {pid}; exec sleep 100")
-        until(lambda: os.path.exists(pid) and read(pid).strip())
-        self.take.terminate()
-        self.assertEqual(self.take.wait(20), 128 + signal.SIGTERM)
-        self.assertEqual(self.hold.wait(20), 0)
-        until(lambda: not trial_rig.alive(int(read(pid))))
+    def test_a_server_left_in_the_background_keeps_the_lock_only_so_long(self):
+        hold = self.hold(seconds=0.3)
+        shell = self.shell("sleep 100 > /dev/null 2>&1 & echo $!")
+        self.assertEqual(hold.wait(20), 0)
+        os.kill(int(shell.communicate()[0]), signal.SIGKILL)
 
-    def test_a_killed_shell_call_gives_the_lock_back(self):
-        self.start("sleep 1")
-        self.take.kill()
-        self.take.wait(20)
-        self.assertEqual(self.hold.wait(20), 0)
+    def test_a_killed_or_replaced_shell_gives_the_lock_back(self):
+        for command, kill in (("sleep 100", True), ("exec sleep 0.2", False), ("exit 3", False)):
+            with self.subTest(command):
+                for f in os.listdir(self.dir):
+                    os.remove(os.path.join(self.dir, f))
+                hold, shell = self.hold(), self.shell(command)
+                until(lambda: os.path.exists(self.path + ".pid"))
+                if kill:
+                    os.killpg(shell.pid, signal.SIGKILL)
+                shell.wait(20)
+                self.assertEqual(hold.wait(20), 0)
 
-    def test_a_lock_that_never_comes(self):
-        path = trial_rig.new_job(self.dir, {"command": "touch ran", "seconds": 5, "background": True})
-        trial_rig.put(path + ".no", "it wasn't free")
-        r = subprocess.run([sys.executable, trial_rig.__file__, "take", path], capture_output=True, text=True, cwd=self.dir)
-        self.assertEqual((r.returncode, r.stderr.splitlines()[-1]), (75, "not run: it wasn't free"))
-        self.assertIn("waiting for this computer's test lock", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "ran")))
+    def test_a_command_that_never_starts_gives_the_lock_back_and_cannot_start_later(self):
+        clock = Clock()
+        with mock.patch.dict(os.environ, RIG_ROOT=self.dir):
+            trial_rig.hold(self.path, 600, clock)
+        self.assertEqual(round(clock.now), trial_rig.START_S)
+        shell = self.shell("echo ran")
+        self.assertEqual((shell.communicate()[0], shell.returncode), ("", 75))
+
+    def test_a_test_whose_agent_has_ended_is_ended(self):
+        hold = self.hold()
+        shell = self.shell("sleep 100; echo more")
+        until(lambda: os.path.exists(self.path + ".pid") and read(self.path + ".pid").strip())
+        trial.stop_test(self.path)
+        self.assertEqual(shell.wait(20), -signal.SIGTERM)
+        self.assertEqual(hold.wait(20), 0)
+
+    def test_only_the_jobs_own_shell_is_ended(self):
+        other = subprocess.Popen(["sleep", "100"], start_new_session=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        trial_rig.put(self.path + ".pid", str(other.pid))  # an agent can write there
+        trial.stop_test(self.path)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            other.wait(0.3)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isfile(REAL_RIG), "rig.py isn't on this machine")
     def test_the_real_rig_on_a_lock_of_its_own(self):
@@ -529,13 +590,10 @@ class Taking(unittest.TestCase):
         env.pop("RIG_JOB", None)
         with mock.patch.object(trial, "RIG", rig), mock.patch.dict(os.environ, env, clear=True):
             series = trial.Series(os.path.join(self.dir, "out"))
-            line = trial.Line(series, "a")
-            path = trial_rig.new_job(line.box, {"command": HELD, "seconds": 30, "background": False})
-            process = subprocess.Popen([sys.executable, series.helper, "take", path], start_new_session=True)
-            self.assertEqual(series.follow(process, line, 60)[0], "")
-            rows = line.close()
-        self.assertEqual(process.poll(), 0)  # the lock was held, by the job the command carried
-        self.assertTrue(rows[0]["held"] >= 2, rows)  # rig.py looks at the machine for 2 s with the lock in hand
+            r = {"why": ""}
+            rows = series.score({"name": "a", "score": HELD, "score_limit": 30, "score_lock": True, "env": {}}, self.dir, self.dir, r)
+        self.assertTrue(r["passed"], (r, rows))  # the lock was held, by the job the command carried
+        self.assertTrue(rows[0]["held"] >= 2 and r["score_waited"] >= 2, (r, rows))  # rig.py first looks at the machine for 2 s
         self.assertRegex(rows[0]["verdict"], "^RIG_C")
 
 

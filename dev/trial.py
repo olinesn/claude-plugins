@@ -32,8 +32,9 @@ Agents are started with none of the user's settings, CLAUDE.md or memory, and re
 hook therefore isn't there to refuse an agent's tests: it does so for any command that isn't `rig.sh run`, inside a rig
 job too. An agent that ran `rig.sh run` by itself would spend its own time in line.
 
-**What waiting costs an agent.** No time: `limit`, and each command's own time limit, start and stop with the lock. When
-several of an agent's helpers work at once and one of them waits, the agent counts as waiting. `budget` is `claude`'s own
+**What waiting costs an agent.** No time: the clock of `limit` stops while it waits, and a command's own time limit starts
+when it has the lock. When several of an agent's helpers work at once and one of them waits, the agent counts as waiting.
+A command that is to run in the background is waited for before the agent goes on. `budget` is `claude`'s own
 --max-budget-usd, which counts dollars only, and waiting costs none by itself. But the prompt cache lasts an hour (Claude
 Code 2.1.357), so after a longer wait the next reply pays for the whole conversation again, out of the same budget:
 result.json says how many waits were that long. An agent that waits past --max-wait (180 minutes) for one test is told
@@ -69,7 +70,8 @@ import trial_rig  # noqa: E402
 RIG = os.path.expanduser(os.environ.get("TRIAL_RIG") or "~/sleap-bench/rig.sh")
 DEFAULTS = {"model": "sonnet", "effort": "medium", "budget": 1.0, "limit": 900, "args": [], "env": {}, "score_limit": 600}
 KNOWN = {*DEFAULTS, "name", "prompt", "folder", "settings", "score", "score_lock"}
-USUAL_MS, LONGEST_MS = 120_000, 600_000  # Claude Code's own time limits for a command: when none is given, and at most
+GRACE = 5  # seconds between asking a process to end and killing it
+LEFT_S = 600  # how long what a test left in the background may keep the lock
 CACHE_S = 3600  # how long the prompt cache of a headless session lasts
 POLL = 0.2
 JOB_EXIT = re.compile(r"^(\d\d):(\d\d):(\d\d) job exit -?\d+", re.M)
@@ -140,6 +142,19 @@ def minutes(seconds):
     return f"{s} s" if s < 60 else f"{s // 60} min {s % 60:02d} s" if s < 3600 else f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
+def end(process):
+    """End a process and what it started."""
+    for sig, wait in ((signal.SIGTERM, GRACE), (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):  # macOS refuses a signal to a group with only a zombie left
+            pass
+        try:
+            process.wait(wait)
+        except subprocess.TimeoutExpired:
+            continue
+
+
 class Line:
     """One agent's tests in line for the lock, and how long it has waited."""
 
@@ -188,7 +203,7 @@ class Line:
             if run["waited"] is None and not run["gave_up"] and not os.path.exists(path + ".go"):
                 self.give_up(path, run, "the agent had ended")
                 run["gave_up"] = None  # nobody waited for it any more
-            stop_take(path)
+            stop_test(path)
             try:
                 run["rig"].wait(30)
             except subprocess.TimeoutExpired:
@@ -205,19 +220,19 @@ class Line:
         return rows
 
 
-def stop_take(path):
-    """End the `take` of a job whose agent was stopped, and with it the job's command. The agent wrote the process id, so
-    it counts only when that process is this job's."""
-    if os.path.exists(path + ".done"):
-        return
-    try:
-        with open(path + ".asked", encoding="utf-8") as f:
-            pid = int(f.read())
-        said = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-        if path in said.split() or path + "'" in said:
-            os.kill(pid, signal.SIGTERM)
-    except (OSError, ValueError):
-        pass
+def stop_test(path):
+    """End a test whose agent has ended, and give the lock back. The agent's shell wrote the process id, so it counts only
+    when that process runs this job's command."""
+    if not os.path.exists(path + ".done"):
+        try:
+            with open(path + ".pid", encoding="utf-8") as f:
+                pid = int(f.read())
+            said = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+            if path in said and trial_rig.group_of(pid):
+                os.killpg(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        trial_rig.put(path + ".done", "")
 
 
 class Series:
@@ -232,6 +247,7 @@ class Series:
         self.box, self.logs = os.path.join(self.tmp, "line"), os.path.join(self.out, "rig")
         os.makedirs(self.box)
         os.makedirs(self.logs, exist_ok=True)
+        trial_rig.put(os.path.join(self.box, "runner"), str(os.getpid()))
         # a copy: the checkout can change while the agents run, and their sandbox may not read it
         self.helper = shutil.copy(trial_rig.__file__, os.path.join(self.box, "trial_rig.py"))
         self.money, self.spent, self.aside = threading.Lock(), 0.0, 0.0
@@ -241,23 +257,24 @@ class Series:
         env = {k: v for k, v in os.environ.items() if k != "RIG_JOB"}
         with open(os.path.join(self.logs, tag + ".out"), "w") as f:
             return self.popen([RIG, "run", "--log-dir", self.logs, self.owner, tag, "--", sys.executable, self.helper, "hold",
-                               path], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=env,
+                               path, str(LEFT_S)], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=env,
                               start_new_session=True)
 
     def follow(self, process, line, limit):
         """Wait for a process while its tests take their turns: (why it was stopped or "", its own seconds, the seconds it
         waited in line)."""
         began = self.clock.monotonic()
+        before = line.look(began)
         while True:
             ended = process.poll() is not None
             now = self.clock.monotonic()
-            waited = line.look(now)
+            waited = line.look(now) - before
             own = now - began - waited
             why = "" if ended else "the series was stopped" if self.stopped.is_set() else (
                 f"hung: stopped after {limit} s of its own time" if own >= limit else None)
             if why is not None:
                 if why:
-                    trial_rig.end(process)
+                    end(process)
                 return why, own, waited
             self.clock.sleep(POLL)
 
@@ -271,7 +288,7 @@ class Series:
             if (s.get("sandbox") or {}).get("enabled"):
                 s["sandbox"].setdefault("filesystem", {}).setdefault("allowWrite", []).append(line.box)
             s.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": "Bash", "hooks": [{
-                "type": "command", "timeout": 60, "command": " ".join(trial_rig.quoted(x) for x in (
+                "type": "command", "timeout": int(self.max_wait) + 300, "command": " ".join(trial_rig.quoted(x) for x in (
                     sys.executable, self.helper, "hook", line.box))}]})
         return s
 
@@ -281,10 +298,6 @@ class Series:
         e.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", AGENTOPS_HOME=home,
                  AGENTOPS_REGISTRY="", CONDUCTOR_HOME=os.path.join(home, "conductor"))
         e.update({k: str(v) for k, v in agent["env"].items()})
-        if self.locks:  # room to wait in line in the tool's longest time limit; trial_rig.py keeps the usual ones
-            e["TRIAL_DEFAULT_MS"] = e.get("BASH_DEFAULT_TIMEOUT_MS") or str(USUAL_MS)
-            e["TRIAL_MAX_MS"] = str(max(int(e.get("BASH_MAX_TIMEOUT_MS") or LONGEST_MS), int(e["TRIAL_DEFAULT_MS"])))
-            e["BASH_MAX_TIMEOUT_MS"] = str(int(e["TRIAL_MAX_MS"]) + int(self.max_wait * 1000) + 60_000)
         return e
 
     def agent(self, agent):
@@ -362,17 +375,27 @@ class Series:
         if lock is None:
             lock = trial_rig.judge({"tool_name": "Bash", "cwd": work, "tool_input": {"command": command}})[0] == "lock"
         if lock and self.locks:
-            args = [sys.executable, self.helper, "take", trial_rig.new_job(
-                line.box, {"command": command, "seconds": limit, "background": False})]
-        else:
-            args = [sys.executable, os.path.join(HERE, "time_limit.py"), str(int(limit)), trial_rig.shell(), "-c", command]
-        env = dict(os.environ, **{k: str(v) for k, v in agent["env"].items()}, TRIAL_OUT=out)
-        with open(os.path.join(out, "score.txt"), "w") as f:
-            process = self.popen(args, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                                 start_new_session=True)
-            why, r["score_seconds"], r["score_waited"] = self.follow(process, line, limit + 60)
+            path = trial_rig.new_job(line.box, {"command": command})
+            trial_rig.put(path + ".asked", "")
+            while not os.path.exists(path + ".go") and not os.path.exists(path + ".no") and not self.stopped.is_set():
+                self.clock.sleep(POLL)
+                r["score_waited"] = line.look(self.clock.monotonic())
+            if os.path.exists(path + ".go"):
+                with open(path + ".go", encoding="utf-8") as f:
+                    command = trial_rig.wrapped(command, path, json.load(f)["job"])
+            else:
+                command = None
+        why = "" if command else "the series was stopped"
+        if command:
+            env = dict(os.environ, **{k: str(v) for k, v in agent["env"].items()}, TRIAL_OUT=out)
+            with open(os.path.join(out, "score.txt"), "w") as f:
+                process = self.popen([sys.executable, os.path.join(HERE, "time_limit.py"), str(int(limit)), "bash", "-c", command],
+                                     cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+                why, r["score_seconds"], _ = self.follow(process, line, limit + 60)
+            why = why or (f"scoring took more than {limit} s" if process.poll() == 124 else "")
         rows = line.close()
-        why = why or next((x["gave_up"] for x in rows if x["gave_up"]), "")
+        why = next((x["gave_up"] for x in rows if x["gave_up"]), why)
         if why:
             r.update(ran=False, why="; ".join(x for x in (r["why"], f"not scored: {why}") if x))
         else:

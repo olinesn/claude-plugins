@@ -3,42 +3,45 @@
 
 dev/trial.py copies this file into the series' mailbox, a folder outside the agents' own, and starts it from there:
 
-    trial_rig.py hook FOLDER   PreToolUse on Bash. Is the command a test, a build or a run like CI's? Then the agent's
-                               shell runs `take` in its place; any other command stays as it is.
-    trial_rig.py take JOB      In the agent's sandbox: asks for the lock, waits, runs the command, says when it ended.
-    trial_rig.py hold JOB      What `rig.sh run` runs, started by dev/trial.py outside the sandbox: says that the lock is
-                               there, and keeps it until the command has ended or its `take` is gone.
+    trial_rig.py hook FOLDER         PreToolUse on Bash. Is the command a test, a build or a run like CI's? Then the hook
+                                     asks for the lock, and answers when it has it: the command starts only then, in the
+                                     agent's own shell, with a line before it and one after it. Any other command goes on
+                                     at once, as it is.
+    trial_rig.py hold JOB SECONDS    What `rig.sh run` runs, started by dev/trial.py: says that the lock is there, and keeps
+                                     it until the command has ended, or its shell is gone.
+
+The agent doesn't notice the wait: the command's own time limit, and what Claude Code does when it runs over it (it goes
+on in the background), start with the command. Claude Code runs the Bash calls of one message one after another, each
+after its own hook, so one that waits never keeps the lock from the one before it (2.1.357, 28 December 2026).
 
 An agent in Claude Code's sandbox can't take the lock itself: rig.py writes beside itself and starts `ps`, and the
-sandbox allows neither. So `take` and `hold` meet in the mailbox. JOB is a path in it, with files beside it:
-    JOB.json   the command and its time limit, from the hook         JOB.asked  take's process id
+sandbox allows neither. Hooks run outside it. JOB is a path in the mailbox, with files beside it:
+    JOB.json   the command, from the hook                            JOB.asked  the hook waits for the lock
     JOB.go     hold: the lock is there, since when, for which job    JOB.no     dev/trial.py: it won't come, and why
-    JOB.done   take: the command has ended                           JOB.cwd    the folder its shell ended in
+    JOB.pid    the command's shell                                   JOB.done   the command has ended
 
 What counts as a test is the owner's rule, so the judge is the owner's own hook (~/.claude/hooks/rig-lock-check.py),
 asked about each command with any `# rig: skip` taken out. MORE names what it can't see: scripts that put the command
 they test with together as they run. On a machine without that hook, TESTS decides.
 
-The command's time limit starts when it has the lock. It runs in the shell the agent has, and the agent's shell then
-goes to the folder it ended in, as after any command. The command carries the lock's RIG_JOB, so rig.py counts it as the
-job's, and a `rig.sh run` inside it runs at once."""
+The command carries the lock's RIG_JOB, so rig.py counts it as the job's, and a `rig.sh run` inside it runs at once."""
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
 
 JUDGE = os.environ.get("TRIAL_JUDGE") or os.path.expanduser("~/.claude/hooks/rig-lock-check.py")
 MARKER = re.compile(r"#\s*rig:\s*(?:skip|ask-owner)\b", re.I)
-START = r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*(?:(?:env|bash|sh|zsh|time|nice|caffeinate|\S*python[\d.]*)\s+(?:-\S+\s+)*)*[\"']?"
+# where a command starts, with what may come before its program: variables, and programs that start another one
+START = (r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*(?:[\"']?(?:env|bash|sh|zsh|time|nice|caffeinate|uv\s+run|timeout\s+\S+|"
+         r"[^\s\"';&|]*python[\d.]*)[\"']?\s+(?:-\S+\s+)*)*[\"']?")
 MORE = re.compile(START + r"(?:[^\s\"';&|]*/)?(?:(?:ci-local|trial-merge)\.sh\b|mutate\.py[\"']?\s+(?:baseline|run)\b|"
                   r"fuzz\.py[\"']?\s+(?:explore|check)\b|rig\.(?:sh|py)[\"']?\s+run\b)", re.M)
 TESTS = re.compile(START + r"(?:-m\s+)?(?:[^\s\"';&|]*/)?(?:pytest|py\.test|unittest|make|cargo|(?:npm|yarn|pnpm)\s+(?:run\s+)?test|"
                    r"(?:node\s+(?:--\S+\s+)*(?:\S*/)?)?test[-_][\w.-]+\.(?:py|mjs|js|sh))\b", re.M)
-BACKGROUND_MS = 600_000  # Claude Code 2.1.357's own limit for a command in the background, when the agent gives none
-GRACE = 5  # seconds between asking a command to end and killing it
+START_S = 60  # how long the lock waits for a command that has it to start (the agent's permissions may refuse it)
 POLL = 0.1
 
 
@@ -90,117 +93,41 @@ def quoted(text):
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def hook(folder, call=None):
-    """The hook's answer, or None when the command may stay as it is."""
+def wrapped(command, path, job):
+    """The command, saying that it has started and ended. It runs in the agent's own shell, so a `cd` in it lasts. Should
+    the lock have been given back before it starts, it doesn't run."""
+    mark = quoted(path)
+    return (f"if [ -e {mark}.done ]; then echo 'not run: the test lock was given back before it started' >&2; exit 75; fi; "
+            f"echo $$ > {mark}.pid; export RIG_JOB={quoted(job)}\n{command}\n"
+            f"trial_code=$?; : > {mark}.done; (exit $trial_code)")
+
+
+def hook(folder, call=None, sleep=time.sleep):
+    """The hook's answer, or None when the command may go on as it is. FOLDER/../runner has dev/trial.py's process id: when
+    that is gone, nobody gets in line for this any more."""
     call = json.load(sys.stdin) if call is None else call
     given = call.get("tool_input") or {}
-    # dev/trial.py raises the tool's longest time limit, so that a command can wait in line; these are the real ones
-    usual, longest = int(os.environ["TRIAL_DEFAULT_MS"]), int(os.environ["TRIAL_MAX_MS"])
-    asked = given.get("timeout")
-    own = min(asked or (max(usual, BACKGROUND_MS) if given.get("run_in_background") else usual), longest)
     what, why = judge(call)
     answer = {"hookEventName": "PreToolUse"}
-    if what == "deny":
-        answer.update(permissionDecision="deny", permissionDecisionReason=why)
-    elif what == "lock":
-        path = new_job(folder, {"command": given["command"], "seconds": own / 1000,
-                                "background": bool(given.get("run_in_background"))})
-        take_it = " ".join(quoted(x) for x in (sys.executable, os.path.abspath(__file__), "take", path))
-        cwd = quoted(path + ".cwd")
-        answer["updatedInput"] = dict(given, timeout=int(os.environ["BASH_MAX_TIMEOUT_MS"]), command=(
-            f'{take_it}; trial_code=$?; [ -s {cwd} ] && cd "$(cat {cwd})"; (exit $trial_code)'))
-    elif asked and asked > longest:
-        answer["updatedInput"] = dict(given, timeout=longest)
-    else:
+    if what is None:
         return None
+    if what == "lock":
+        path = new_job(folder, {"command": given["command"]})
+        put(path + ".asked", "")
+        with open(os.path.join(os.path.dirname(folder), "runner"), encoding="utf-8") as f:
+            runner = int(f.read())
+        while not os.path.exists(path + ".go") and not os.path.exists(path + ".no"):
+            if not alive(runner):
+                put(path + ".no", "the series has ended")
+            sleep(POLL)
+        if os.path.exists(path + ".go"):
+            with open(path + ".go", encoding="utf-8") as f:
+                answer["updatedInput"] = dict(given, command=wrapped(given["command"], path, json.load(f)["job"]))
+            return {"hookSpecificOutput": answer}
+        with open(path + ".no", encoding="utf-8") as f:
+            why = "This command didn't run: " + f.read()
+    answer.update(permissionDecision="deny", permissionDecisionReason=why)
     return {"hookSpecificOutput": answer}
-
-
-def end(process):
-    """End a command and everything it started, as Claude Code's own time limit does."""
-    for sig, wait in ((signal.SIGTERM, GRACE), (signal.SIGKILL, None)):
-        try:
-            os.killpg(process.pid, sig)
-        except (ProcessLookupError, PermissionError):  # macOS refuses a signal to a group with only a zombie left
-            pass
-        try:
-            process.wait(wait)
-        except subprocess.TimeoutExpired:
-            continue
-
-
-def shell():
-    """The shell Claude Code runs an agent's commands in: the user's own, when it is bash or zsh."""
-    own = os.environ.get("CLAUDE_CODE_SHELL") or os.environ.get("SHELL") or ""
-    return own if os.path.basename(own) in ("bash", "zsh") and os.access(own, os.X_OK) else "/bin/bash"
-
-
-def left_running(group, path, until):
-    """The command put something in the background (`pytest &`) and ended: keep the lock while that runs, though not
-    past the command's time limit. In a process of its own, since the agent's shell call is over."""
-    try:
-        os.killpg(group, 0)
-    except (ProcessLookupError, PermissionError):  # nothing is left, or on macOS only a zombie
-        return False
-    if os.fork():
-        time.sleep(3 * POLL)  # until the new process has given `hold` its id
-        return True
-    os.setsid()
-    put(path + ".asked", str(os.getpid()))
-    quiet = os.open(os.devnull, os.O_RDWR)
-    for stream in (0, 1, 2):  # the agent's shell call ends when nobody has its output open
-        os.dup2(quiet, stream)
-    try:
-        while time.monotonic() < until:
-            os.killpg(group, 0)
-            time.sleep(POLL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    except SystemExit:  # the agent has ended, or was stopped
-        os.killpg(group, signal.SIGTERM)
-    finally:
-        put(path + ".done", "")
-        os._exit(0)
-
-
-def take(path):
-    """Wait for the lock, then run the job's command: its exit code."""
-    with open(path + ".json", encoding="utf-8") as f:
-        job = json.load(f)
-
-    def stop(number, _frame):  # the agent's shell call was stopped: end the command, and give the lock back
-        raise SystemExit(128 + number)
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, stop)
-    process, over = None, False
-    try:
-        put(path + ".asked", str(os.getpid()))
-        if job["background"]:  # its output is read while it runs: silence would look like a hang
-            print("(waiting for this computer's test lock; the command's own time limit starts after that)",
-                  file=sys.stderr, flush=True)
-        while not os.path.exists(path + ".go"):
-            if os.path.exists(path + ".no"):
-                with open(path + ".no", encoding="utf-8") as f:
-                    print("not run: " + f.read(), file=sys.stderr)
-                return 75
-            time.sleep(POLL)
-        with open(path + ".go", encoding="utf-8") as f:
-            env = dict(os.environ, RIG_JOB=json.load(f)["job"])
-        text = job["command"] + "\ntrial_code=$?\npwd -P > " + quoted(path + ".cwd") + "\nexit $trial_code\n"
-        until = time.monotonic() + job["seconds"]
-        process = subprocess.Popen([shell(), "-c", text], env=env, start_new_session=True)
-        try:
-            status = process.wait(job["seconds"])
-            over = True
-            return status if status >= 0 else 128 - status
-        except subprocess.TimeoutExpired:
-            print(f"Command timed out after {job['seconds']:g} s", file=sys.stderr)
-            return 143
-    finally:
-        if process and not over:
-            end(process)
-        if not (over and left_running(process.pid, path, until)):
-            put(path + ".done", "")
 
 
 def alive(pid):
@@ -220,34 +147,68 @@ def held_since(busy):
     return time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) if m else None
 
 
-def hold(path, sleep=time.sleep):
-    """Keep the lock while the job's command runs."""
-    def there():
-        with open(path + ".asked", encoding="utf-8") as f:
-            return alive(int(f.read()))
+def group_of(pid):
+    """The process group a command's shell leads, or None when it leads none."""
+    try:
+        return pid if os.getpgid(pid) == pid else None
+    except (ProcessLookupError, PermissionError):
+        return None
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+    except (ProcessLookupError, PermissionError):  # on macOS a group with only a zombie left refuses the signal
+        return False
+    return True
+
+
+def hold(path, seconds, clock=time):
+    """Keep the lock while the job's command runs, and while what it left in the background does (`pytest &`), though
+    that not for longer than `seconds`: it may be a server that never ends."""
     try:
         with open(os.path.join(os.path.expanduser(os.environ.get("RIG_ROOT") or "~/sleap-bench"), "RIG_BUSY"),
                   encoding="utf-8") as f:
             busy = f.read()
     except OSError:
         busy = ""
-    now = time.time()
-    since = held_since(busy) if f"job={os.environ.get('RIG_JOB')} " in busy else None
-    put(path + ".go", json.dumps({"job": os.environ.get("RIG_JOB", ""), "since": min(since or now, now)}))
-    while not os.path.exists(path + ".done") and there():
-        sleep(POLL)
+    now, job = time.time(), os.environ.get("RIG_JOB", "")
+    since = held_since(busy) if f"job={job} " in busy else None
+    put(path + ".go", json.dumps({"job": job, "since": min(since or now, now)}))
+    began, pid, group = clock.monotonic(), None, None
+    while not os.path.exists(path + ".done"):
+        if pid is None:
+            try:
+                with open(path + ".pid", encoding="utf-8") as f:
+                    pid = int(f.read())
+                group = group_of(pid)
+            except (FileNotFoundError, ValueError):  # not there yet, or not written yet
+                if clock.monotonic() - began > START_S:
+                    break
+        elif not alive(pid):
+            break
+        clock.sleep(POLL)
+    until = clock.monotonic() + seconds
+    while group and group_alive(group) and clock.monotonic() < until:
+        clock.sleep(POLL)
+    put(path + ".done", "")
 
 
 def main(args):
-    if len(args) != 2 or args[0] not in ("hook", "take", "hold"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    if args[0] == "hook":
-        answer = hook(args[1])
+    if len(args) == 2 and args[0] == "hook":
+        try:
+            answer = hook(args[1])
+        except Exception as e:  # exit 2 keeps the command from running; any other error would let it run without the lock
+            print(f"trial_rig.py: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         if answer:
             print(json.dumps(answer))
         return 0
-    return {"take": take, "hold": hold}[args[0]](args[1]) or 0
+    if len(args) == 3 and args[0] == "hold":
+        hold(args[1], float(args[2]))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

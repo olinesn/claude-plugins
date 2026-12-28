@@ -21,7 +21,7 @@ repository, which is public.
 
 DIR gets answer.md (what the session told the user, one after another), session.json (its id, dollars, seconds) and
 comparisons/ (the run's folder). Exit 0 when every step was done, 1 when one wasn't, 2 on a usage error. Needs a signed-in
-`claude` and `gh`, git and python3. Run it under the machine's test lock."""
+`claude` and `gh`, git and python3. It needs no test lock: its agents only read."""
 import argparse, glob, json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
