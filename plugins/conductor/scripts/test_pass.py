@@ -143,6 +143,17 @@ class DecideTest(Repo):
         self.commit({"docs/how.md": "x\n", "tests/test_copy.py": "x\n", "src/docs/a.md": "x\n", "src/show.py": "x\n"})
         self.assertEqual(self.decide(expect="needed")["by_list"], ["docs/how.md", "src/show.py"])
 
+    def test_a_folder_on_the_list_holds_everything_in_it_but_tests_and_docs(self):
+        """fuzz-1: settings, data and a package's __init__.py were left out too, with "no pass is needed"."""
+        held = ["rig/pins.csv", "rig/timing.yaml", "src/__init__.py", "src/limits.json", "src/vendor/clock.py"]
+        others = ["rig/test_pins.csv", "src/notes.md", "src/notes.rst", "src/tests/limits.json"]
+        self.on_main({LIST: "src/\nrig/*\n", **{n: "one\n" for n in held + others}})
+        self.git("reset", "-q", "--hard", "main")
+        self.commit({n: "two\n" for n in held + others})
+        self.assertEqual(self.decide(expect="needed")["by_list"], held)
+        self.on_main({LIST: "rig/*.yaml\n"})  # settings that a pattern names on purpose
+        self.assertEqual(self.decide(expect="needed")["by_list"], ["rig/timing.yaml"])
+
     def test_how_a_list_may_be_written(self):
         text = "\ufeff# moves recordings\r\n\r\n  ./src/copy.py   # the copy step\r\n/src/cl?ck/*\r\nsrc/[x].py\nsrc/gone.py\r\n"
         self.on_main({LIST: text, "src/[x].py": "x\n", "src/x.py": "x\n"})

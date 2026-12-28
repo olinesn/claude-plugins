@@ -9,8 +9,12 @@ Two rules, on what the change does between where it left the base and its head:
 
 The list: one pattern a line. "*" stands for any text, "/" included, and "?" for one character; a folder with "/" at its
 end is everything in it; "#" starts a comment. It is read at the base, never from the change itself, so a pull request
-can't take its own file off it. A pattern with "*", "?" or a folder leaves out tests and docs; a file named in full
-always counts. A repository with no list gets no pass from this: there, a pass runs only when somebody asks for one.
+can't take its own file off it. A pattern with "*", "?" or a folder leaves out tests and docs, and nothing else: settings
+and data count. A file named in full always counts. A repository with no list gets no pass from this: there, a pass runs
+only when somebody asks for one.
+
+Tests and docs are what is in a folder called test, tests, e2e, testdata, doc or docs, files named like a test
+(test_x.py, x_test.py, x.test.js, conftest.py), and .md and .rst files.
 
 Size: small up to 50 changed lines in the listed files and no new program file, else full.
 
@@ -43,6 +47,7 @@ from importer import git_env
 LIST = ".claude/pass-files.txt"
 SMALL = 50  # changed lines
 PROGRAM = (".py", ".ino", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".bat", ".cmd", ".c", ".cc", ".cpp", ".h", ".hpp")
+TEST_OR_DOC = re.compile(r"(^|/)(tests?|e2e|docs?|testdata)/|(^|/)(test[_-][^/]*|conftest\.py)$|[._-]test\.[a-z]+$|\.(md|rst)$")
 NOT_CODE = re.compile(
     r"(^|/)(tests?|e2e|docs?|testdata|\.github|third_party|vendor)/|(^|/)(test[_-][^/]*|conftest\.py)$|[._-]test\.[a-z]+$"
     r"|__init__\.py$|\.(md|json|ya?ml|png|svg|txt|toml|cfg|ini|lock|css|html|tsv|csv|gif|jpg)$")
@@ -198,7 +203,7 @@ def is_program(path):
 
 
 def listed(patterns, path):
-    return any(matcher(p).match(path) and not (wide(p) and NOT_CODE.search(path)) for p in patterns)
+    return any(matcher(p).match(path) and not (wide(p) and TEST_OR_DOC.search(path)) for p in patterns)
 
 
 # ---------------------------------------------------------------- what is held
