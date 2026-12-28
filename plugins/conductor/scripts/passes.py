@@ -12,8 +12,9 @@ merge from the base that leaves them alone changes nothing. An entry without "he
 its final commit alone.
 
 A change made after a pass gets a pass of its own, on that change only. Its opening says so ("since": the commit it
-attacked from), and it counts as long as another completed pass covers that commit and answers for each held file that
-is still what it was there ("left", in "held", with that commit): this one didn't attack those.
+attacked from), and it counts as long as another completed pass covers that commit and answers for what this one left to
+it ("left", in "held", with that commit): each held file that the pull request had changed by then, or that is still
+what it was there. Of those, this one attacked nothing, or only what was done to them later.
 """
 from entries import COMMIT, REPO, problems
 
@@ -56,7 +57,8 @@ def held_files(entry):
 
 
 def left_alone(entry, since):
-    """The held files that are the same as at since, the commit a pass attacked from; or None when the entry doesn't say."""
+    """The held files that a pass left to an earlier one, having attacked only what came after since; or None when the entry
+    doesn't say."""
     left = entry["held"].get("left") if held_files(entry) is not None else None
     if not (isinstance(left, dict) and left.get("since") == since and isinstance(left.get("files"), list)):
         return None
@@ -95,7 +97,7 @@ def opening_problems(entry):
     if entry.get("since") is not None and not (isinstance(entry["since"], str) and COMMIT.match(entry["since"])):
         out.append("since should be the full id of a commit")
     elif entry.get("since") is not None and entry.get("held") is not None and left_alone(entry, entry["since"]) is None:
-        out.append("held doesn't say which files are the same as at the commit it attacked from")
+        out.append("held doesn't say which files the pass left to an earlier one")
     if entry.get("held") is not None and held_files(entry) is None:
         out.append("held doesn't say which files the pass answers for")
     return out + finding_problems(findings, set())
@@ -282,7 +284,7 @@ def rests_on(ledger, done, commit_covered):
         if o.get("since"):
             left = left_alone(done, o["since"])
             if left is None:
-                return f"it attacked only what changed since {o['since'][:12]}, and doesn't say which of its files that leaves out"
+                return f"it attacked only what changed since {o['since'][:12]}, and doesn't say what that leaves to an earlier pass"
             covered, why = commit_covered(o["since"], left)
             if not covered:
                 return f"it attacked only what changed since {o['since'][:12]}, and {why[0]}"
@@ -321,7 +323,7 @@ def check(ledger, repo, pr, commit, seen=None, without=(), holding=()):
         lacks = sorted(set(holding) - set(held_files(e) or ()))
         if not differ and lacks:
             said.append(f"the completed pass {e['pass']} doesn't answer for {', '.join(lacks[:8])}"
-                        + (f" and {len(lacks) - 8} more" if len(lacks) > 8 else "") + ": no pass attacked that")
+                        + (f" and {len(lacks) - 8} more" if len(lacks) > 8 else "") + ": no pass attacked all of that")
             continue
         if not differ:
             same = "" if commit == e["commit"] else "; the files it answers for are the same at both"

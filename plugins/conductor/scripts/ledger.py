@@ -374,13 +374,14 @@ def read_json(path):
 def held_files(base, commit, scope=None, since=None):
     """What a pass answers for at a commit, looked up in this folder's checkout. The base is kept by its full name, which
     stays the same branch; a name such as HEAD~3 would be another commit later, so then the commit itself is kept. since:
-    the commit that the pass attacked from; the files that are the same there are kept too."""
+    the commit that the pass attacked from; the files that it leaves to an earlier pass are kept too (see passes.py)."""
     try:
         top = decide.top_of(os.getcwd())
         held = decide.held(top, base, commit, scope)
         if since:
-            then = decide.states(top, decide.commit_of(top, since), held["files"])
-            held["left"] = {"since": since, "files": [p for p, what in held["files"].items() if then[p] == what]}
+            was = decide.commit_of(top, since)
+            began, then = (decide.states(top, c, held["files"]) for c in (decide.parted(top, decide.commit_of(top, base), was), was))
+            held["left"] = {"since": since, "files": [p for p, what in held["files"].items() if then[p] == what or then[p] != began[p]]}
         return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
     except decide.CantTell as e:
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None

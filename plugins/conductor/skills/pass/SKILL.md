@@ -25,7 +25,7 @@ python3 <decide.py> --base origin/<the branch it goes into> --description <out>/
 
 **A reason instead of a pass** goes in "Checks run", on a line of its own: `No pass: a revert of #12`, `No pass: comments only`, or `No pass: fixes red-team finding contract-1` for listed files; `No pass (tools/new.py): can't be silently wrong: <why>` for a new file. Give one only when it is true: the script checks its form, and the reviewer whether it holds. A small or careful change is not a reason.
 
-**When this pull request had a pass before,** and changed since: `python3 <ledger.py> check --pr <n> --commit HEAD` says whether that one still covers it. If not, add `--since <the final commit of that pass>` to `decide.py`, attack only that change, and give `pass-open` the same `--since`. When `check` names a file that `decide.py --since` doesn't, no pass has attacked that file: leave `--since` out of both, and attack the whole change.
+**When this pull request had a pass before,** and changed since: `python3 <ledger.py> check --pr <n> --commit HEAD` says whether that one still covers it. If not, add `--since <the final commit of that pass>` to `decide.py`, attack only that change, and give `pass-open` the same `--since`. When `check` names a file that `decide.py --since` doesn't, or the list has grown since that pass, or the pull request goes into another branch now, there can be a file that no pass attacked: leave `--since` out of both, and attack the whole change.
 
 ## 2. Set up
 

@@ -458,12 +458,16 @@ class CoverageTest(Repo):
         self.assertIn("it attacked only what changed since " + attacked[:12], self.covered("HEAD", False))
 
     def later_pass(self, first, base, unattacked):
-        """A pass on what changed after `first` is refused, for a file that neither it nor the pass before attacked. A
-        whole one isn't."""
-        self.commit({"src/copy.py": "x\ny\n"})
-        self.assertIn(unattacked, self.covered("HEAD", False, "--base", base))
-        d = self.decide("--since", first, base=base)
-        self.assertNotIn(unattacked, d["by_list"] + d["by_new_file"])
+        """A pass on what changed after `first` is refused, for a file that the pull request had changed by then and that the
+        pass before doesn't answer for. A whole one isn't. fixes-1: one more line in that file, and it was taken."""
+        for files, named in (({"src/copy.py": "x\ny\n"}, False), ({unattacked: "never attacked\n" * 200 + "but for this line\n"}, True)):
+            self.commit(files)
+            self.assertIn(unattacked, self.covered("HEAD", False, "--base", base))
+            d = self.decide("--since", first, base=base)
+            self.assertEqual(unattacked in d["by_list"] + d["by_new_file"], named)
+            self.refused_then_whole(first, base, unattacked)
+
+    def refused_then_whole(self, first, base, unattacked):
         given = ["pass-open", "--pr", "7", "--commit", "HEAD", "--base", base, "--size", "small", "--attacker", "all:opus", "--findings",
                  self.write("found.json", "[]"), "--offline"]
         self.run_ledger(*given, "--since", first, expect=2)
@@ -473,14 +477,14 @@ class CoverageTest(Repo):
 
     def test_a_later_pass_and_a_file_that_the_base_listed_after_the_earlier_one(self):
         """lifecycle-1: check said covered, and nobody had attacked src/show.py."""
-        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print('never attacked')\n"})
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "never attacked\n" * 200})
         self.complete(self.open())
         self.on_main({LIST: "src/copy.py\nsrc/clock/*\nsrc/show.py\n"})
         self.later_pass(first, "main", "src/show.py")
 
     def test_a_later_pass_on_a_pull_request_that_goes_into_another_branch_now(self):
         self.git("checkout", "-q", "-b", "below")
-        self.commit({"src/clock/tick.py": "never attacked\n"})
+        self.commit({"src/clock/tick.py": "never attacked\n" * 200})
         self.git("checkout", "-q", "-B", "work")
         first = self.commit({"src/copy.py": "x\n"})
         self.complete(self.open(base="below"))
@@ -496,8 +500,9 @@ class CoverageTest(Repo):
         self.assertIn("doesn't answer for src/show.py", self.covered("HEAD", False))
 
     def test_later_passes_and_what_they_attacked_themselves(self):
-        """A file that is new on the list, and one that a fix made, count as attacked when they changed after the earlier pass."""
-        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print(1)\n", "tool.py": "x\n"})
+        """A file that is new on the list, and one that a fix made, count as attacked when all that the pull request did to
+        them came after the earlier pass."""
+        first = self.commit({"src/copy.py": "x\n", "tool.py": "x\n"})
         self.complete(self.open())
         self.on_main({LIST: "src/copy.py\nsrc/show.py\n"})
         second = self.commit({"src/show.py": "print(2)\n"})
@@ -530,7 +535,16 @@ class CoverageTest(Repo):
         change = self.write("c.json", json.dumps({"since": second}))
         again = self.run_ledger("correct", name, "--set-file", change, "--note", "n", "--offline").strip()
         self.assertEqual(self.own_entries().get(again)["held"]["left"], {"since": second, "files": ["src/copy.py"]})
-        self.assertIn("doesn't say which of its files that leaves out", self.covered("HEAD", False))
+        self.assertIn("doesn't say what that leaves to an earlier pass", self.covered("HEAD", False))
+
+    def test_a_later_pass_leaves_a_file_that_a_merge_kept_as_it_was(self):
+        """main changed src/show.py and listed it; the merge kept this branch's own. It is the pull request's doing now, though
+        it hasn't touched it since the earlier pass, nor before."""
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n", "src/show.py": "print(7)\n"})
+        self.git("merge", "-q", "-s", "ours", "main", "-m", "m")
+        self.refused_then_whole(first, "main", "src/show.py")
 
     def test_what_cannot_be_looked_up_is_a_no(self):
         self.commit({"src/copy.py": "x\n"})
