@@ -500,6 +500,20 @@ class CoverageTest(Repo):
         for bad in ('[{"id": "contract-1", "verdict": "rejected"}]', '[{"id": "x-1"}]', '{"found": 1}'):
             self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", bad), expect=2)
 
+    def test_a_fault_that_planting_bugs_brought_to_light(self):
+        """It joins the attack's findings by a correction of the opening, as the skill says, and is held to the same rules."""
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        change = self.write("found.json", json.dumps({"findings": [dict(FAULT, id="planted-1")]}))
+        self.run_ledger("correct", name, "--set-file", change, "--note", "found by planting bugs", "--offline")
+        self.complete(name, expect=2)
+        self.assertIn("planted-1 (S2, confirmed) has no fix", self.said)
+        fix = self.commit({"src/copy.py": "y\n"})
+        self.complete(name, "--fix", "planted-1=" + fix, *self.none())
+        self.covered("HEAD", True)
+        self.covered(attacked, False)
+        self.assertIn("1 confirmed, 1 fixed here", self.run_ledger("pass-lines", name))
+
     def test_a_corrected_final_commit_brings_its_own_files(self):
         self.commit({"src/copy.py": "x\n"})
         name = self.open()

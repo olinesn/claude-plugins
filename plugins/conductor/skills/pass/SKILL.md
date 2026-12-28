@@ -38,7 +38,7 @@ python3 <decide.py> --base origin/<the branch it goes into> --description <out>/
 
 ## 3. Attack
 
-**Start every helper with `run_in_background: false`,** those that work side by side in one message, and give each the model and effort named here.
+**Start every helper with `run_in_background: false`,** those that work side by side in one message, and give each the model and effort named here. If one comes back as started in the background all the same, wait for its report: do nothing else on the pass until it is there.
 
 ### Small: one attacker, all four lenses
 
@@ -115,16 +115,18 @@ Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings 
    Check with a script that every "find" applies and every changed file still parses. Leave the code itself unchanged. Judge by the code alone.
    ```
    In a full pass the attackers' bugs join this batch, each id with its lens in front; leave out one whose `find` is gone since the fixes.
-2. **Run it,** from a clean worktree at HEAD: `mutate.py baseline --root <out>/wt/tests --target <the held file with most bugs> --tests "<the tests of the held files>" --out <out>/tmp/first --jobs <n> --rounds 2`, then `mutate.py run --out <out>/tmp/first --mutants <out>/planted/first.json`. A baseline that isn't ready is repaired first.
-3. **Each bug the tests missed** gets a test that catches it, or a written reason why no input can tell the difference (`"equivalent": true` and `"reason"` in the file). In doubt, it is a gap. The test checks what the code promises, not the changed line. A test that fails on the real code has found a fault: treat it as step 5 does.
-4. **Run the missed ones again** with the new tests (`--only <ids> --sync <test files>`), until every bug is caught or shown to change nothing. Commit the tests.
-5. **The fresh batch, once.** A new helper, the same brief, `fresh.json`, and one line more: "These were planted before. Yours must be other mistakes, not the same line changed another way:" with each one's line and description. Run it once against the strengthened tests. **That first score is the honest one, and it is what you report.** Then step 3 and 4 for what it missed. No score keeps the pull request a draft.
+2. **Run it** in a clean worktree, never your own checkout: `git worktree add --detach <out>/wt/tests HEAD`, then `mutate.py baseline --root <out>/wt/tests --target <the held file with most bugs> --tests "<the tests of the held files>" --out <out>/tmp/first --jobs <n> --rounds 2`, then `mutate.py run --out <out>/tmp/first --mutants <out>/planted/first.json`. Copy its `results.json` to `<out>/planted/first-results.json` at once: the first score is read from there. A baseline that isn't ready is repaired first.
+3. **Each bug the tests missed** gets a test that catches it, or a written reason why no input can tell the difference (`"equivalent": true` and `"reason"` in the file). In doubt, it is a gap. The test checks what the code promises, not the changed line. A new test that fails on the real code has found a fault: see below.
+4. **Run the missed ones again** with the new tests, until every bug is caught or shown to change nothing: copy each changed test file into `<out>/wt/tests` first, since `--sync` takes it from there, then `mutate.py run --out <out>/tmp/first --mutants <out>/planted/first.json --only <ids> --sync <test files>`. Commit the tests.
+5. **The fresh batch, once.** A new helper, the same brief, `fresh.json`, and one line more: "These were planted before. Yours must be other mistakes, not the same line changed another way:" with each one's line and description. A new baseline first, `--out <out>/tmp/fresh`, in `<out>/wt/tests` moved to HEAD (`git -C <out>/wt/tests checkout --detach -f <HEAD's id>`), so that it has the new tests. Run the batch once. **That first score is the honest one, and it is what you report.** Then items 3 and 4 of this list for what it missed. No score keeps the pull request a draft.
 
 **A score** is bugs caught out of those that change something: the ones shown to change nothing, and the ones that didn't apply, are left out of both numbers.
 
-If a held file changes after this step, run both batches again on the new code.
+**A fault that planting bugs brought to light** gets into the record like the attackers' ones: a severity, an id such as `planted-1`, and `python3 <ledger.py> correct <id> --set-file <json with the whole "findings" list, this one added> --note "found by planting bugs"`. Then step 5 says what to do with it. If you fix it here, attack that fix as step 6 says when step 6 hasn't run in this pass; when it has, don't start another round: say in the report and under the two lines that this fix wasn't attacked.
 
-Copy each batch's `results.json` and report into `<out>/planted/`, not its copies of the repository.
+**When a held file changes after a batch ran,** run the bugs of both batches again on the new code. Plant no new ones, and the fresh batch's first score stays the one you report.
+
+Keep each batch's `results.json` and `report.md` in `<out>/planted/`, not its copies of the repository.
 
 ## 8. Complete it
 
