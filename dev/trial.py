@@ -14,8 +14,8 @@ the next two minutes join them, and the lock goes back when they have ended. So 
 its longest test, and no other session's run is ever beside them. Waiting brings tests together, so expect as many at the same
 moment as there are agents at work (--jobs), and more with agents that have helpers: fewer jobs for heavy test suites.
 
-Each hold begins with rig.py waiting, with the lock in hand, for the machine to be quiet (2 to 36 s, 10 on average, on 28
-December). Agents that hardly think may hold the lock no shorter this way than from start to finish. The last lines give both
+Each hold begins with rig.py waiting, with the lock in hand, for the machine to be quiet (10 s on average on 28 December,
+but 4 minutes while macOS was analysing photos). Agents that hardly think may hold the lock no shorter this way than from start to finish. The last lines give both
 figures.
 
 SERIES.json is {"defaults": {...}, "agents": [{...}, ...]}. An agent has the defaults' values and its own:
