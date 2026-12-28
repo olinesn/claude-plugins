@@ -530,6 +530,19 @@ class Holding(unittest.TestCase):
         self.addCleanup(p.communicate)
         return p
 
+    def test_the_lock_counts_from_when_rig_py_took_it(self):
+        for job, since in (("j-1", 1782000000), ("j-2", None)):  # the line of another job says nothing about this one
+            with self.subTest(job), open(os.path.join(self.dir, "RIG_BUSY"), "w") as f:
+                f.write(time.strftime("me a-001 since %Y-%m-%d %H:%M:%S rigpid=7 ", time.localtime(1782000000)) + f"job={job} pid=8 pidstart=9\n")
+                f.flush()
+                began = time.time()
+                trial_rig.put(self.path + ".done", "")
+                with mock.patch.dict(os.environ, RIG_ROOT=self.dir, RIG_JOB="j-1"):
+                    trial_rig.hold(self.path, 60, Clock())
+                said = json.loads(read(self.path + ".go"))
+                self.assertEqual(said["job"], "j-1")
+                self.assertTrue(said["since"] == since if since else said["since"] >= began, said)
+
     def test_a_test_left_in_the_background_keeps_the_lock_until_it_ends(self):
         gate = os.path.join(self.dir, "gate")
         hold = self.hold()
