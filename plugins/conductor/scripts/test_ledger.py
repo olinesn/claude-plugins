@@ -1520,12 +1520,14 @@ class PassTest(Case):
         name = self.open_pass("--cost", "12.5", "--area", "the grade")
         self.assertIn("never completed", self.check(A, 1))
         self.run_ledger("pass-complete", name, *DONE, "--after", "18/18")
-        for commit in (A, B, C, C.upper()):  # attacked, a fix, the final one
+        for commit in (C, C.upper()):
             self.assertIn("covered: pass " + name, self.check(commit, 0))
+        for commit in (A, B):  # attacked, and a fix: with no --base, nothing says that their files are the final ones
+            self.assertIn("covers that commit alone", self.check(commit, 1))
         self.assertIn(f"not {D[:12]}", self.check(D, 1))
         self.check(A, 1, pr="8")
         self.check(A, 1, repo="someone/other")
-        self.check(A, 0, repo="Someone/Thing", pr="https://github.com/someone/thing/pull/7")
+        self.check(C, 0, repo="Someone/Thing", pr="https://github.com/someone/thing/pull/7")
         done = self.own_entries().entries()[-1]
         self.assertEqual((done["follow_up"], done["planted"]["after"]), (["inputs-1"], {"caught": 18, "planted": 18}))
         opened = self.own_entries().get(name)
@@ -1597,7 +1599,7 @@ class PassTest(Case):
         self.assertIn("contract-1 (S2, confirmed) has no fix", self.said)
         again = self.run_ledger("correct", done, "--set-file", self.write("c.json", json.dumps({"fixes": fixes})), "--note", "n").strip()
         self.assertNotIn("follow_up", self.own_entries().get(again))
-        self.check(D, 0)
+        self.check(C, 0)
 
     def test_what_a_correction_keeps_and_what_it_may_not_change(self):
         first = self.add(1, "--area", "the copy step", "--cost", "$2.50", "--verdict", "fine")

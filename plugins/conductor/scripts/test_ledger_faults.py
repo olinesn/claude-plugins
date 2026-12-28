@@ -426,7 +426,7 @@ class SlowerUpdate(Case):
         self.drive()
         opened = self.open_pass()
         done = self.run_ledger("pass-complete", opened, *DONE).strip()
-        self.check(A, 0)
+        self.check(C, 0)
         reg = self.at("reg")  # the other computer's registry, which agentops is rebasing as its update comes by
         subprocess.run(["git", "init", "-q", reg], check=True)
         first, real, voids = dict(os.environ), time.sleep, []

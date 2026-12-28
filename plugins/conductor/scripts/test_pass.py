@@ -1,0 +1,831 @@
+"""What decides whether a change needs a pass (decide.py), and which commits a completed one covers (passes.py, `ledger.py
+check`), on made-up repositories in throwaway folders: real git, and entries that the real commands wrote.
+
+Run: python plugins/conductor/scripts/test_pass.py
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import decide  # noqa: E402
+import entries as en  # noqa: E402
+import passes  # noqa: E402
+from test_ledger import Case  # noqa: E402
+
+LIST = decide.LIST
+FAULT = {"id": "contract-1", "verdict": "confirmed", "severity": "S2", "root_cause": "copy.py:2 takes the wrong row"}
+
+
+class Repo(Case):
+    """A repository with a list, a main branch, and a pull request's branch `work` cut from it."""
+    made = None  # made once, then copied: (its folder, its first commit)
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.at("repo")
+        if not Repo.made:
+            self.git("init", "-q", self.repo, folder=self.tmp)
+            self.git("remote", "add", "origin", "https://github.com/someone/thing.git")
+            base = self.commit({LIST: "src/copy.py\nsrc/clock/*\n", "src/copy.py": "one\ntwo\nthree\n", "src/clock/tick.py": "t\n",
+                                "src/show.py": "print()\n", "docs/how.md": "how\n", "tests/test_copy.py": "assert True\n"})
+            self.git("checkout", "-q", "-b", "work")
+            kept = tempfile.mkdtemp()
+            unittest.addModuleCleanup(shutil.rmtree, kept, ignore_errors=True)
+            Repo.made = (shutil.copytree(self.repo, os.path.join(kept, "repo")), base)
+        else:
+            shutil.copytree(Repo.made[0], self.repo)
+        self.base = Repo.made[1]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def git(self, *args, folder=None, data=None):
+        r = subprocess.run(["git", "-C", folder or self.repo, *args], capture_output=True, input=data)
+        self.assertEqual(r.returncode, 0, f"git {args}: {r.stderr.decode('utf-8', 'replace')}")
+        return r.stdout.decode("utf-8", "replace").strip()
+
+    def commit(self, files, message="x"):
+        """Writes these files (None removes one) and commits them. Returns the commit."""
+        for name, text in files.items():
+            path = os.path.join(self.repo, *name.split("/"))
+            if text is None:
+                os.remove(path)
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+        self.git("add", "-A", "-f")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def on_main(self, files):
+        self.git("checkout", "-q", "main")
+        made = self.commit(files)
+        self.git("checkout", "-q", "work")
+        return made
+
+    def decide(self, *args, base="main", expect=None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = decide.main(["--base", base, "--json", *args])
+        self.said = err.getvalue()
+        if code == 2:
+            self.assertEqual((expect, out.getvalue()), (2, ""), self.said)
+            return None
+        d = json.loads(out.getvalue())
+        self.assertEqual(code, 1 if d["pass"] == "needed" else 0)
+        self.assertIn(expect, (None, d["pass"]), d)
+        return d
+
+
+class DecideTest(Repo):
+    def test_a_small_change_to_a_listed_file_needs_a_small_pass(self):
+        self.commit({"src/copy.py": "one\n2\nthree\n", "src/show.py": "print(1)\n" * 200, "docs/how.md": "that\n"})
+        d = self.decide(expect="needed")
+        self.assertEqual((d["size"], d["lines"], d["by_list"], d["by_new_file"], d["held"]), ("small", 2, ["src/copy.py"], [], True))
+        self.assertEqual((d["base"], d["list"]), (self.base, LIST))
+
+    def test_what_no_rule_names_needs_none(self):
+        self.commit({"src/show.py": "print(1)\n", "docs/new.py": "x\n", "tests/new_tool.py": "x\n", "a/test_b.py": "x\n", "data.json": "{}\n",
+                     "a/__init__.py": "x\n", ".github/workflows/checks.yml": "x\n"})
+        d = self.decide(expect="not needed")
+        self.assertEqual((d["by_list"], d["by_new_file"], d["size"], d["held"]), ([], [], None, False))
+        self.assertEqual(d["if_asked"], {"files": ["src/show.py"], "size": "small", "lines": 2})
+
+    def test_small_ends_after_fifty_lines(self):
+        for lines, size in ((50, "small"), (51, "full")):
+            self.commit({"src/copy.py": "one\ntwo\nthree\n" + "new\n" * lines})
+            d = self.decide(expect="needed")
+            self.assertEqual((d["size"], d["lines"]), (size, lines))
+
+    def test_a_new_program_file_anywhere_needs_a_full_pass(self):
+        """fuzz-2: one in .github/, vendor/ or third_party/ was passed over."""
+        for name in ("tool.py", "dev/run.PS1", "rig/deep/down/box.ino", ".claude/hooks/hold.sh", ".github/scripts/release.py", "vendor/clock.py",
+                     "lib/third_party/clock.c", "docs2/a.cpp", "src/clock/tock.py"):
+            self.git("reset", "-q", "--hard", self.base)
+            self.commit({name: "x\n"})
+            d = self.decide(expect="needed")
+            self.assertEqual((d["size"], d["by_list"], d["by_new_file"]), ("full", [], [name]))
+
+    def test_the_list_is_read_at_the_base(self):
+        self.commit({LIST: "# nothing\n", "src/copy.py": "x\n"})
+        self.assertEqual(self.decide(expect="needed")["by_list"], ["src/copy.py"])
+
+    def test_the_list_of_the_base_as_it_is_now(self):
+        """A branch cut before the base had a file on its list is held to that list too."""
+        self.commit({"src/show.py": "print(1)\n"})
+        self.decide(expect="not needed")
+        self.on_main({LIST: "src/show.py\n"})
+        self.assertEqual(self.decide(expect="needed")["by_list"], ["src/show.py"])
+
+    def test_a_repository_with_no_list_names_no_pass(self):
+        self.on_main({LIST: None})
+        self.git("reset", "-q", "--hard", "main")
+        self.commit({LIST: "src/copy.py\n", "src/copy.py": "x\n", "tool.py": "x\n"})
+        d = self.decide(expect="no list")
+        self.assertEqual((d["held"], d["size"], d["list"], d["by_list"], d["by_new_file"]), (False, None, None, [], ["tool.py"]))
+        self.assertEqual((d["if_asked"]["files"], d["if_asked"]["size"]), (["src/copy.py", "tool.py"], "full"))
+        self.assertIn("One runs only when somebody asks for it", "\n".join(decide.told(d)))
+
+    def test_what_the_base_did_meanwhile_is_not_the_changes_doing(self):
+        self.commit({"src/show.py": "print(1)\n"})
+        self.on_main({"src/copy.py": "other\n", "new.py": "x\n"})
+        self.decide(expect="not needed")
+        self.git("merge", "-q", "main", "-m", "m")
+        self.decide(expect="not needed")
+
+    def test_a_file_named_in_full_always_counts_and_a_pattern_leaves_out_tests_and_docs(self):
+        self.on_main({LIST: "docs/how.md\ntests/*\nsrc/\n", "src/docs/a.md": "a\n"})
+        self.git("reset", "-q", "--hard", "main")
+        self.commit({"docs/how.md": "x\n", "tests/test_copy.py": "x\n", "src/docs/a.md": "x\n", "src/show.py": "x\n"})
+        self.assertEqual(self.decide(expect="needed")["by_list"], ["docs/how.md", "src/show.py"])
+
+    def test_a_folder_on_the_list_holds_everything_in_it_but_tests_and_docs(self):
+        """fuzz-1: settings, data and a package's __init__.py were left out too, with "no pass is needed"."""
+        held = ["rig/pins.csv", "rig/timing.yaml", "src/__init__.py", "src/limits.json", "src/vendor/clock.py"]
+        others = ["rig/test_pins.csv", "src/notes.md", "src/notes.rst", "src/tests/limits.json"]
+        self.on_main({LIST: "src/\nrig/*\n", **{n: "one\n" for n in held + others}})
+        self.git("reset", "-q", "--hard", "main")
+        self.commit({n: "two\n" for n in held + others})
+        self.assertEqual(self.decide(expect="needed")["by_list"], held)
+        self.on_main({LIST: "rig/*.yaml\n"})  # settings that a pattern names on purpose
+        self.assertEqual(self.decide(expect="needed")["by_list"], ["rig/timing.yaml"])
+
+    def test_how_a_list_may_be_written(self):
+        text = "\ufeff# moves recordings\r\n\r\n  ./src/copy.py   # the copy step\r\n/src/cl?ck/*\r\nsrc/[x].py\nsrc/gone.py\r\n"
+        self.on_main({LIST: text, "src/[x].py": "x\n", "src/x.py": "x\n"})
+        self.git("reset", "-q", "--hard", "main")
+        self.commit({n: "changed\n" for n in ("src/copy.py", "src/clock/tick.py", "src/[x].py", "src/x.py")})
+        d = self.decide(expect="needed")
+        self.assertEqual(d["by_list"], ["src/[x].py", "src/clock/tick.py", "src/copy.py"])
+        self.assertEqual(d["notes"], ["the list's src/gone.py matches no file at the base: is it spelled right?"])
+
+    def test_a_listed_file_that_is_renamed_removed_or_not_text(self):
+        self.git("mv", "src/copy.py", "src/moved.py")
+        self.commit({"src/clock/tick.py": None})
+        d = self.decide(expect="needed")
+        self.assertEqual((d["by_list"], d["by_new_file"], d["size"]), (["src/clock/tick.py", "src/copy.py"], ["src/moved.py"], "full"))
+        self.git("reset", "-q", "--hard", self.base)
+        self.commit({"src/copy.py": b"\0\1"})
+        d = self.decide(expect="needed")
+        self.assertEqual((d["size"], d["lines"]), ("full", None))  # git can't count its lines: not taken for a small change
+
+    def test_names_that_are_hard_to_read_and_any_folder(self):
+        names = ["src/clock/ü b.py", "src/clock/a,b (1).py"] + ([] if os.name == "nt" else ["src/clock/two\nlines.py", 'src/clock/"q"\\.py'])
+        self.commit({n: "x\n" for n in names})
+        os.chdir(os.path.join(self.repo, "docs"))
+        self.git("config", "diff.relative", "true")
+        self.git("config", "diff.renames", "copies")
+        self.assertEqual(self.decide(expect="needed")["by_new_file"], sorted(names))
+
+    def test_a_list_given_as_a_file(self):
+        self.commit({"src/show.py": "x\n", "src/copy.py": "x\n"})
+        d = self.decide("--list-file", self.write("list.txt", "src/show.py\n"), expect="needed")
+        self.assertEqual((d["by_list"], d["list"]), (["src/show.py"], "file"))
+        self.decide("--list-file", self.at("nowhere.txt"), expect=2)
+
+    def test_it_says_when_it_cannot_tell(self):
+        self.commit({"src/copy.py": "x\n"})
+        self.decide(base="origin/main", expect=2)
+        self.assertIn("origin/main isn't a commit that this repository has", self.said)
+        self.decide("--head", "nothing", expect=2)
+        self.decide("--repo-dir", self.tmp, expect=2)
+        self.decide("--description", self.at("nowhere.md"), expect=2)
+        self.git("checkout", "-q", "--orphan", "other")
+        self.commit({"src/copy.py": "y\n"})
+        self.decide(expect=2)
+        self.assertIn("no commit in common", self.said)
+
+    def test_a_base_that_holds_the_change_already_is_no_answer(self):
+        """Its own branch, say, once that was pushed: nothing would seem to have changed."""
+        self.commit({"src/copy.py": "x\n"})
+        for base in ("work", "HEAD"):
+            self.decide(base=base, expect=2)
+            self.assertIn("holds", self.said)
+
+    def test_what_is_not_committed_is_named(self):
+        self.commit({"src/show.py": "x\n"})
+        self.assertEqual(self.decide(expect="not needed")["notes"], [])
+        self.write("repo/src/copy.py", "x\n")
+        self.assertEqual(self.decide(expect="not needed")["notes"], ["there are changes that aren't committed, and they aren't counted here"])
+        self.assertEqual(self.decide("--head", "HEAD~1", base="work", expect=2), None)
+
+    def test_a_list_that_cannot_be_read_is_not_an_empty_one(self):
+        self.commit({"src/copy.py": "x\n"})
+        self.on_main({LIST: b"src/\xff.py\n"})
+        self.decide(expect=2)
+        self.git("checkout", "-q", "main")
+        blob = self.git("hash-object", "-w", "--stdin", data=b"elsewhere.txt")
+        self.git("update-index", "--cacheinfo", f"120000,{blob},{LIST}")
+        self.git("commit", "-q", "-m", "a link")
+        self.git("checkout", "-q", "-f", "work")
+        self.decide(expect=2)
+        self.assertIn("isn't a file of its own", self.said)
+
+    def test_since_an_earlier_pass_only_what_changed_after_it_counts(self):
+        done = self.commit({"src/copy.py": "a\n" * 90, "tool.py": "x\n" * 200})
+        self.assertEqual(self.decide(expect="needed")["size"], "full")
+        self.decide("--since", done, expect="not needed")
+        self.commit({"src/show.py": "print(2)\n"})
+        self.on_main({"src/clock/tick.py": "u\n"})
+        self.git("merge", "-q", "main", "-m", "m")
+        self.decide("--since", done, expect="not needed")  # what the base did to a listed file that this one leaves alone
+        self.commit({"tool.py": "x\n" * 201})
+        d = self.decide("--since", done, expect="needed")
+        self.assertEqual((d["size"], d["lines"], d["by_list"], d["since"]), ("small", 1, ["tool.py"], done))
+        self.commit({"other.py": "x\n"})
+        d = self.decide("--since", done, expect="needed")
+        self.assertEqual((d["size"], d["by_new_file"]), ("full", ["other.py"]))
+
+    def test_since_an_earlier_pass_what_was_taken_back_counts(self):
+        """Attacked as it was then: what is left of it now, nobody looked at."""
+        done = self.commit({"src/copy.py": "one\ntwo\nthree\nfour\n", "tool.py": "x\n", "src/show.py": "print(2)\n"})
+        self.commit({"src/copy.py": "one\ntwo\nthree\n"})
+        self.assertEqual(self.decide("--since", done, expect="needed")["by_list"], ["src/copy.py"])
+        self.git("reset", "-q", "--hard", done)
+        self.commit({"tool.py": None})
+        self.assertEqual(self.decide("--since", done, expect="needed")["by_list"], ["tool.py"])
+
+    def test_the_answer_in_words(self):
+        self.commit({"src/copy.py": "x\n"})
+        r = subprocess.run([sys.executable, os.path.join(HERE, "decide.py"), "--base", "main", "--repo-dir", self.repo],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (1, ["a small pass is needed: 4 changed lines", "listed files it touches: src/copy.py"]))
+
+
+class ReasonsTest(Repo):
+    """The reasons instead of a pass, which "Checks run" gives."""
+
+    def reasons(self, text, expect=None):
+        """The whole answer, from a description in a file."""
+        return self.decide("--description", self.write("body.md", text), expect=expect)
+
+    def taken(self, text, on_list=("src/copy.py",), new_files=()):
+        """The accepted reasons' files, and how many lines weren't accepted."""
+        taken, refused = decide.reasons(text, list(on_list), list(new_files))
+        self.assertTrue(all(r["why"] for r in refused))
+        return [r["files"] for r in taken], len(refused)
+
+    def test_a_reason_in_the_whole_answer(self):
+        self.commit({"src/copy.py": "x\n"})
+        d = self.reasons("\ufeff## Checks run\r\n\r\n- No pass: comments only\r\n", "excused")
+        self.assertEqual((d["reasons"], d["size"], d["held"]),
+                         ([{"line": "No pass: comments only", "reason": "comments only", "files": ["src/copy.py"]}], None, True))
+        d = self.reasons("## Checks run\n\n- No pass: it is small\n", "needed")
+        self.assertEqual((d["reasons"], d["refused"][0]["line"], d["size"]), ([], "No pass: it is small", "small"))
+        self.reasons("", "needed")
+
+    def test_a_listed_files_reasons(self):
+        for line in ("No pass: a revert of #12", "- No pass: reverts abc1234", "- [x] **No pass:** comments only", "No pass: a change to comments only.",
+                     "* No pass (`src/copy.py`): fixes red-team finding contract-1 (#12)", "No pass: a fix of the fault the red team recorded as `copy-step-3`",
+                     "1. No pass (src/copy.py, src/other.py): Comments only", "No pass: fixes a fault\n  that the red team recorded, inputs-2"):
+            self.assertEqual(self.taken(f"## Change\n\nx\n\n## Checks run\n\n{line}\n\n## Version\n\n1\n"), ([["src/copy.py"]], 0), line)
+        for line in ("No pass: it is a small change", "No pass:", "No pass: comments and a small fix", "No pass: not a revert", "No pass (src/show.py): comments only",
+                     "No pass: fixes a fault that the red team found", "No pass: fixes contract-1", "No pass (src/copy.py): can't be silently wrong: it only prints",
+                     "No pass (src/copy.py) comments only", "[ ] No pass: comments only", "- [ ] No pass: comments only", "~~No pass: comments only~~",
+                     "There is no pass: comments only", "> No pass: comments only", "No pass: <a revert, comments only>", "No pass (copy.py): comments only"):
+            self.assertEqual(self.taken(f"## Checks run\n\n{line}\n")[0], [], line)
+
+    def test_a_new_files_reason_names_it_and_says_why(self):
+        new = ("tool.py", "dev/b (1).py")
+        both = "No pass (tool.py): can't be silently wrong: it prints a table that a person reads\n\nNo pass (`dev/b (1).py`): cannot be silently wrong because it stops at the first error\n"
+        self.assertEqual(self.taken("**Checks run**\n\n" + both, (), new), ([["tool.py"], ["dev/b (1).py"]], 0))
+        self.assertEqual(self.taken("# Checks run\n" + both.split("\n")[0], (), new), ([["tool.py"]], 0))
+        for line in ("No pass: can't be silently wrong: it prints a table that a person reads", "No pass (tool.py, `dev/b (1).py`): can't be silently wrong",
+                     "No pass (tool.py, dev/b (1).py): a revert of #12", "No pass (tool.py): can't be silently wrong: trivial"):
+            self.assertEqual(self.taken(f"## Checks run\n\n{line}\n", (), new), ([], 1), line)
+
+    def test_a_reason_for_one_file_leaves_the_others(self):
+        self.commit({"tool.py": "x\n" * 300, "src/copy.py": "one\ntwo\n3\n"})
+        d = self.reasons("## Checks run\n- No pass (tool.py): can't be silently wrong: a person reads all it prints\n", "needed")
+        self.assertEqual((d["size"], d["lines"]), ("small", 2))
+        self.reasons("## Checks run\n- No pass: comments only\n", "needed")
+        self.reasons("## Checks run\n- No pass (tool.py): can't be silently wrong: a person reads all it prints\n- No pass: comments only\n", "excused")
+
+    def test_only_what_a_reader_sees_under_checks_run_counts(self):
+        line = "No pass: comments only"
+        for text in (line, f"## Change\n{line}\n## Checks run\nnone\n", f"## Checks run\nx\n## Notes\n{line}\n", f"## Checks run\n<!-- {line} -->\n",
+                     f"## Checks run\n<!--\n{line}\n-->\n", f"## Checks run\n```\n{line}\n```\n", f"## Checks run\n````\n```\n{line}\n````\n",
+                     f"## Checks run\n~~~\n```\n{line}\n", f"```\n## Checks run\n```\n{line}\n", f"<!--\n## Checks run\n-->\n{line}\n", "", f"### Checks run\nx\n## B\n{line}"):
+            self.assertEqual(self.taken(text), ([], 0), text)
+        for text in (f"## Checks run\r\n\r\n{line}\r\n", f"### Checks run:\n#### Tests\n{line}\n", f"## Checks run\n```\nx\n```\n{line}\n",
+                     f"## Checks run\n<!-- a note --> {line}\n", f"## Checks run ##\n<!--\nx\n-->\n{line}"):
+            self.assertEqual(self.taken(text), ([["src/copy.py"]], 0), text)
+
+
+class CoverageTest(Repo):
+    """Which commits a completed pass covers. The first three tests are the plan's C1."""
+
+    def open(self, *more, findings=(), base="main"):
+        path = self.write("found.json", json.dumps(list(findings)))
+        return self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--base", base, "--size", "small", "--attacker", "all:opus",
+                               "--findings", path, "--offline", *more).strip()
+
+    def complete(self, name, *more, expect=0):
+        return self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", *more, expect=expect)
+
+    def covered(self, commit, yes, *more):
+        said = self.run_ledger("check", "--pr", "7", "--commit", commit, *more, expect=0 if yes else 1)
+        self.assertTrue(said.startswith("covered: " if yes else "not covered: "), said)
+        return said
+
+    def none(self):
+        return ("--fix-attack", self.write("none.json", "[]"))
+
+    def test_c1_a_fix_to_a_held_file_uncovers_the_attacked_commit(self):
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open(findings=[FAULT])
+        self.covered("HEAD", False)
+        fix = self.commit({"src/copy.py": "y\n", "tests/test_copy.py": "assert 1\n"})
+        final = self.commit({"tests/test_copy.py": "assert 2\n"})
+        self.complete(name, "--fix", "contract-1=" + fix, *self.none())
+        self.assertIn("not the same there: src/copy.py", self.covered(attacked, False))
+        self.covered(final, True)
+        self.covered(fix, True)  # the held files are the final ones there too
+
+    def test_c1_with_no_fix_or_only_new_tests_the_attacked_commit_is_covered(self):
+        attacked = self.commit({"src/copy.py": "x\n", "tool.py": "x\n"})
+        name = self.open()
+        self.complete(name)
+        self.covered(attacked, True)
+        attacked = self.commit({"src/copy.py": "z\n"})
+        self.covered(attacked, False)
+        name = self.open()
+        final = self.commit({"tests/test_copy.py": "assert 1\n"})
+        self.complete(name)
+        self.assertIn("the files it answers for are the same at both", self.covered(attacked, True))
+        self.covered(final, True)
+
+    def test_c1_a_later_merge_that_leaves_the_held_files_alone(self):
+        self.commit({"src/copy.py": "x\n", "tool.py": "x\n"})
+        self.complete(self.open())
+        self.on_main({"src/show.py": "print(9)\n", "src/clock/tick.py": "u\n", "another.py": "x\n"})
+        self.git("merge", "-q", "main", "-m", "m")
+        self.covered("HEAD", True)  # though main changed a listed file, and added a program file, of its own
+
+    def test_a_merge_that_changes_a_held_file(self):
+        self.commit({"src/copy.py": "one\ntwo\nthree\nfour\n"})
+        self.complete(self.open())
+        self.on_main({"src/copy.py": "zero\none\ntwo\nthree\n"})
+        self.git("merge", "-q", "main", "-m", "m")
+        self.assertIn("not the same there: src/copy.py", self.covered("HEAD", False))
+
+    def test_a_later_change(self):
+        self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        self.commit({"src/show.py": "print(2)\n", "docs/how.md": "x\n", "tests/test_copy.py": "assert 3\n"})
+        self.covered("HEAD", True)
+        kept = self.git("rev-parse", "HEAD")
+        for files in ({"src/copy.py": "w\n"}, {"src/clock/tick.py": "w\n"}, {"new.py": "w\n"}, {"src/copy.py": None}, {"src/copy.py": "one\ntwo\nthree\n"}):
+            self.commit(files)
+            self.assertIn("not the same there: " + list(files)[0], self.covered("HEAD", False))
+            self.git("reset", "-q", "--hard", kept)
+        self.git("update-index", "--chmod=+x", "src/copy.py")
+        self.git("commit", "-q", "-m", "mode")
+        self.covered("HEAD", False)
+
+    def test_a_pass_nobody_had_to_make_answers_for_every_program_file(self):
+        """In a repository with no list, or on a change that no rule holds."""
+        for files in ({LIST: None}, {LIST: "src/copy.py\n"}):
+            self.git("checkout", "-q", "main")
+            self.git("reset", "-q", "--hard", self.base)
+            self.commit(files)
+            self.git("checkout", "-q", "-B", "work")
+            self.commit({"src/show.py": "print(3)\n", "README.md": "x\n"})
+            name = self.open()
+            self.complete(name)
+            self.assertEqual(self.own_entries().get(name)["held"]["scope"], "asked")
+            self.commit({"README.md": "y\n"})
+            self.covered("HEAD", True)
+            self.commit({"src/clock/tick.py": "v\n"})
+            self.covered("HEAD", False)
+
+    def test_a_pass_that_holds_no_file_covers_its_final_commit_alone(self):
+        """inputs-1: with nothing to compare, nothing differed, and every commit was covered."""
+        attacked = self.commit({"Makefile": "all: x\n", "db/schema.sql": "x\n"})
+        name = self.open(findings=[FAULT])
+        self.assertIn("will cover its final commit and no other", self.said)
+        self.assertEqual(self.own_entries().get(name)["held"]["files"], {})
+        final = self.commit({"db/schema.sql": "y\n"})
+        self.complete(name, "--fix", "contract-1=" + final, *self.none())
+        self.covered(final, True)
+        self.assertIn("it answers for no file", self.covered(attacked, False))
+        self.commit({"db/schema.sql": "z\n" * 500})
+        self.covered("HEAD", False)
+
+    def test_once_the_base_has_no_list_a_pass_holds_more_and_not_less(self):
+        self.commit({"src/copy.py": "x\n", "src/show.py": "print(3)\n"})
+        self.complete(self.open())
+        self.commit({"docs/how.md": "x\n"})
+        self.covered("HEAD", True)
+        self.on_main({LIST: None})
+        self.assertIn("not the same there: src/show.py", self.covered("HEAD", False))
+
+    def test_once_the_pull_request_is_merged(self):
+        self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        final = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "work", "-m", "m")
+        self.git("checkout", "-q", "work")
+        self.covered("HEAD", True)
+        self.commit({"docs/how.md": "w\n"})
+        self.covered("HEAD", True)
+        self.commit({"src/clock/tick.py": "w\n"})  # pushed after the merge: main holds the pass's own files by now
+        self.covered("HEAD", False)
+        self.covered(final, True)
+
+    def test_a_commit_from_before_the_attacked_one_once_the_pull_request_is_merged(self):
+        other = self.commit({"src/clock/tick.py": "x\n"})
+        same = self.commit({"src/clock/tick.py": "t\n", "src/copy.py": "x\n"})
+        self.commit({"docs/how.md": "x\n"})
+        self.complete(self.open())
+        self.covered(same, True)
+        self.git("branch", "-f", "main", "HEAD")
+        self.covered(same, True)
+        self.assertIn("not the same there: src/clock/tick.py, src/copy.py", self.covered(other, False))
+
+    def test_a_pass_completed_against_another_branch_than_it_was_opened(self):
+        self.git("checkout", "-q", "-b", "below")
+        self.commit({"src/clock/tick.py": "below\n"})
+        self.git("checkout", "-q", "-B", "work")
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open(base="below")
+        done = self.complete(name, "--base", "main").strip()
+        held = self.own_entries().get(done)["held"]
+        self.assertEqual((held["ref"], held["base"], sorted(held["files"])), ("refs/heads/main", self.base, ["src/clock/tick.py", "src/copy.py"]))
+        self.covered("HEAD", True)
+
+    def test_a_pass_that_was_asked_for_stays_one(self):
+        """A listed file that changes while it runs doesn't take the others out of it."""
+        self.commit({"src/show.py": "print(3)\n"})
+        name = self.open()
+        self.commit({"src/copy.py": "x\n"})
+        done = self.complete(name).strip()
+        held = self.own_entries().get(done)["held"]
+        self.assertEqual((held["scope"], sorted(held["files"])), ("asked", ["src/copy.py", "src/show.py"]))
+        self.commit({"src/show.py": "print(4)\n"})
+        self.covered("HEAD", False)
+
+    def test_a_pull_request_that_goes_into_another_branch_now(self):
+        """One built on another's branch, which has been merged since: --base says so."""
+        self.git("checkout", "-q", "-b", "below")
+        self.commit({"src/clock/tick.py": "below\n"})
+        self.git("checkout", "-q", "-B", "work")
+        self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open(base="below"))
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "below")
+        self.git("commit", "-q", "-m", "squashed")
+        self.on_main({"src/clock/tock.py": "x\n"})
+        self.git("merge", "-q", "main", "-m", "m")
+        self.assertIn("src/clock/tock.py (against refs/heads/below)", self.covered("HEAD", False))
+        self.covered("HEAD", True, "--base", "main")
+        self.git("branch", "-D", "below")
+        self.assertIn("can't be looked up here", self.covered("HEAD", False))
+
+    def test_a_small_pass_on_what_changed_after_an_earlier_one(self):
+        attacked = self.commit({"src/copy.py": "x\n", "tool.py": "x\n"})
+        first = self.open()
+        self.complete(first)
+        self.commit({"src/copy.py": "x\ny\n"})
+        self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--base", "main", "--since", "HEAD", "--size", "small", "--attacker", "all",
+                        "--findings", self.write("found.json", "[]"), "--offline", expect=2)
+        self.assertIn("which no completed pass covers", self.said)
+        second = self.open("--since", attacked)
+        self.covered("HEAD", False)
+        self.complete(second)
+        self.covered("HEAD", True)
+        self.covered(attacked, True)
+        self.run_ledger("correct", first, "--void", "--note", "another repository's", "--offline")
+        self.assertIn("it attacked only what changed since " + attacked[:12], self.covered("HEAD", False))
+
+    def later_pass(self, first, base, unattacked):
+        """A pass on what changed after `first` is refused, for a file that the pull request had changed by then and that the
+        pass before doesn't answer for. A whole one isn't. fixes-1: one more line in that file, and it was taken."""
+        for files, named in (({"src/copy.py": "x\ny\n"}, False), ({unattacked: "never attacked\n" * 200 + "but for this line\n"}, True)):
+            self.commit(files)
+            self.assertIn(unattacked, self.covered("HEAD", False, "--base", base))
+            d = self.decide("--since", first, base=base)
+            self.assertEqual(unattacked in d["by_list"] + d["by_new_file"], named)
+            self.refused_then_whole(first, base, unattacked)
+
+    def refused_then_whole(self, first, base, unattacked):
+        given = ["pass-open", "--pr", "7", "--commit", "HEAD", "--base", base, "--size", "small", "--attacker", "all:opus", "--findings",
+                 self.write("found.json", "[]"), "--offline"]
+        self.run_ledger(*given, "--since", first, expect=2)
+        self.assertIn(f"doesn't answer for {unattacked}", self.said)
+        self.complete(self.run_ledger(*given).strip())
+        self.covered("HEAD", True, "--base", base)
+
+    def test_a_later_pass_and_a_file_that_the_base_listed_after_the_earlier_one(self):
+        """lifecycle-1: check said covered, and nobody had attacked src/show.py."""
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "never attacked\n" * 200})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/clock/*\nsrc/show.py\n"})
+        self.later_pass(first, "main", "src/show.py")
+
+    def test_a_later_pass_on_a_pull_request_that_goes_into_another_branch_now(self):
+        self.git("checkout", "-q", "-b", "below")
+        self.commit({"src/clock/tick.py": "never attacked\n" * 200})
+        self.git("checkout", "-q", "-B", "work")
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open(base="below"))
+        self.later_pass(first, "main", "src/clock/tick.py")
+
+    def test_a_later_pass_when_the_list_grows_while_it_runs(self):
+        first = self.commit({"src/copy.py": "x\n", "src/show.py": "print('never attacked')\n"})
+        self.complete(self.open())
+        self.commit({"src/copy.py": "x\ny\n"})
+        name = self.open("--since", first)
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n"})
+        self.complete(name)
+        self.assertIn("doesn't answer for src/show.py", self.covered("HEAD", False))
+
+    def test_later_passes_and_what_they_attacked_themselves(self):
+        """A file that is new on the list, and one that a fix made, count as attacked when all that the pull request did to
+        them came after the earlier pass."""
+        first = self.commit({"src/copy.py": "x\n", "tool.py": "x\n"})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n"})
+        second = self.commit({"src/show.py": "print(2)\n"})
+        name = self.open("--since", first, findings=[FAULT])
+        self.assertEqual(self.own_entries().get(name)["held"]["left"], {"since": first, "files": ["src/copy.py", "tool.py"]})
+        third = self.commit({"made.py": "x\n"})
+        self.complete(name, "--fix", "contract-1=" + third, *self.none())
+        self.covered(third, True)
+        self.covered(second, False)
+        self.commit({"tool.py": "y\n"})
+        self.complete(self.open("--since", third))  # it leaves made.py and src/show.py to the second, and src/copy.py to the first
+        self.covered("HEAD", True)
+
+    def test_a_later_pass_has_to_say_what_it_left_out(self):
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        second = self.commit({"src/copy.py": "y\n"})
+        self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--since", first, "--size", "small", "--attacker", "all", "--findings",
+                        self.write("found.json", "[]"), "--offline", expect=2)
+        self.assertIn("--since needs --base", self.said)
+        self.commit({"src/clock/tick.py": "v\n"})
+        name = self.open("--since", first)
+        self.complete(name)
+        self.covered("HEAD", True)
+        held = dict(self.own_entries().get(name)["held"])
+        for left in (None, [], {"since": second, "files": []}, {"since": first}, {"since": first, "files": [1]}):
+            self.run_ledger("correct", name, "--set-file", self.write("c.json", json.dumps({"held": dict(held, left=left)})), "--note", "n",
+                            "--offline", expect=2)
+        # once the commit it attacked from is corrected, the completed entry goes by the wrong one
+        change = self.write("c.json", json.dumps({"since": second}))
+        again = self.run_ledger("correct", name, "--set-file", change, "--note", "n", "--offline").strip()
+        self.assertEqual(self.own_entries().get(again)["held"]["left"], {"since": second, "files": ["src/copy.py"]})
+        self.assertIn("doesn't say what that leaves to an earlier pass", self.covered("HEAD", False))
+
+    def test_a_later_pass_leaves_a_file_that_a_merge_kept_as_it_was(self):
+        """main changed src/show.py and listed it; the merge kept this branch's own. It is the pull request's doing now, though
+        it hasn't touched it since the earlier pass, nor before."""
+        first = self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        self.on_main({LIST: "src/copy.py\nsrc/show.py\n", "src/show.py": "print(7)\n"})
+        self.git("merge", "-q", "-s", "ours", "main", "-m", "m")
+        self.refused_then_whole(first, "main", "src/show.py")
+
+    def test_what_cannot_be_looked_up_is_a_no(self):
+        self.commit({"src/copy.py": "x\n"})
+        self.complete(self.open())
+        final = self.git("rev-parse", "HEAD")
+        self.assertIn("can't be looked up here", self.covered("c" * 40, False))
+        os.chdir(self.tmp)
+        self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", final)
+        said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", self.base, expect=1)
+        self.assertIn("can't be looked up here", said)
+
+    def test_the_attacked_commit_outside_the_checkout(self):
+        """The entries themselves say what the held files were there."""
+        for fix in (False, True):
+            attacked = self.commit({"src/copy.py": f"x{fix}\n"})
+            name = self.open(findings=[FAULT] if fix else [])
+            final = self.commit({"src/copy.py": "y\n"} if fix else {"tests/test_copy.py": "assert 1\n"})
+            self.complete(name, *(("--fix", "contract-1=" + final, *self.none()) if fix else ()))
+            os.chdir(self.tmp)
+            said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", attacked, expect=1 if fix else 0)
+            self.assertIn("not the same there: src/copy.py" if fix else "the files it answers for are the same at both", said)
+            os.chdir(self.repo)
+
+    def test_a_file_that_a_fix_made_outside_the_checkout(self):
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        self.commit({"made.py": "x\n"})
+        self.complete(name)
+        os.chdir(self.tmp)
+        said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", attacked, expect=1)
+        self.assertIn("not the same there: made.py", said)
+
+    def test_passes_that_rest_on_each_other_cover_nothing(self):
+        """Corrections can make a ring of them."""
+        def entry(i, kind, commit, after, **more):
+            held = {"base": self.base, "ref": "main", "scope": "rules", "files": {"a.py": "100644 1"}, "left": {"since": after, "files": []}}
+            return en.sealed(dict({"id": i, "at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "kind": kind, "repo": "a/b", "pr": 1,
+                                   "commit": commit, "held": held}, **more))
+        score, rows = {"caught": 1, "planted": 1}, []
+        for n, commit, since in ((1, "a" * 40, "b" * 40), (2, "b" * 40, "c" * 40), (3, "c" * 40, "a" * 40)):
+            rows += [entry(f"p{n}", passes.OPENED, commit, since, size="small", attackers=[{"lens": "all"}], findings=[], since=since),
+                     entry(f"q{n}", passes.COMPLETED, commit, since, attacked=commit, fixes=[], planted={"first": score, "fresh": score}, **{"pass": f"p{n}"})]
+        self.assertFalse(passes.check(en.Ledger(rows), "a/b", 1, "a" * 40)[0])
+        rows[4:] = [en.sealed({k: v for k, v in rows[4].items() if k not in ("since", "sum")}), rows[5]]  # the third attacked the whole change
+        self.assertEqual(passes.check(en.Ledger(rows), "a/b", 1, "a" * 40)[0], True)
+
+    def test_a_file_that_a_merge_during_the_pass_made_a_new_one(self):
+        """main removed a program file that this pull request changed, so once main is merged it is the pull request's own."""
+        self.on_main({"src/show.py": None})
+        self.commit({"src/show.py": "print(5)\n", "src/copy.py": "x\n"})
+        attacked = self.git("rev-parse", "HEAD")
+        name = self.open()
+        self.git("merge", "-q", "-s", "ours", "main", "-m", "m")
+        self.complete(name)
+        self.covered(attacked, True)
+
+    def test_a_base_that_holds_the_commit_or_is_not_there(self):
+        self.commit({"src/copy.py": "x\n"})
+        found = self.write("found.json", "[]")
+        for base, why in (("work", "holds"), ("HEAD", "holds"), ("origin/main", "isn't a commit that this repository has")):
+            self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--base", base, "--size", "small", "--attacker", "all", "--findings", found,
+                            "--offline", expect=2)
+            self.assertIn(why, self.said)
+        self.assertFalse(os.path.exists(self.at("conductor", "ledger", "entries")) and len(self.own_entries()))
+
+    def test_a_base_named_by_its_distance_is_kept_as_a_commit(self):
+        """HEAD~1 is another commit after the next one is made."""
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open(base="HEAD~1")
+        self.assertEqual(self.own_entries().get(name)["held"]["ref"], self.base)
+        self.complete(name)
+        self.commit({"src/clock/tick.py": "v\n"})
+        self.commit({"docs/how.md": "v\n"})
+        self.covered("HEAD", False)
+
+    def test_an_attack_on_the_fixes_is_part_of_a_pass_that_made_some(self):
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open(findings=[FAULT])
+        fix = self.commit({"src/copy.py": "y\n"})
+        self.complete(name, "--fix", "contract-1=" + fix, expect=2)
+        self.assertIn("doesn't say what an attack on its fixes found", self.said)
+        second = [dict(FAULT, id="fixes-1"), dict(FAULT, id="fixes-2", severity="S4"), dict(FAULT, id="fixes-3", verdict="rejected")]
+        attack = ("--fix-attack", self.write("fixes.json", json.dumps({"findings": second})))
+        self.complete(name, "--fix", "contract-1=" + fix, *attack, expect=2)
+        self.assertIn("fixes-1 (S2, confirmed) has no fix", self.said)
+        again = self.commit({"src/copy.py": "z\n"})
+        done = self.complete(name, "--fix", "contract-1=" + fix, "--fix", "fixes-1=" + again, *attack).strip()
+        entry = self.own_entries().get(done)
+        self.assertEqual((entry["counts"], entry["follow_up"]), ({"fix attack findings": 3, "fix attack confirmed": 2}, ["fixes-2"]))
+        self.covered("HEAD", True)
+        self.covered(fix, False)
+        self.assertIn(f"1 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: 2 confirmed, 1 fixed here ({again[:7]}). 1 listed for a follow-up.",
+                      self.run_ledger("pass-lines", name))
+        # a small one can't take a serious one's name, and hide it
+        self.complete(name, "--fix-attack", self.write("bad.json", json.dumps([dict(FAULT, severity="S4")])), expect=2)
+        self.assertIn("two findings are called contract-1", self.said)
+        for bad in ('[{"id": "contract-1", "verdict": "rejected"}]', '[{"id": "x-1"}]', '{"found": 1}'):
+            self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", bad), expect=2)
+
+    def test_a_fix_is_a_commit_made_after_the_attack(self):
+        """contract-1: an uncommitted fix, with --fix contract-1=HEAD, completed the pass with the fault still in it."""
+        earlier = self.commit({"src/copy.py": "w\n"})
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open(findings=[FAULT])
+        self.complete(name, "--fix", "contract-1=HEAD", *self.none(), expect=2)
+        self.assertIn("the very commit that was attacked", self.said)
+        self.git("checkout", "-q", "-b", "aside")
+        aside = self.commit({"src/copy.py": "y\n"})
+        self.git("checkout", "-q", "work")
+        fix = self.commit({"src/copy.py": "z\n"})
+        for wrong, why in ((attacked, "the very commit"), (earlier, "holds that one already"), (aside, "doesn't hold that one here"), ("c" * 40, "doesn't hold")):
+            self.complete(name, "--fix", "contract-1=" + wrong, "--fix", "contract-1=" + fix, *self.none(), expect=2)
+            self.assertIn(why, self.said)
+        done = self.complete(name, "--fix", "contract-1=" + fix, *self.none()).strip()
+        self.covered("HEAD", True)
+        for wrong in (attacked, aside):
+            change = self.write("c.json", json.dumps({"fixes": [{"finding": "contract-1", "commit": wrong}]}))
+            self.run_ledger("correct", done, "--set-file", change, "--note", "n", "--offline", expect=2)
+        os.chdir(self.tmp)
+        self.run_ledger("correct", done, "--set-file", change, "--note", "n", "--offline", expect=2)
+        self.assertIn("can't be told here", self.said)
+        self.run_ledger("correct", done, "--set-file", self.write("c.json", '{"cost_usd": 9}'), "--note", "n", "--offline")  # needs no checkout
+
+    def test_a_fault_that_planting_bugs_brought_to_light(self):
+        """It joins the attack's findings by a correction of the opening, as the skill says, and is held to the same rules."""
+        attacked = self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        change = self.write("found.json", json.dumps({"findings": [dict(FAULT, id="planted-1")]}))
+        self.run_ledger("correct", name, "--set-file", change, "--note", "found by planting bugs", "--offline")
+        self.complete(name, expect=2)
+        self.assertIn("planted-1 (S2, confirmed) has no fix", self.said)
+        fix = self.commit({"src/copy.py": "y\n"})
+        self.complete(name, "--fix", "planted-1=" + fix, *self.none())
+        self.covered("HEAD", True)
+        self.covered(attacked, False)
+        self.assertIn("1 confirmed, 1 fixed here", self.run_ledger("pass-lines", name))
+
+    def test_a_corrected_final_commit_brings_its_own_files(self):
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        mistaken = self.git("rev-parse", "HEAD")
+        done = self.complete(name).strip()
+        right = self.commit({"src/copy.py": "y\n"})
+        later = self.commit({"docs/how.md": "y\n"})
+        self.run_ledger("correct", done, "--set-file", self.write("c.json", json.dumps({"commit": right})), "--note", "mistyped", "--offline")
+        self.covered(right, True)
+        self.covered(later, True)
+        self.covered(mistaken, False)
+
+    def test_held_files_that_make_no_sense_cover_nothing(self):
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open()
+        done = self.complete(name).strip()
+        for held in ("all", {"files": {}}, {"base": self.base, "ref": "main", "scope": "all", "files": {}}, {"base": "x", "ref": "main", "scope": "rules", "files": {}},
+                     {"base": self.base, "ref": "main", "scope": "rules", "files": {"a": None}}, {"base": self.base, "ref": "main", "scope": "rules", "files": ["a"]}):
+            for entry in (name, done):
+                self.run_ledger("correct", entry, "--set-file", self.write("c.json", json.dumps({"held": held})), "--note", "n", "--offline",
+                                expect=2)
+
+
+    def test_the_two_lines_for_checks_run(self):
+        attacked = self.commit({"src/copy.py": "x\n"})[:7]
+        name = self.open("--attacker", "contract", findings=[FAULT, dict(FAULT, id="inputs-1", severity="S3"), dict(FAULT, id="inputs-2", verdict="rejected")])
+        self.run_ledger("pass-lines", name, expect=2)
+        fix = self.commit({"src/copy.py": "y\n"})
+        final = self.commit({"tests/test_copy.py": "assert 1\n"})[:7]
+        self.complete(name, "--fix", "contract-1=" + fix, "--after", "10/10", *self.none())
+        self.assertEqual(self.run_ledger("pass-lines", name).splitlines(), [
+            f"Red team ({attacked}): 2 attackers, 2 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: none confirmed. 1 listed for a follow-up.",
+            f"Planted bugs ({final}): 7 of 10 caught at first, 10 of 10 after new tests; fresh batch 6 of 10."])
+        asks = self.open(findings=[{"id": "contract-2", "verdict": "needs-human", "severity": "S3"}])
+        self.complete(asks)
+        self.assertIn("1 attacker, none confirmed. 1 waits for the owner.", self.run_ledger("pass-lines", asks))
+        clean = self.open(findings=[])
+        self.complete(clean)
+        self.assertEqual(self.run_ledger("pass-lines", clean).splitlines(), [
+            f"Red team ({final}): 1 attacker, none confirmed.", f"Planted bugs ({final}): 7 of 10 caught at first; fresh batch 6 of 10."])
+
+
+class SkillTest(Case):
+    """The skill that a session follows names commands, options and files that exist."""
+    PASS = os.path.join(os.path.dirname(HERE), "skills", "pass")
+
+    def test_every_command_in_the_skill_can_be_given(self):
+        with open(os.path.join(self.PASS, "SKILL.md"), encoding="utf-8") as f:
+            text = f.read().replace("\\\n", " ")
+        given = re.findall(r"python3 <(decide|ledger)\.py>([^\n`]*)", text)
+        self.assertGreater(len(given), 6)
+        for script, rest in given:
+            command = rest.split()[0] if script == "ledger" else ""
+            said = subprocess.run([sys.executable, os.path.join(HERE, script + ".py"), *([command] if command else []), "-h"],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(said.returncode, 0, rest)
+            for option in re.findall(r"(?<!\S)(--[a-z-]+)", rest):
+                self.assertRegex(said.stdout, re.escape(option) + r"\b", f"{script}.py {command}")
+
+    def tools(self, script, **env):
+        return subprocess.run([sys.executable, script], capture_output=True, text=True, encoding="utf-8", env=dict(self.env, **env))
+
+    def test_the_tools_are_found_beside_this_plugin(self):
+        r = self.tools(os.path.join(self.PASS, "scripts", "find_tools.py"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        found = dict(line.split(": ", 1) for line in r.stdout.splitlines())
+        self.assertEqual(sorted(found), ["agentops.py", "claims.py", "fuzz.py", "mutants.md", "mutate.py"])
+        self.assertTrue(all(os.path.isfile(p) for p in found.values()))
+
+    def test_the_newest_of_several_versions_is_found(self):
+        """As Claude Code installs them: a folder for each version."""
+        def plugin(where, name, version, *tools):
+            self.write(f"{where}/.claude-plugin/plugin.json", json.dumps({"name": name, "version": version}))
+            for tool in tools:
+                self.write(f"{where}/{tool}", "x\n")
+        cache = ".claude/plugins/cache/market"
+        script = shutil.copy(os.path.join(self.PASS, "scripts", "find_tools.py"), os.path.dirname(self.write(f"{cache}/conductor/0.1.2/skills/pass/scripts/x", "")))
+        for version in ("0.1.9", "0.1.10"):
+            plugin(f"{cache}/redteam/{version}", "redteam", version, "skills/attack/scripts/claims.py")
+        plugin(".claude/plugins/synced/account/mutation~g2", "mutation", "0.1.3", "skills/run/scripts/mutate.py", "skills/run/mutants.md")
+        plugin(".claude/plugins/synced/account/mutation", "mutation", "0.1.2", "skills/run/scripts/mutate.py", "skills/run/mutants.md")
+        r = self.tools(script)
+        self.assertIn(os.path.join("redteam", "0.1.10", "skills"), r.stdout)
+        self.assertIn(os.path.join("mutation~g2", "skills"), r.stdout)
+        self.assertEqual((r.returncode, "fuzz.py: not here" in r.stderr), (0, True))
+        plugin(f"{cache}/redteam/0.2.0", "redteam", "0.2.0")  # one that doesn't have the tool, and one nearer by
+        plugin(f"{cache}/conductor/mutation", "mutation", "9.0.0")
+        r = self.tools(script)
+        self.assertIn(os.path.join("redteam", "0.1.10", "skills"), r.stdout)
+        self.assertIn(os.path.join("mutation~g2", "skills"), r.stdout)
+        shutil.rmtree(self.at(*cache.split("/"), "redteam"))
+        self.assertEqual(self.tools(script).returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

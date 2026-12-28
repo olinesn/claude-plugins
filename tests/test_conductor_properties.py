@@ -267,7 +267,7 @@ def plainly_covered(held, pr, commit):
     for done in held:
         if done["kind"] != passes.COMPLETED or done["pr"] != pr or done["id"] not in stands:
             continue
-        if commit not in [done["attacked"], done["commit"], *(f["commit"] for f in done.get("fixes", []))]:
+        if commit != done["commit"]:  # none of these says which files it answers for (test_conductor_pass_properties.py has those)
             continue
         name = done["pass"]
         openings = [e for e in held if e["kind"] == passes.OPENED and name in ledger and e["id"] in stands and ledger.root(e["id"]) == ledger.root(name)]
@@ -280,7 +280,7 @@ def plainly_covered(held, pr, commit):
         for o in openings:
             findings = o.get("findings", [])
             ok = ok and o["pr"] == pr and o["repo"] == "a/b" and o["commit"] == done["attacked"] and len({f["id"] for f in findings}) == len(findings)
-            ok = ok and fixed <= {f["id"] for f in findings if f["verdict"] == "confirmed"}
+            ok = ok and fixed <= {f["id"] for f in findings if f["verdict"] == "confirmed"} and all(f["commit"] != o["commit"] for f in done.get("fixes", []))
             ok = ok and not any(f["verdict"] in ("needs-human", "confirmed") and f["severity"] is None for f in findings)
             ok = ok and not any(f["severity"] in ("S1", "S2") and (f["verdict"] == "needs-human" or f["verdict"] == "confirmed" and f["id"] not in fixed)
                                 for f in findings)
@@ -356,7 +356,7 @@ def test_check_agrees_with_the_rule_near_every_yes():
                     assert covered == plainly_covered(held, pr, commit), (changes, pr, commit[0], why)
                     assert why and all(isinstance(w, str) and w for w in why)
                     said[covered] += 1
-    assert min(said.values()) > 300  # neither answer is rare: 367 yes and 10,137 no when this was written
+    assert min(said.values()) > 100  # neither answer is rare: 125 yes and 10,379 no when this was written
 
 
 @given(passes_on_record(), st.sampled_from([1, 2]), COMMITS)

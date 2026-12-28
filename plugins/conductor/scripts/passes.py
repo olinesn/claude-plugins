@@ -4,6 +4,17 @@ It is two entries. One is opened as soon as the attack is back ("pass.opened": t
 each finding with its verdict), so that nothing is lost if the session stops there. One completes it
 ("pass.completed": the commit that fixed each finding, the planted-bug scores, the final commit). check() answers
 whether a completed pass covers a commit. It says yes only when everything it needs is there and agrees: a doubt is a no.
+
+A pass covers its final commit, and any other commit at which the files it answers for are the same as there. Both
+entries keep those files under "held": {"base", "ref", "scope", "files": {path: its mode and blob}}, as decide.held()
+gives them. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did; and a
+merge from the base that leaves them alone changes nothing. An entry without "held", or one that holds no file, covers
+its final commit alone.
+
+A change made after a pass gets a pass of its own, on that change only. Its opening says so ("since": the commit it
+attacked from), and it counts as long as another completed pass covers that commit and answers for what this one left to
+it ("left", in "held", with that commit): each held file that the pull request had changed by then, or that is still
+what it was there. Of those, this one attacked nothing, or only what was done to them later.
 """
 from entries import COMMIT, REPO, problems
 
@@ -12,6 +23,7 @@ SIZES = ("small", "full")
 VERDICTS = ("confirmed", "rejected", "duplicate", "needs-human")
 SEVERITIES = ("S1", "S2", "S3", "S4")
 SERIOUS = ("S1", "S2")  # data lost, or a wrong result (redteam's red-team agent defines the four)
+SCOPES = ("rules", "asked")  # why the pass holds its files: decide.py's two rules, or somebody asked for the pass
 SCORES = ("first", "after", "fresh")  # the first batch, the same batch after new tests, and a batch planted after that
 
 
@@ -33,19 +45,29 @@ def opening_counts(entry):
     return counts
 
 
-def opening_problems(entry):
-    """What keeps an entry from being a pass's opening, one line each."""
-    out = problems(entry)
-    out += [f"{f} is missing" for f in ("repo", "pr", "commit") if entry.get(f) is None]
-    if entry.get("size") not in SIZES:
-        out.append("size should be small or full")
-    attackers, findings = entry.get("attackers"), entry.get("findings", [])
-    if not (isinstance(attackers, list) and attackers
-            and all(isinstance(a, dict) and isinstance(a.get("lens"), str) and a["lens"].strip() for a in attackers)):
-        out.append('attackers should be a list, each with its "lens"')
-    if not isinstance(findings, list):
-        return out + ["findings should be a list, empty when the attack found nothing"]
-    seen = set()
+def held_files(entry):
+    """path -> what it is, for the files a pass answers for; or None when the entry doesn't say, or not in a way that can
+    be relied on."""
+    held = entry.get("held")
+    if not isinstance(held, dict) or not isinstance(held.get("files"), dict) or held.get("scope") not in SCOPES:
+        return None
+    if not (isinstance(held.get("base"), str) and COMMIT.match(held["base"]) and isinstance(held.get("ref"), str) and held["ref"]):
+        return None
+    return held["files"] if all(isinstance(v, str) and v for v in held["files"].values()) else None
+
+
+def left_alone(entry, since):
+    """The held files that a pass left to an earlier one, having attacked only what came after since; or None when the entry
+    doesn't say."""
+    left = entry["held"].get("left") if held_files(entry) is not None else None
+    if not (isinstance(left, dict) and left.get("since") == since and isinstance(left.get("files"), list)):
+        return None
+    return left["files"] if all(isinstance(p, str) for p in left["files"]) else None
+
+
+def finding_problems(findings, seen):
+    """What is wrong with a list of findings, one line each. seen holds the ids that are taken, and gets these."""
+    out = []
     for n, f in enumerate(findings):
         if not isinstance(f, dict) or not isinstance(f.get("id"), str) or not f["id"].strip():
             out.append(f"findings[{n}] has no id")
@@ -58,6 +80,42 @@ def opening_problems(entry):
         if f.get("severity") not in SEVERITIES and f.get("verdict") in ("confirmed", "needs-human"):
             out.append(f"finding {f['id']}: its severity should be one of {', '.join(SEVERITIES)}")
     return out
+
+
+def opening_problems(entry):
+    """What keeps an entry from being a pass's opening, one line each."""
+    out = problems(entry)
+    out += [f"{f} is missing" for f in ("repo", "pr", "commit") if entry.get(f) is None]
+    if entry.get("size") not in SIZES:
+        out.append("size should be small or full")
+    attackers, findings = entry.get("attackers"), entry.get("findings", [])
+    if not (isinstance(attackers, list) and attackers
+            and all(isinstance(a, dict) and isinstance(a.get("lens"), str) and a["lens"].strip() for a in attackers)):
+        out.append('attackers should be a list, each with its "lens"')
+    if not isinstance(findings, list):
+        return out + ["findings should be a list, empty when the attack found nothing"]
+    if entry.get("since") is not None and not (isinstance(entry["since"], str) and COMMIT.match(entry["since"])):
+        out.append("since should be the full id of a commit")
+    elif entry.get("since") is not None and entry.get("held") is not None and left_alone(entry, entry["since"]) is None:
+        out.append("held doesn't say which files the pass left to an earlier one")
+    if entry.get("held") is not None and held_files(entry) is None:
+        out.append("held doesn't say which files the pass answers for")
+    return out + finding_problems(findings, set())
+
+
+def second_attack(done):
+    """The findings of the attack on the pass's own fixes, or None when there was none."""
+    attack = done.get("fix_attack")
+    findings = attack.get("findings") if isinstance(attack, dict) else None
+    return findings if isinstance(findings, list) else None
+
+
+def completion_counts(done):
+    """How the attack on the fixes went: the plan is to drop that step if it keeps finding nothing."""
+    second = second_attack(done)
+    if second is None:
+        return {}
+    return {"fix attack findings": len(second), "fix attack confirmed": sum(f["verdict"] == "confirmed" for f in second)}
 
 
 def score_problems(planted):
@@ -76,7 +134,9 @@ def score_problems(planted):
 def completion_problems(done, opening):
     """What keeps done from completing the pass that opening opened, one line each. A pass isn't complete while a
     confirmed finding that loses data or gives a wrong result has no fix, or while whether one is real still waits for
-    the owner. It takes no view on the scores: they are in the entry for whoever reads it."""
+    the owner; that goes for what the attack on its own fixes found too. One that says which files it answers for has
+    to have made that attack when it fixed anything. It takes no view on the scores: they are in the entry for whoever
+    reads it."""
     out = problems(done)
     out += [f"{f} is missing" for f in ("repo", "pr", "commit", "attacked", "pass") if done.get(f) is None]
     if not isinstance(done.get("attacked"), str) or not COMMIT.match(done["attacked"]):
@@ -93,10 +153,22 @@ def completion_problems(done, opening):
     if done.get("attacked") != opening.get("commit"):
         out.append(f"it says {str(done.get('attacked'))[:12]} was attacked, and the pass was opened at "
                    f"{str(opening.get('commit'))[:12]}")
-    findings = {f["id"]: f for f in opening.get("findings", [])}
+    if opening.get("held") is not None or done.get("held") is not None:
+        out += [] if held_files(done) is not None else ["held doesn't say which files the pass answers for"]
+    second = second_attack(done)
+    if done.get("fix_attack") is not None and second is None:
+        return out + ["fix_attack should hold the findings of the attack on the fixes: an empty list when it found nothing"]
+    if fixes and second is None and opening.get("held") is not None:
+        out.append("it fixed a fault, and doesn't say what an attack on its fixes found")
+    wrong = finding_problems(second or [], {f["id"] for f in opening.get("findings", [])})
+    if wrong:
+        return out + wrong
+    findings = {f["id"]: f for f in opening.get("findings", []) + (second or [])}
     fixed = {f["finding"] for f in fixes}
     out += [f"it fixes {i}, which isn't a confirmed finding of this pass" for i in sorted(fixed)
             if findings.get(i, {}).get("verdict") != "confirmed"]
+    out += [f"it says that {f['finding']} was fixed by {f['commit'][:12]}, the very commit that was attacked: is the fix committed?"
+            for f in fixes if f["commit"] == done.get("attacked")]
     for i, f in findings.items():
         if f.get("severity") in SERIOUS and f["verdict"] == "confirmed" and i not in fixed:
             out.append(f"{i} ({f['severity']}, confirmed) has no fix")
@@ -105,10 +177,37 @@ def completion_problems(done, opening):
     return out
 
 
-def follow_ups(opening, fixes):
-    """The confirmed findings a completed pass leaves for later."""
+def follow_ups(opening, fixes, second=None):
+    """The confirmed findings a completed pass leaves for later, those of the attack on its fixes included."""
     fixed = {f["finding"] for f in fixes}
-    return [f["id"] for f in opening.get("findings", []) if f["verdict"] == "confirmed" and f["id"] not in fixed]
+    return [f["id"] for f in opening.get("findings", []) + (second or []) if f["verdict"] == "confirmed" and f["id"] not in fixed]
+
+
+def lines(opening, done):
+    """The two lines a completed pass has in the pull request's "Checks run"."""
+    def commits(fixes):
+        return ", ".join(sorted({f["commit"][:7] for f in fixes}))
+
+    def confirmed(findings):
+        return {f["id"] for f in findings if f["verdict"] == "confirmed"}
+    first, second, fixes = confirmed(opening.get("findings", [])), second_attack(done), done.get("fixes", [])
+    here = [f for f in fixes if f["finding"] in first]
+    later, n = done.get("follow_up", []), len(opening["attackers"])
+    out = f"Red team ({done['attacked'][:7]}): {n} attacker{'s' if n > 1 else ''}, {len(first) or 'none'} confirmed"
+    out += f", {len(here)} fixed here ({commits(here)})" if here else ""
+    out += "." if second is None else f". One attack on the fixes: {len(confirmed(second)) or 'none'} confirmed"
+    if second is not None:
+        again = [f for f in fixes if f["finding"] not in first]
+        out += (f", {len(again)} fixed here ({commits(again)})" if again else "") + "."
+    out += f" {len(later)} listed for a follow-up." if later else ""
+    waits = sum(f["verdict"] == "needs-human" for f in opening.get("findings", []) + (second or []))
+    out += f" {waits} wait{'s' if waits == 1 else ''} for the owner." if waits else ""
+
+    def score(name):
+        return f"{done['planted'][name]['caught']} of {done['planted'][name]['planted']}"
+    bugs = f"Planted bugs ({done['commit'][:7]}): {score('first')} caught at first"
+    bugs += f", {score('after')} after new tests" if done["planted"].get("after") else ""
+    return [out, bugs + f"; fresh batch {score('fresh')}."]
 
 
 def standing_openings(ledger, pass_id):
@@ -129,10 +228,31 @@ def fallen(ledger, entry_id):
     return "was corrected by a later one" if against or not at.get("corrects") else "replaced one that was voided"
 
 
-def covered_commits(done):
-    fixes = done.get("fixes")
-    return [c for c in [done.get("attacked"), *(f.get("commit") for f in (fixes if isinstance(fixes, list) else [])
-                                                if isinstance(f, dict)), done.get("commit")] if isinstance(c, str)]
+def apart(ledger, done, commit, seen):
+    """Why the files this pass answers for can't be taken to be the same at a commit as at its final one, or None when
+    they are. seen(done, commit) gives (path -> what it is there, for those files and for any other that the pull request
+    holds by then, or None when that can't be looked up; and against which base, or why not)."""
+    if commit == done.get("commit"):
+        return None
+    files = held_files(done)
+    if files is None:
+        return "its entry doesn't say which files it answers for, so it covers that commit alone"
+    if not files:  # nothing would ever differ
+        return "it answers for no file, so it covers that commit alone"
+    found, where = seen(done, commit) if seen else (None, "what its files are there can't be looked up")
+    if found is not None:
+        there, where = [found], f" ({where})"
+    elif commit == done.get("attacked"):  # the opening entries say it too, where there is no checkout to look in
+        there = [held_files(o) for o in standing_openings(ledger, done["pass"])]
+        if None in there:
+            return "its opening entry doesn't say which files it answers for"
+        where = ""
+    else:
+        return where
+    differ = sorted({p for t in there for p in {**files, **t} if t.get(p) != files.get(p)})
+    if differ:
+        return "not the same there: " + ", ".join(differ[:8]) + (f" and {len(differ) - 8} more" if len(differ) > 8 else "") + where
+    return None
 
 
 def why_not(ledger, done):
@@ -158,8 +278,23 @@ def why_not(ledger, done):
     return out
 
 
-def check(ledger, repo, pr, commit):
-    """(whether a completed pass covers this commit of this pull request, why or why not: one line each)."""
+def rests_on(ledger, done, commit_covered):
+    """Why what this pass left out isn't covered by another one, or None: it attacked the whole change, or it is."""
+    for o in standing_openings(ledger, done["pass"]):
+        if o.get("since"):
+            left = left_alone(done, o["since"])
+            if left is None:
+                return f"it attacked only what changed since {o['since'][:12]}, and doesn't say what that leaves to an earlier pass"
+            covered, why = commit_covered(o["since"], left)
+            if not covered:
+                return f"it attacked only what changed since {o['since'][:12]}, and {why[0]}"
+    return None
+
+
+def check(ledger, repo, pr, commit, seen=None, without=(), holding=()):
+    """(whether a completed pass covers this commit of this pull request, why or why not: one line each). seen looks up
+    files in the repository (see apart); without it, only what the entries themselves say counts. without: passes that
+    are left out, since one can't rest on itself. holding: files that the pass has to answer for."""
     if not (isinstance(repo, str) and REPO.match(repo)):
         raise ValueError(f"{repo!r} isn't owner/name")
     if not whole(pr) or pr <= 0:
@@ -173,17 +308,28 @@ def check(ledger, repo, pr, commit):
         return False, [f"no pass is on record for {repo} #{pr}"]
     said = []
     for e in done:
-        covers = covered_commits(e)
-        if commit not in covers:
-            said.append(f"the completed pass {e.get('pass')} covers {', '.join(sorted({c[:12] for c in covers}))}, "
-                        f"not {commit[:12]}")
+        if without and isinstance(e.get("pass"), str) and ledger.root(e["pass"]) in without:
             continue
+        final = str(e.get("commit"))[:12]
         wrong = why_not(ledger, e)
-        if not wrong:
-            return True, [f"pass {e['pass']} covers {commit[:12]}: attacked at {e['attacked'][:12]}, completed at "
-                          f"{e['commit'][:12]}"]
-        said += [f"the pass {e.get('pass')} names {commit[:12]}, but {w}" for w in wrong]
+        if wrong:
+            said += [f"the pass {e.get('pass')}, completed at {final}, doesn't count: {w}" for w in wrong]
+            continue
+        differ = apart(ledger, e, commit, seen)
+        rest = None if differ else rests_on(ledger, e, lambda c, left, e=e: check(ledger, repo, pr, c, seen, (*without, ledger.root(e["pass"])), left))
+        if rest:
+            said.append(f"the completed pass {e['pass']} covers {final} only with an earlier one: {rest}")
+            continue
+        lacks = sorted(set(holding) - set(held_files(e) or ()))
+        if not differ and lacks:
+            said.append(f"the completed pass {e['pass']} doesn't answer for {', '.join(lacks[:8])}"
+                        + (f" and {len(lacks) - 8} more" if len(lacks) > 8 else "") + ": no pass attacked all of that")
+            continue
+        if not differ:
+            same = "" if commit == e["commit"] else "; the files it answers for are the same at both"
+            return True, [f"pass {e['pass']} covers {commit[:12]}: attacked at {e['attacked'][:12]}, completed at {final}{same}"]
+        said.append(f"the completed pass {e['pass']} covers {final}, not {commit[:12]}: {differ}")
     completed = {ledger.root(e["pass"]) for e in done if isinstance(e.get("pass"), str)}
     said += [f"pass {e['id']} was opened at {str(e.get('commit'))[:12]} and never completed" for e in opened
              if e["id"] in ledger.standing() and ledger.root(e["id"]) not in completed]
-    return False, said or [f"every pass on record for {repo} #{pr} was voided"]
+    return False, said or ["no other pass covers it" if without else f"every pass on record for {repo} #{pr} was voided"]
