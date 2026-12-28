@@ -1,0 +1,17 @@
+{
+  "description": "conductor: at a turn's end, when the last one was over half an hour ago, start a ledger update in the background (import what the plugins recorded, bring every copy level); and say, in a line the user sees, when a copy has been behind for three days. Never waits for the update, never blocks anything, and does nothing in a cloud session or in one whose registry is a throwaway",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/auto.py\"",
+            "timeout": 15,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}

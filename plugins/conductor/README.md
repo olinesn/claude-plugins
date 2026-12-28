@@ -1,6 +1,6 @@
 # conductor
 
-Back-end infrastructure for the other plugins. There is nothing to type and no hook: it is scripts and file formats that sessions and other plugins call. This version holds one thing, the **ledger**: a backup of what each plugin did and of what it produced, kept in several folders. It is enough to see and run again what was found, with no GitHub and no Claude.
+Back-end infrastructure for the other plugins. There is nothing to type: it is scripts and file formats that sessions and other plugins call, and a hook that keeps them current. This version holds one thing, the **ledger**: a backup of what each plugin did and of what it produced, kept in several folders. It is enough to see and run again what was found, with no GitHub and no Claude.
 
 **The ledger never goes to GitHub.** Nothing of it is committed, pushed, or written to agentops' registry. A folder inside a git working tree is refused each time, a folder that became one later included.
 
@@ -28,9 +28,13 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 | `add` | Anything else a plugin did | the same |
 | `correct <id>` | Says that an entry is wrong: `--void`, or what it should have said | the same |
 | `accept-damage <line>` | Says that a damaged line, which no copy can restore, is lost for good, so that `verify` and `check` stop waiting for it | the same |
-| `copies`, `add-copy <name> <folder>` | Where the copies are; one more folder | |
+| `copies`, `add-copy <name> <folder>` | Where the copies are, and when each was last level; one more folder | |
 
-**Nothing is recorded or copied by itself.** No other plugin calls the ledger yet, and it has no hook: a run's files are kept when a session gives them to `pass-open`, `pass-complete` or `add`. What keeps it current is the commands: every one that records something runs `update` afterwards, and `find` reads new events from the registry's clone as it is asked. So a cloud-drive copy is as new as the last `update`, and until such a folder is added there is one copy, on this computer.
+**It keeps itself current.** At the end of a turn, in any session on this computer, a hook starts an `update` in the background when the last one was over half an hour ago. The session doesn't wait for it. Commands that record something update at once.
+
+- **You hear of it when it stops working:** a copy that has been behind for three days (a drive that isn't connected, say) is named in a line at a turn's end, and again each week while it lasts. `copies` shows how each one went last.
+- **It stays out of** cloud sessions, which have no lasting folder; of sessions whose `AGENTOPS_HOME`, `AGENTOPS_REGISTRY` or `PR_STANDARDS_HOME` is set, since those are tests with made-up events (set `CONDUCTOR_HOME` too if yours isn't one); and of a home folder that is a git working tree.
+- **A run's files are kept only when a session hands them over,** to `pass-open`, `pass-complete` or `add`: no other plugin does so yet. And until a second folder is added there is one copy, on this computer.
 
 **A cloud session has no lasting folder:** what is recorded there is gone when it ends, and nothing else keeps it. The command says so. Record such a pass from one of your own computers.
 

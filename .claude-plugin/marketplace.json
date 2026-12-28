@@ -54,7 +54,7 @@
       "name": "conductor",
       "source": "./plugins/conductor",
       "description": "Back-end for the other plugins: a ledger of what each of them did and the files it produced, only ever added to, kept in several folders and never on GitHub, with a check of whether a completed pass covers a commit, a private record any model can read, and a summary with nothing private in it.",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   ]
 }

@@ -12,7 +12,8 @@
   add            record anything else a plugin did
   correct        record that an entry is wrong: void, or what it should have said
   accept-damage  record that a damaged line, which nothing can restore, is lost
-  copies         where the copies are;  add-copy  one more folder
+  copies         where the copies are, and when each was last level;  add-copy  one more folder
+  auto           what the plugin's Stop hook runs in the background: an update that notes how it went
 
 Nothing here changes or removes an entry, or a file that one keeps. A command that records something writes it to this
 computer's own copy first, and only then to the others. Nothing is ever written to a git repository or sent to GitHub:
@@ -143,7 +144,22 @@ def keep_run_files(own, everything, not_done):
 
 def level(offline=False, deep=False):
     """Imports what is new, adds to each copy what it lacks, and writes the two files into each folder. Returns (what
-    was done, what wasn't), one line each."""
+    was done, what wasn't), one line each, and notes how each copy went."""
+    done, not_done, names = bring_level(offline, deep)
+    results = dict.fromkeys([*names, copies.IMPORT])
+    for line in not_done:
+        name = next((n for n in sorted(names, key=len, reverse=True) if line.startswith(n + ": ")), None)
+        said = line[len(name) + 2:] if name else line
+        results[name or copies.IMPORT] = results[name or copies.IMPORT] or said
+    try:
+        copies.note(results)
+    except (Trouble, OSError) as e:
+        not_done.append(f"how this went can't be noted: {e}")
+    return done, not_done
+
+
+def bring_level(offline, deep):
+    """level()'s work. Returns its two lists, and the copies' names."""
     done, not_done = [], []
     with locked():
         cfg = copies.config()
@@ -221,7 +237,7 @@ def level(offline=False, deep=False):
             not_done.extend(f"{c.name}: evidence not there: {line}" for line in still)
         except (NotReached, Trouble) as e:
             not_done.append(f"{c.name}: evidence: {e}")
-    return done, not_done
+    return done, not_done, [c.name for c in places]
 
 
 def record(make, offline=False, files=None):
@@ -368,6 +384,20 @@ def cmd_update(a):
     for line in not_done:
         say(line)
     return 1 if not_done else 0
+
+
+def cmd_auto(_):
+    """What the Stop hook starts. Nobody reads what it prints: how it went is in state.json."""
+    try:
+        with locked("lock-auto", wait=0):
+            try:
+                level()
+                return 0
+            except Exception as e:  # anything at all: otherwise nobody would hear of it
+                copies.note({copies.UPDATE: f"{type(e).__name__}: {e}"}, every=False)
+                return 1
+    except Trouble:  # another one is at work
+        return 0
 
 
 def cmd_verify(a):
@@ -694,8 +724,14 @@ def cmd_copies(a):
     with locked():
         cfg = copies.config()
     print(f"writer {cfg['writer']} ({copies.config_path()})")
+    parts = copies.read_state().get("parts", {})
+
+    def day_of(t):
+        return dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if importer.number(t) else "never"
     for c in cfg["copies"]:
-        print(f"{c['name']}: {c['path']}")
+        part = parts.get(c["name"]) if isinstance(parts.get(c["name"]), dict) else {}
+        print(f"{c['name']}: {c['path']}\n  last level: {day_of(part.get('good'))}"
+              + (f"; trouble since {day_of(part.get('since'))}: {part.get('why')}" if part.get("why") else ""))
     try:
         reg = importer.registry_path() or "none on this computer"
     except importer.NoRegistry as e:
@@ -812,6 +848,7 @@ def parser():
     c = command("accept-damage", cmd_accept_damage, "record that a damaged line is lost for good, so that it is no longer reported")
     c.add_argument("line", nargs="+", help="its name, which verify gives in brackets")
     c.add_argument("--note", required=True, help="what is known about it")
+    command("auto", cmd_auto, "what the plugin's hook runs in the background: update, and note how it went", network=False)
     command("copies", cmd_copies, "where the copies are", network=False)
     c = command("add-copy", cmd_add_copy, "keep a copy in one more folder, such as a cloud drive's")
     c.add_argument("name")
