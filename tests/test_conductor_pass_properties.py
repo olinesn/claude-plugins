@@ -265,7 +265,8 @@ def imported(folder, trees):
             name = "".join(f"\\{b:03o}" for b in os.fsencode(path))
             out.append(f'M {mode} inline "{name}"\ndata {len(data)}\n'.encode() + data + b"\n")
     subprocess.run(["git", "init", "-q", folder], check=True)
-    subprocess.run(["git", "-C", folder, "fast-import", "--quiet"], input=b"".join(out), check=True)
+    # Windows' git refuses to make a commit that holds ":c.py", though it reads one that was made elsewhere. Nothing is checked out here.
+    subprocess.run(["git", "-C", folder, "-c", "core.protectNTFS=false", "fast-import", "--quiet"], input=b"".join(out), check=True)
 
 
 @settings(max_examples=min(25, settings.default.max_examples))  # each example starts git four times
