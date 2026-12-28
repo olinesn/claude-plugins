@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""dev/trial.py and dev/trial_rig.py: a series holds the test lock only while a test runs, and an agent's time in line
-isn't its own. No real `claude` runs here, and no test takes this machine's own lock.
+"""dev/trial.py and dev/trial_rig.py: a series holds the test lock only while its tests run, those that wait together share it,
+and an agent's time in line isn't its own. No real `claude` runs here, and no test takes this machine's own lock.
 
 Waiting and time limits run on a simulated clock. The rest runs real processes against stand-ins for `rig.sh` and
 `claude`, and asks who holds the lock, never how long something took. testdata/trial/ holds what the real rig.py wrote
@@ -10,6 +10,7 @@ test runs it, on a lock of its own.
 Run: python tests/test_trial.py
 """
 import contextlib
+import glob
 import io
 import json
 import os
@@ -18,9 +19,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
+
+try:
+    import fcntl
+except ImportError:  # Windows, where every test that needs it is skipped
+    fcntl = None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "tests", "testdata", "trial")
@@ -106,10 +113,10 @@ def until(what, seconds=20):
 
 
 class Clock:
-    """Simulated time. `at` holds what happens when: {seconds: [function, ...]}."""
+    """Simulated time. `at` holds what happens when: {seconds: [function, ...]}; `always` is called at every step."""
 
-    def __init__(self):
-        self.now, self.at = 0.0, {}
+    def __init__(self, always=lambda: None):
+        self.now, self.at, self.always = 0.0, {}, always
 
     def monotonic(self):
         return self.now
@@ -119,6 +126,7 @@ class Clock:
         for when in sorted(w for w in self.at if w <= self.now):
             for do in self.at.pop(when):
                 do()
+        self.always()
 
 
 class Process:
@@ -139,31 +147,62 @@ class Process:
 
 @unittest.skipIf(os.name == "nt", "the lock's series run on macOS and Linux")
 class Waiting(unittest.TestCase):
-    """An agent and its tests, on the simulated clock. Its rig runs are Processes, in self.rigs by tag."""
+    """Agents and their tests on the simulated clock. trial.Place gets the series in line and trial_rig.Hold is what has the
+    lock; the rest of rig.py is `step`: other sessions have the lock until self.free, and again for self.others after a hold."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.clock, self.rigs, self.agent, self.ended = Clock(), {}, Process(), []
+        self.clock, self.agent, self.ended = Clock(self.step), Process(), []
+        self.free, self.others, self.rigs, self.hold, self.tests = 0, 0, [], None, {}
         with mock.patch.object(trial.tempfile, "mkdtemp", lambda prefix: os.path.join(tmp.name, prefix)):
             os.makedirs(os.path.join(tmp.name, "work-"))
-            self.series = trial.Series(os.path.join(tmp.name, "out"), clock=self.clock, max_wait=7200)
-        self.series.queue = lambda tag, path: self.rigs.setdefault(tag, Process())
+            self.series = trial.Series(os.path.join(tmp.name, "out"), clock=self.clock, max_wait=1200)
+        self.series.queue = self.queue
         self.line = trial.Line(self.series, "a")
-        patch = mock.patch.object(trial, "end", lambda p: (self.ended.append(self.clock.now), setattr(p, "code", -15)))
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(trial, "end", lambda p: (self.ended.append(self.clock.now), setattr(p, "code", -15))),
+                      mock.patch.object(trial_rig, "alive", lambda pid: True), mock.patch.object(trial_rig, "group_alive", lambda pid: False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def queue(self, tag, path):
+        self.rigs.append({"tag": tag, "path": path, "process": Process(), "asked": round(self.clock.now), "had": None})
+        return self.rigs[-1]["process"]
+
+    def step(self):
+        """What the rig and the tests that have it do meanwhile."""
+        now = self.clock.now
+        for path, test in self.tests.items():
+            heard = test["began"] is None and trial_rig.said(path + ".answer")
+            if heard and "job" in heard:
+                test.update(began=round(now), hold=heard["hold"])
+                trial_rig.put(path + ".pid", "7")
+            if test["began"] is not None and now >= test["began"] + test["takes"] and not os.path.exists(path + ".done"):
+                trial_rig.put(path + ".done", "")
+        for rig in self.rigs:
+            if not self.hold and rig["process"].code is None and now >= self.free:
+                rig["had"] = [round(now), None]
+                self.hold = rig, trial_rig.once(rig["path"] + ".took", {"since": now}) and trial_rig.Hold(rig["path"], "j", 600, now)
+        if self.hold and (not self.hold[1] or self.hold[1].look(now)):
+            self.hold[0]["had"][1] = round(now)
+            self.hold[0]["process"].code, self.hold, self.free = 0, None, now + self.others
+
+    def had(self):
+        """When the series had the lock: [[from, to], ...]."""
+        return [rig["had"] for rig in self.rigs if rig["had"]]
 
     def when(self, seconds, *do):
         self.clock.at.setdefault(seconds, []).extend(do)
 
-    def job(self, name, asked, granted):
-        """A test the agent asks for, and when it gets the lock."""
-        path = os.path.join(self.line.box, name)
-        self.when(asked, lambda: trial_rig.put(path + ".asked", "0"))
-        if granted is not None:
-            self.when(granted, lambda: trial_rig.put(path + ".go", "{}"))
+    def asks(self, name, asked, takes, line=None):
+        """A test an agent asks for, and how long it runs."""
+        path = os.path.join((line or self.line).box, name)
+        self.tests[path] = {"began": None, "takes": takes, "hold": None}
+        self.when(asked, lambda: trial_rig.put(path + ".json", '{"command": "x"}'), lambda: trial_rig.put(path + ".asked", ""))
         return path
+
+    def began(self):
+        return [t["began"] for t in self.tests.values()]
 
     def ends(self, seconds):
         self.when(seconds, lambda: setattr(self.agent, "code", 0))
@@ -173,48 +212,143 @@ class Waiting(unittest.TestCase):
         return why, round(own), round(waited)
 
     def test_waiting_in_line_is_not_the_agents_own_time(self):
-        self.job("001", 100, 3100)  # 50 minutes in line, of a 15-minute limit
-        self.ends(3500)
-        self.assertEqual(self.follow(), ("", 500, 3000))
+        self.free = 700  # longer in line than its limit
+        self.asks("001", 100, 60)
+        self.ends(900)
+        self.assertEqual(self.follow(limit=400), ("", 300, 600))
 
     def test_an_agent_that_works_too_long_is_stopped_however_long_it_waited(self):
-        self.job("001", 100, 3100)
-        self.assertEqual(self.follow(), ("hung: stopped after 900 s of its own time", 900, 3000))
-        self.assertEqual([round(t) for t in self.ended], [3900])
+        self.free = 700
+        self.asks("001", 100, 60)
+        self.assertEqual(self.follow(limit=400), ("hung: stopped after 400 s of its own time", 400, 600))
+        self.assertEqual([round(t) for t in self.ended], [1000])
 
     def test_the_time_a_test_has_the_lock_is_the_agents_own(self):
-        self.job("001", 0, 10)
+        self.free = 11
+        self.asks("001", 1, 1000)
         self.assertEqual(self.follow(limit=60), ("hung: stopped after 60 s of its own time", 60, 10))
 
     def test_two_tests_in_line_at_once_are_one_wait(self):
-        self.job("001", 100, 300)
-        self.job("002", 200, 400)
-        self.ends(500)
-        self.assertEqual(self.follow(), ("", 200, 300))
+        self.free = 300
+        self.asks("001", 100, 10)
+        self.asks("002", 200, 10)
+        self.ends(400)
+        self.assertEqual(self.follow(), ("", 200, 200))
 
     def test_two_waits_add_up(self):
-        self.job("001", 100, 200)
-        self.job("002", 300, 500)
+        self.free, self.others = 200, 290
+        self.asks("001", 100, 10)
+        self.asks("002", 300, 10)
         self.ends(600)
         self.assertEqual(self.follow(), ("", 300, 300))
 
     def test_a_wait_past_the_longest_ends_and_the_agent_hears_why(self):
-        path = self.job("001", 100, None)
-        self.ends(8000)
-        self.assertEqual(self.follow(), ("", 800, 7200))
-        self.assertEqual(read(path + ".no"), "the test lock wasn't free within 2 h 00 min")
-        self.assertEqual(self.rigs["a-001"].code, -15)  # no longer in line
+        self.free = 1e9
+        path = self.asks("001", 100, 10)
+        self.ends(1500)
+        self.assertEqual(self.follow(), ("", 300, 1200))
+        self.assertEqual(trial_rig.said(path + ".answer"), {"no": "the test lock wasn't free within 20 min 00 s"})
+        self.assertEqual([r["process"].code for r in self.rigs], [-15])  # no longer in line
 
     def test_a_rig_run_that_ends_without_the_lock_ends_the_wait(self):
-        path = self.job("001", 100, None)
-        self.when(150, lambda: setattr(self.rigs["a-001"], "code", 1))
+        self.free = 1e9
+        path = self.asks("001", 100, 10)
+        self.when(150, lambda: setattr(self.rigs[0]["process"], "code", 1))
+        self.when(200, lambda: setattr(self, "free", 0))
+        self.asks("002", 250, 10)  # a later one gets in line again
         self.ends(300)
         self.assertEqual(self.follow(), ("", 250, 50))
-        self.assertIn("rig.sh ended without the lock (exit 1)", read(path + ".no"))
+        self.assertIn("rig.sh ended without the lock (exit 1)", trial_rig.said(path + ".answer")["no"])
+        self.assertEqual((self.tests[path]["began"], len(self.rigs)), (None, 2))
+        self.assertAlmostEqual(self.began()[1], 250, delta=1)
 
     def test_a_stopped_series_stops_its_agents(self):
         self.when(50, self.series.stopped.set)
         self.assertEqual(self.follow(), ("the series was stopped", 50, 0))
+
+    def test_tests_that_wait_together_share_one_hold(self):
+        self.free = 500
+        b = trial.Line(self.series, "b")
+        self.asks("001", 100, 60)
+        self.asks("001", 200, 90, b)
+        self.asks("002", 300, 30, b)
+        self.ends(700)
+        self.follow()
+        self.assertEqual((self.began(), self.had(), [r["asked"] for r in self.rigs]), ([500] * 3, [[500, 590]], [100]))
+
+    def test_a_later_test_joins_only_at_a_holds_start(self):
+        self.free, self.others = 100, 200
+        self.asks("001", 50, 200)
+        self.asks("002", 100 + trial_rig.JOIN_S - 1, 10)
+        self.asks("003", 100 + trial_rig.JOIN_S + 1, 10)
+        self.ends(600)
+        self.follow()
+        self.assertEqual((self.began(), self.had()), ([100, 219, 500], [[100, 300], [500, 510]]))
+        self.assertEqual([r["asked"] for r in self.rigs], [50, 221])  # it is in line at once, not when the first hold ends
+
+    def test_a_hold_is_never_longer_than_its_start_and_its_longest_test(self):
+        self.others = 50
+        for n in range(1, 15):
+            self.asks(f"{n:03d}", n * 20, 45)  # one is always running
+        self.ends(600)
+        self.follow()
+        self.assertNotIn(None, self.began())
+        self.assertLessEqual(max(b - a for a, b in self.had()), trial_rig.JOIN_S + 45 + 1)
+
+    def test_a_hold_ends_with_its_last_test_and_the_next_test_gets_in_line_again(self):
+        self.asks("001", 100, 10)
+        self.asks("002", 115, 10)
+        self.ends(200)
+        self.follow()
+        self.assertEqual(self.had(), [[100, 110], [115, 125]])
+
+    def test_nobody_stays_in_line_when_no_test_waits(self):
+        self.free = 400
+        gone = trial.Line(self.series, "b")
+        self.asks("001", 100, 10, gone)
+        self.asks("001", 150, 10)
+        self.when(200, gone.close)
+        self.when(300, self.line.close)
+        self.ends(500)
+        self.follow()
+        self.assertEqual((self.began(), self.had(), [r["process"].code for r in self.rigs]), ([None, None], [], [-15]))
+
+    def test_one_agents_end_leaves_the_others_in_line(self):
+        self.free = 400
+        gone = trial.Line(self.series, "b")
+        self.asks("001", 100, 10, gone)
+        self.asks("001", 150, 10)
+        self.when(200, gone.close)
+        self.ends(500)
+        self.follow()
+        self.assertEqual((self.began(), self.had()), ([None, 400], [[400, 410]]))
+        self.assertEqual([os.path.exists(p + ".left") for p in self.tests], [True, False])
+
+    def test_a_lock_that_comes_as_the_series_leaves_the_line_tells_nobody(self):
+        self.free = 400
+        path = self.asks("001", 100, 10)
+        self.when(200, lambda: trial_rig.once(self.rigs[0]["path"] + ".took", {}))  # just before terminate()
+        self.when(200, lambda: setattr(self, "free", 200))
+        self.ends(400)
+        self.follow()
+        self.assertEqual(self.had()[0], [200, 200])  # given back at once
+        self.assertEqual((len(self.rigs), self.tests[path]["hold"]), (2, "tests-002"))  # the next hold took the test
+
+    def test_the_first_answer_counts(self):
+        path = os.path.join(self.line.box, "001.answer")
+        gate, won = threading.Barrier(8), []
+
+        def answer(n):
+            gate.wait()
+            if trial_rig.once(path, {"n": n}):
+                won.append(n)
+        threads = [threading.Thread(target=answer, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual([trial_rig.said(path)["n"]], won)
+        self.assertEqual(os.listdir(self.line.box), ["001.answer"])
 
 
 class Money(unittest.TestCase):
@@ -259,13 +393,13 @@ class Sums(unittest.TestCase):
         self.assertEqual(trial.together([100, 50, 60], 2), 110)
 
     def test_the_sums(self):
-        row = {"held": 5.0}
+        holds = [{"tag": "tests-001", "held": 7.0}, {"tag": "tests-002", "held": 3.0}, {"tag": "tests-003", "held": None}]
         a = {"seconds": 100, "score_seconds": 20, "waited": 300, "score_waited": 30, "usd": 0.5, "ran": True, "passed": True,
-             "locked": [row, row, {"held": None}]}
+             "locked": [{"hold": "tests-001"}, {"hold": "tests-001"}, {"hold": None}]}
         b = {"name": "b", "ran": False, "why": "not started"}
-        s = trial.summary([a, b], 460, 1)
-        self.assertEqual((s["held"], s["locked_runs"], s["waited"], s["held_throughout"], s["ran"], s["scored"]),
-                         (10.0, 2, 330, 120, 1, 1))
+        s = trial.summary([a, b], 460, 1, holds)
+        self.assertEqual((s["held"], s["tests"], s["holds"], s["waited"], s["held_throughout"], s["ran"], s["scored"]),
+                         (10.0, 2, holds, 330, 120, 1, 1))
 
 
 class Reading(unittest.TestCase):
@@ -316,15 +450,15 @@ if re.search(r"check_\\w+|ssh", command):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def ask(self, command, answer=".go", **more):
-        """The hook's answer. The lock comes (or .no does) the third time it looks for it."""
+    def ask(self, command, answer={"job": "j-1", "hold": "tests-001"}, **more):  # noqa: B006
+        """The hook's answer. The lock comes (or a no does) the third time it looks for it."""
         looks = []
 
         def sleep(_seconds):
             looks.append(1)
             asked = sorted(f for f in os.listdir(self.box) if f.endswith(".asked"))
             if len(looks) == 3 and answer:
-                trial_rig.put(os.path.join(self.box, asked[-1][:-len(".asked")] + answer), '{"job": "j-1", "since": 1}')
+                trial_rig.once(os.path.join(self.box, asked[-1][:-len(".asked")] + ".answer"), answer)
         r = trial_rig.hook(self.box, {"tool_name": "Bash", "cwd": self.box, "tool_input": dict({"command": command}, **more)}, sleep)
         self.looks = len(looks)
         return r and r["hookSpecificOutput"]
@@ -347,15 +481,14 @@ if re.search(r"check_\\w+|ssh", command):
         self.assertIn("RIG_JOB", self.ask("./check_x  # rig:ask-owner they said so")["updatedInput"]["command"])
 
     def test_a_lock_that_never_comes(self):
-        r = self.ask("./check_x", answer=".no")
-        self.assertEqual(r["permissionDecision"], "deny")
-        self.assertTrue(r["permissionDecisionReason"].startswith("This command didn't run: "))
+        r = self.ask("./check_x", answer={"no": "why"})
+        self.assertEqual((r["permissionDecision"], r["permissionDecisionReason"]), ("deny", "This command didn't run: why"))
 
     def test_a_series_that_is_gone_gives_no_lock(self):
         gone = subprocess.Popen(["true"])
         gone.wait()
         trial_rig.put(os.path.join(os.path.dirname(self.box), "runner"), str(gone.pid))
-        self.assertIn("the series has ended", self.ask("./check_x", answer="")["permissionDecisionReason"])
+        self.assertIn("the series has ended", self.ask("./check_x", answer=None)["permissionDecisionReason"])
 
     def test_a_hook_that_breaks_lets_nothing_run(self):
         r = subprocess.run([sys.executable, trial_rig.__file__, "hook", self.box], input="no json", capture_output=True, text=True)
@@ -441,18 +574,29 @@ class WholeSeries(unittest.TestCase):
         self.assertEqual([a[0] for a in self.answers("a")], [0] * 6, self.answers("a"))
         r = self.result("a")
         self.assertEqual((r["passed"], r["usd"], [x["tag"] for x in r["locked"]]), (True, 0.25, ["a-001", "a-002", "a.score-001"]))
-        self.assertTrue(all(x["held"] is not None and x["verdict"] == "RIG_CLEAN" for x in r["locked"]), r["locked"])
+        s = json.loads(read(os.path.join(self.out, "series.json")))
+        self.assertEqual([x["hold"] for x in r["locked"]], [h["tag"] for h in s["holds"]])
+        self.assertTrue(all(h["held"] is not None and h["verdict"] == "RIG_CLEAN" for h in s["holds"]), s)
         self.assertEqual(read(os.path.join(self.out, "a", "score.txt")).split(), [os.path.join(self.out, "a"), "scored"])
-        self.assertIn("in 3 runs", self.said)
+        self.assertIn("it held the lock 3 times, for ", self.said)
         self.assertIn("From start to finish it would have held it for about", self.said)
 
-    def test_two_agents_tests_never_run_at_once(self):
-        mark = os.path.join(self.dir, "at-work")
-        test = f"pytest() {{ mkdir {mark} && {HELD} && sleep 0.05; r=$?; rmdir {mark}; return $r; }}; pytest"
-        agents = [{"name": n, "prompt": self.commands(test, test, test)} for n in ("a", "b", "c")]
-        self.assertEqual(self.start(agents), 0, self.said)
-        for n in ("a", "b", "c"):
-            self.assertEqual([a[0] for a in self.answers(n)], [0] * 3, self.answers(n))
+    def test_agents_that_wait_together_run_their_tests_side_by_side_in_one_hold(self):
+        names = ("a", "b", "c")
+        # each test passes only when all three are at work, with the lock held for them from its start to its end
+        meet = " && ".join(f"until test -e {self.dir}/at-{n}; do sleep 0.02; done" for n in names)
+        agents = [{"name": n, "prompt": self.commands(f"pytest() {{ {HELD} && touch {self.dir}/at-{n} && {meet} && {HELD}; }}; pytest")}
+                  for n in names]
+        with open(os.path.join(self.dir, "root", ".rig.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # another session's run
+            series = threading.Thread(target=self.start, args=(agents,))
+            series.start()
+            until(lambda: len(glob.glob(os.path.join(self.dir, "work-*", "line", "*", "001.asked"))) == 3)
+            self.assertEqual(glob.glob(os.path.join(self.dir, "at-*")), [])
+        series.join()
+        self.assertEqual([self.answers(n)[0][0] for n in names], [0] * 3, self.said)
+        s = json.loads(read(os.path.join(self.out, "series.json")))
+        self.assertEqual(([h["tag"] for h in s["holds"]], s["tests"]), (["tests-001"], 3))
 
     def test_a_command_ends_as_it_would_have_without_the_lock(self):
         code = self.start([{"name": "a", "prompt": self.commands(
@@ -501,6 +645,14 @@ class WholeSeries(unittest.TestCase):
         self.assertEqual(self.start([{"name": "a", "prompt": "[]"}]), 2)
         self.assertIn("has results of a already", self.said)
 
+    def test_another_part_of_a_series_keeps_the_first_parts_logs(self):
+        agents = [{"name": n, "prompt": self.commands("pytest() { true; }; pytest")} for n in ("a", "b")]
+        for n in ("a", "b"):
+            self.assertEqual(self.start(agents, "--only", n), 0, self.said)
+        self.assertEqual([self.result(n)["locked"][0]["hold"] for n in ("a", "b")], ["tests-001", "tests-002"])
+        self.assertEqual(sorted(f for f in os.listdir(os.path.join(self.out, "rig")) if f.endswith(".rig.log")),
+                         ["tests-001.rig.log", "tests-002.rig.log"])
+
     def test_an_agent_that_fails_is_a_failure(self):
         script(os.path.join(self.dir, "bin", "claude"), "#!/bin/sh\necho no >&2; exit 1\n")
         self.assertEqual(self.start([{"name": "a", "prompt": "[]"}]), 1)
@@ -514,14 +666,22 @@ class Holding(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir, self.path = tmp.name, os.path.join(tmp.name, "001")
+        self.dir, self.ticket, self.path = tmp.name, os.path.join(tmp.name, "tests-001"), os.path.join(tmp.name, "a", "001")
+        os.makedirs(os.path.dirname(self.path))
+        self.ask()
+
+    def ask(self):
+        """Back to the start: a test waits, and nobody has the lock."""
+        for f in glob.glob(self.ticket + ".*") + glob.glob(self.path + ".*"):
+            os.remove(f)
+        trial_rig.put(self.path + ".asked", "")
 
     def hold(self, seconds=60):
-        p = subprocess.Popen([sys.executable, trial_rig.__file__, "hold", self.path, str(seconds)],
+        p = subprocess.Popen([sys.executable, trial_rig.__file__, "hold", self.ticket, str(seconds)],
                              env=dict(os.environ, RIG_ROOT=self.dir, RIG_JOB="j-1"))
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        until(lambda: os.path.exists(self.path + ".go"))
+        until(lambda: os.path.exists(self.path + ".answer"))
         return p
 
     def shell(self, command):
@@ -536,13 +696,14 @@ class Holding(unittest.TestCase):
             with self.subTest(job), open(os.path.join(self.dir, "RIG_BUSY"), "w") as f:
                 f.write(time.strftime("me a-001 since %Y-%m-%d %H:%M:%S rigpid=7 ", time.localtime(1782000000)) + f"job={job} pid=8 pidstart=9\n")
                 f.flush()
+                self.ask()
                 began = time.time()
                 trial_rig.put(self.path + ".done", "")
                 with mock.patch.dict(os.environ, RIG_ROOT=self.dir, RIG_JOB="j-1"):
-                    trial_rig.hold(self.path, 60, Clock())
-                said = json.loads(read(self.path + ".go"))
-                self.assertEqual(said["job"], "j-1")
-                self.assertTrue(said["since"] == since if since else said["since"] >= began, said)
+                    trial_rig.hold(self.ticket, 60, Clock())
+                self.assertEqual(trial_rig.said(self.path + ".answer"), {"job": "j-1", "hold": "tests-001"})
+                said = trial_rig.said(self.ticket + ".took")["since"]
+                self.assertTrue(said == since if since else said >= began, said)
 
     def test_a_test_left_in_the_background_keeps_the_lock_until_it_ends(self):
         gate = os.path.join(self.dir, "gate")
@@ -560,11 +721,45 @@ class Holding(unittest.TestCase):
         self.assertEqual(hold.wait(20), 0)
         os.kill(int(shell.communicate()[0]), signal.SIGKILL)
 
+    def test_a_series_that_has_left_the_line_gets_no_lock(self):
+        trial_rig.once(self.ticket + ".took", {})
+        with mock.patch.dict(os.environ, RIG_ROOT=self.dir):
+            trial_rig.hold(self.ticket, 60, None)  # it looks at no clock: it is over at once
+        self.assertIsNone(trial_rig.said(self.path + ".answer"))
+
+    def test_what_an_ended_agent_left_in_the_background_keeps_the_lock_a_short_time(self):
+        clock, seconds = Clock(), 600
+        trial_rig.put(self.path + ".pid", "7")
+        trial_rig.put(self.path + ".done", "")
+        for left in (None, 100, 0):  # when the agent ends
+            with self.subTest(left), mock.patch.object(trial_rig, "group_alive", lambda pid: True):
+                turn = trial_rig.Turn(self.path, 0)
+                if left is not None:
+                    clock.at[left] = [lambda: trial_rig.put(self.path + ".left", "")]
+                clock.now = 0
+                while not turn.over(clock.now, seconds):
+                    clock.sleep(1)
+                self.assertEqual(clock.now, {None: seconds, 100: 100, 0: trial_rig.AFTER_S}[left])
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self.path + ".left")
+
+    def test_a_hold_lasts_until_the_last_of_its_tests_has_ended(self):
+        other = os.path.join(self.dir, "b", "001")
+        os.makedirs(os.path.dirname(other))
+        trial_rig.put(other + ".asked", "")
+        hold, shell = self.hold(), self.shell("sleep 100")
+        until(lambda: trial_rig.said(other + ".answer"))
+        trial_rig.put(other + ".done", "")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            hold.wait(0.5)
+        os.killpg(shell.pid, signal.SIGKILL)
+        shell.wait(20)
+        self.assertEqual(hold.wait(20), 0)
+
     def test_a_killed_or_replaced_shell_gives_the_lock_back(self):
         for command, kill in (("sleep 100", True), ("exec sleep 0.2", False), ("exit 3", False)):
             with self.subTest(command):
-                for f in os.listdir(self.dir):
-                    os.remove(os.path.join(self.dir, f))
+                self.ask()
                 hold, shell = self.hold(), self.shell(command)
                 until(lambda: os.path.exists(self.path + ".pid"))
                 if kill:
@@ -575,7 +770,7 @@ class Holding(unittest.TestCase):
     def test_a_command_that_never_starts_gives_the_lock_back_and_cannot_start_later(self):
         clock = Clock()
         with mock.patch.dict(os.environ, RIG_ROOT=self.dir):
-            trial_rig.hold(self.path, 600, clock)
+            trial_rig.hold(self.ticket, 600, clock)
         self.assertEqual(round(clock.now), trial_rig.START_S)
         shell = self.shell("echo ran")
         self.assertEqual((shell.communicate()[0], shell.returncode), ("", 75))
@@ -604,11 +799,31 @@ class Holding(unittest.TestCase):
         env.pop("RIG_JOB", None)
         with mock.patch.object(trial, "RIG", rig), mock.patch.dict(os.environ, env, clear=True):
             series = trial.Series(os.path.join(self.dir, "out"))
-            r = {"why": ""}
-            rows = series.score({"name": "a", "score": HELD, "score_limit": 30, "score_lock": True, "env": {}}, self.dir, self.dir, r)
-        self.assertTrue(r["passed"], (r, rows))  # the lock was held, by the job the command carried
-        self.assertTrue(rows[0]["held"] >= 2 and r["score_waited"] >= 2, (r, rows))  # rig.py first looks at the machine for 2 s
-        self.assertRegex(rows[0]["verdict"], "^RIG_C")
+            r, s = {"why": ""}, {"why": ""}
+            os.makedirs(os.path.join(self.dir, "b"))
+            both = [threading.Thread(target=series.score, args=(
+                {"name": n, "score": f"{HELD} && sleep 1", "score_limit": 30, "score_lock": True, "env": {}}, self.dir,
+                os.path.join(self.dir, n), x)) for n, x in (("a", r), ("b", s))]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join()
+            holds = series.place.close()
+            # in line behind somebody else's run, and out of it again
+            with open(os.path.join(self.dir, ".rig.lock"), "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                line = trial.Line(series, "c")
+                trial_rig.put(trial_rig.new_job(line.box, {"command": "x"}) + ".asked", "")
+                line.look(0)
+                left = series.place.holds[-1]["rig"]
+                until(lambda: "waiting..." in read(os.path.join(series.logs, "tests-002.out")))
+                line.close()
+                series.place.look()
+                self.assertEqual(left.wait(20), -signal.SIGTERM)
+        self.assertTrue(r["passed"] and s["passed"], (r, s))  # the lock was held, by the job each command carried
+        self.assertEqual([h["tag"] for h in holds], ["tests-001"])
+        self.assertTrue(holds[0]["held"] >= 3 and r["score_waited"] >= 2, (r, holds))  # rig.py first looks at the machine for 2 s
+        self.assertRegex(holds[0]["verdict"], "^RIG_C")
 
 
 class Usage(unittest.TestCase):

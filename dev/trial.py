@@ -5,13 +5,17 @@
                  [--max-wait MINUTES] [--hold-rig]
 
 The series itself takes no lock, so start it without `rig.sh run`. Each test, build or run like CI's, whether an agent
-starts it or the scoring does, waits in line for the lock (`~/sleap-bench/rig.sh run`) and gives it back when it ends:
-dev/trial_rig.py says how, and what counts as one. A series that held the lock from start to finish kept it while its
-agents were thinking (27 and 28 December 2026: one held it for 70 minutes).
+starts it or the scoring does, waits in line for the lock (`~/sleap-bench/rig.sh run`): dev/trial_rig.py says how, and what
+counts as one. A series that held the lock from start to finish kept it while its agents were thinking (27 and 28 December
+2026: one held it for 70 minutes).
 
-This shortens the hold only when agents think more than they test. Their tests no longer run side by side, and before each
-rig.py waits, with the lock in hand, for the machine to be quiet (2 to 36 s, 10 on average, on 28 December). Three agents that
-hardly thought held it for 129 s in 8 runs, where one hold would have been about 39 s. The last lines give both figures.
+The series has one place in line. When it gets the lock, all of its tests that wait then run side by side, those that come in
+the next two minutes join them, and the lock goes back when they have ended. So a hold lasts at most two minutes longer than
+its longest test, and no other session's run is ever beside them.
+
+Each hold begins with rig.py waiting, with the lock in hand, for the machine to be quiet (2 to 36 s, 10 on average, on 28
+December). Agents that hardly think may hold the lock no shorter this way than from start to finish. The last lines give both
+figures.
 
 SERIES.json is {"defaults": {...}, "agents": [{...}, ...]}. An agent has the defaults' values and its own:
     name          its folder's name in DIR; letters, digits, _, . and -
@@ -28,7 +32,7 @@ SERIES.json is {"defaults": {...}, "agents": [{...}, ...]}. An agent has the def
     score_limit   seconds for that command, 600 when not given; waiting in line doesn't count
     score_lock    true or false: whether scoring takes the lock, where the command doesn't show it
 
-DIR/<name>/ gets prompt.txt, events.jsonl, answer.md, err.txt, score.txt and result.json, DIR/rig/ each locked run's log,
+DIR/<name>/ gets prompt.txt, events.jsonl, answer.md, err.txt, score.txt and result.json, DIR/rig/ each hold's log,
 and DIR/series.json the sums. An agent that has a result.json there is never run over. The agents' folders stay under
 $TMPDIR, named in result.json.
 
@@ -50,7 +54,7 @@ test is known as the job's by RIG_JOB alone, which macOS hides for its own progr
 else's (four busy `yes` gave RIG_CONTAMINATED, four busy Pythons RIG_CLEAN).
 --stop-at starts no agent whose budget, with what is spent and what the running ones may still spend, passes that sum.
 
-Ask agents for few test runs, several tests in one command: each waits in line by itself. Prints a line per agent, then
+Ask agents for few test runs, several tests in one command: each command waits in line. Prints a line per agent, then
 how long the series took, how long it held the lock, and about how long it would have held it from start to finish. Exit 0
 when every agent ran to its end and was scored, whatever the score; 1 when one didn't; 2 on a usage error. Needs a
 signed-in `claude`. On a machine without the lock nothing waits."""
@@ -58,6 +62,7 @@ import argparse
 import contextlib
 import copy
 import heapq
+import itertools
 import json
 import os
 import re
@@ -167,64 +172,104 @@ class Line:
     """One agent's tests in line for the lock, and how long it has waited."""
 
     def __init__(self, series, name):
-        self.series, self.name, self.runs = series, name, {}
+        self.series, self.name, self.runs = series, name, {}  # runs: a row for each test, by its path in the mailbox
         self.box = os.path.join(series.box, name)
         os.makedirs(self.box)
         self.total, self.since = 0.0, None  # seconds waited so far, and when the present wait began
 
     def look(self, now):
-        """Queue what the agent has asked for since the last look; returns the seconds it has waited in all."""
-        for file in sorted(os.listdir(self.box)):
-            path = os.path.join(self.box, file[:-len(".asked")])
-            if file.endswith(".asked") and path not in self.runs:
-                tag = f"{self.name}-{os.path.basename(path)}"
-                self.runs[path] = {"tag": tag, "asked": now, "waited": None, "gave_up": None,
-                                   "rig": self.series.queue(tag, path)}
+        """See what the agent has asked for and what it was told since the last look; returns the seconds it has waited."""
+        self.new(now)
+        self.series.place.look()
         waiting = False
         for path, run in self.runs.items():
             if run["waited"] is not None or run["gave_up"]:
                 continue
-            if os.path.exists(path + ".go"):
-                run["waited"] = now - run["asked"]
-            elif run["rig"].poll() is not None:
-                self.give_up(path, run, f"rig.sh ended without the lock (exit {run['rig'].poll()})")
-            elif now - run["asked"] > self.series.max_wait:
-                self.give_up(path, run, f"the test lock wasn't free within {minutes(self.series.max_wait)}")
-            else:
+            if now - run["asked"] > self.series.max_wait:
+                trial_rig.once(path + ".answer", {"no": f"the test lock wasn't free within {minutes(self.series.max_wait)}"})
+            said = trial_rig.said(path + ".answer")
+            if said is None:
                 waiting = True
+            elif "no" in said:
+                run["gave_up"] = said["no"]
+            else:
+                run.update(waited=now - run["asked"], hold=said["hold"])
         if waiting and self.since is None:
             self.since = now
         elif not waiting and self.since is not None:
             self.total, self.since = self.total + now - self.since, None
         return self.total + (now - self.since if self.since is not None else 0)
 
-    def give_up(self, path, run, why):
-        run["gave_up"] = why
-        if run["rig"].poll() is None:
-            run["rig"].terminate()
-        trial_rig.put(path + ".no", why)
+    def new(self, now):
+        for file in sorted(os.listdir(self.box)):
+            path = os.path.join(self.box, file[:-len(".asked")])
+            if file.endswith(".asked") and path not in self.runs:
+                self.runs[path] = {"tag": f"{self.name}-{os.path.basename(path)}", "asked": now, "waited": None, "hold": None,
+                                   "gave_up": None}
 
     def close(self):
-        """The agent has ended: end what it left behind. Returns a row for each run it asked for."""
+        """The agent has ended: end what it left behind, and wait for nothing more. Returns a row for each test."""
+        self.look(self.series.clock.monotonic())
         rows = []
         for path, run in self.runs.items():
-            if run["waited"] is None and not run["gave_up"] and not os.path.exists(path + ".go"):
-                self.give_up(path, run, "the agent had ended")
-                run["gave_up"] = None  # nobody waited for it any more
+            trial_rig.once(path + ".answer", {"no": "the agent had ended"})  # nobody waits for it any more
             stop_test(path)
-            try:
-                run["rig"].wait(30)
-            except subprocess.TimeoutExpired:
-                run["rig"].terminate()
-            held, verdict = None, "not run"
-            log = os.path.join(self.series.logs, run["tag"] + ".rig.log")
-            if os.path.exists(path + ".go") and os.path.exists(log):
-                with open(path + ".go", encoding="utf-8") as f, open(log, encoding="utf-8") as g:
-                    held, verdict = read_log(g.read(), json.load(f)["since"])
+            trial_rig.put(path + ".left", "")
             with open(path + ".json", encoding="utf-8") as f:
-                command = json.load(f)["command"]
-            rows.append({"tag": run["tag"], "command": command, "waited": run["waited"], "held": held, "verdict": verdict,
-                         "gave_up": run["gave_up"]})
+                rows.append({"tag": run["tag"], "command": json.load(f)["command"], "waited": run["waited"], "hold": run["hold"],
+                             "gave_up": run["gave_up"]})
+        return rows
+
+
+class Place:
+    """The series' one place in line for the lock, for all of its tests that wait. What a hold does with it is
+    trial_rig.Hold's; whether the series is in line is decided here, under one guard, whichever agent looks."""
+
+    def __init__(self, series):
+        self.series, self.guard, self.holds = series, threading.Lock(), []
+
+    def look(self):
+        """Be in line while a test waits that the present hold no longer takes, and not otherwise."""
+        with self.guard:
+            last = self.holds[-1] if self.holds else None
+            # in this order: a hold writes .took first, answers nobody after .full, and ends last
+            ended = last is None or last["rig"].poll() is not None
+            took = last is None or os.path.exists(last["path"] + ".took")
+            full = ended or os.path.exists(last["path"] + ".full")
+            waiting = trial_rig.waiting(self.series.box)
+            if ended and not took:
+                trial_rig.once(last["path"] + ".took", {})
+                for path in waiting:
+                    trial_rig.once(path + ".answer", {"no": f"rig.sh ended without the lock (exit {last['rig'].poll()})"})
+            elif waiting and full:
+                tag = next(t for t in (f"tests-{n:03d}" for n in itertools.count(len(self.holds) + 1))
+                           if not os.path.exists(os.path.join(self.series.logs, t + ".out")))
+                path = os.path.join(self.series.box, tag)
+                self.holds.append({"tag": tag, "path": path, "rig": self.series.queue(tag, path)})
+            elif not waiting and not took:
+                self.leave(last)
+
+    def leave(self, hold):
+        """Get out of line, unless the lock has just come."""
+        if trial_rig.once(hold["path"] + ".took", {}):
+            hold["rig"].terminate()
+
+    def close(self):
+        """The series is over: get out of line. Returns a row for each time it had the lock."""
+        rows = []
+        for hold in self.holds:
+            self.leave(hold)
+            try:
+                hold["rig"].wait(2 * trial_rig.AFTER_S)
+            except subprocess.TimeoutExpired:
+                hold["rig"].terminate()
+                hold["rig"].wait()
+            since = trial_rig.said(hold["path"] + ".took").get("since")
+            log = os.path.join(self.series.logs, hold["tag"] + ".rig.log")
+            if since is not None and os.path.exists(log):
+                with open(log, encoding="utf-8") as f:
+                    held, verdict = read_log(f.read(), since)
+                rows.append({"tag": hold["tag"], "held": held, "verdict": verdict})
         return rows
 
 
@@ -256,9 +301,10 @@ class Series:
         # a copy: the checkout can change while the agents run, and their sandbox may not read it
         self.helper = shutil.copy(trial_rig.__file__, os.path.join(self.box, "trial_rig.py"))
         self.money, self.spent, self.aside = threading.Lock(), 0.0, 0.0
+        self.place = Place(self)
 
     def queue(self, tag, path):
-        """Get in line for the lock, for one command."""
+        """Get in line for the lock."""
         env = {k: v for k, v in os.environ.items() if k != "RIG_JOB"}
         with open(os.path.join(self.logs, tag + ".out"), "w") as f:
             return self.popen([RIG, "run", "--log-dir", self.logs, self.owner, tag, "--", sys.executable, self.helper, "hold",
@@ -382,14 +428,11 @@ class Series:
         if lock and self.locks:
             path = trial_rig.new_job(line.box, {"command": command})
             trial_rig.put(path + ".asked", "")
-            while not os.path.exists(path + ".go") and not os.path.exists(path + ".no") and not self.stopped.is_set():
+            while not trial_rig.said(path + ".answer") and not self.stopped.is_set():
                 self.clock.sleep(POLL)
                 r["score_waited"] = line.look(self.clock.monotonic())
-            if os.path.exists(path + ".go"):
-                with open(path + ".go", encoding="utf-8") as f:
-                    command = trial_rig.wrapped(command, path, json.load(f)["job"])
-            else:
-                command = None
+            heard = trial_rig.said(path + ".answer") or {}
+            command = trial_rig.wrapped(command, path, heard["job"]) if "job" in heard else None
         why = "" if command else "the series was stopped"
         if command:
             env = dict(os.environ, **{k: str(v) for k, v in agent["env"].items()}, TRIAL_OUT=out)
@@ -418,14 +461,14 @@ class Series:
         return costs.session_cost(path)["total"] if path else 0.0
 
 
-def summary(results, took, jobs):
-    """The series' sums."""
+def summary(results, took, jobs, holds):
+    """The series' sums. holds is what Place.close returned."""
     ran = [r for r in results if "seconds" in r]
     rows = [x for r in ran for x in r["locked"]]
     return {"agents": len(results), "ran": sum(r["ran"] for r in results),
             "scored": sum(r.get("passed") is not None for r in results), "passed": sum(bool(r.get("passed")) for r in results),
-            "usd": sum(r["usd"] for r in ran), "seconds": took, "locked_runs": sum(x["held"] is not None for x in rows),
-            "held": sum(x["held"] or 0 for x in rows), "waited": sum(r["waited"] + r["score_waited"] for r in ran),
+            "usd": sum(r["usd"] for r in ran), "seconds": took, "holds": holds, "tests": sum(x["hold"] is not None for x in rows),
+            "held": sum(x["held"] or 0 for x in holds), "waited": sum(r["waited"] + r["score_waited"] for r in ran),
             # the same agents under one lock: nobody waits in line, and their tests run side by side as they come
             "held_throughout": together([r["seconds"] + r["score_seconds"] for r in ran], jobs) if ran else 0.0}
 
@@ -436,7 +479,7 @@ def line_of(r):
     score = {None: "not scored", True: "passed", False: "didn't pass"}[r["passed"]]
     return (f"{r['name']}: {score}, {minutes(r['seconds'] + r['score_seconds'])} of its own, "
             f"{minutes(r['waited'] + r['score_waited'])} in line, ${r['usd']:.2f}, "
-            f"{sum(x['held'] is not None for x in r['locked'])} runs under the lock" + (f"; FAIL: {r['why']}" if r["why"] else ""))
+            f"{sum(x['hold'] is not None for x in r['locked'])} tests under the lock" + (f"; FAIL: {r['why']}" if r["why"] else ""))
 
 
 def main(argv=None):
@@ -474,7 +517,7 @@ def main(argv=None):
     series = Series(a.out, a.owner, a.max_wait * 60, a.stop_at, whole=a.hold_rig)
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: series.stopped.set())
-    print("the whole series holds the test lock" if a.hold_rig else "each test waits for the lock by itself" if series.locks
+    print("the whole series holds the test lock" if a.hold_rig else "its tests wait for the lock, and share it" if series.locks
           else f"this machine has no test lock ({RIG}): nothing waits", flush=True)
     began = time.monotonic()
     results = []
@@ -482,13 +525,13 @@ def main(argv=None):
         for r in pool.map(series.agent, agents):
             results.append(r)
             print(line_of(r), flush=True)
-    s = summary(results, time.monotonic() - began, a.jobs)
+    s = summary(results, time.monotonic() - began, a.jobs, series.place.close())
     with open(os.path.join(a.out, "series.json"), "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1)
     print(f"{s['ran']} of {s['agents']} agents ran to their end, {s['passed']} of {s['scored']} scored passed; ${s['usd']:.2f}")
     print(f"the series took {minutes(s['seconds'])}" + ("" if a.hold_rig or not series.locks else (
-        f"; it held the lock for {minutes(s['held'])} in {s['locked_runs']} runs, and its agents waited {minutes(s['waited'])} "
-        f"in line. From start to finish it would have held it for about {minutes(s['held_throughout'])}")))
+        f"; it held the lock {len(s['holds'])} times, for {minutes(s['held'])} in all, for {s['tests']} tests, and its agents "
+        f"waited {minutes(s['waited'])} in line. From start to finish it would have held it for about {minutes(s['held_throughout'])}")))
     print(f"files: {a.out}; the agents' folders: {series.tmp}")
     return 0 if s["ran"] == s["agents"] else 1
 

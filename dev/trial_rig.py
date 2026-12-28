@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The agents' side of dev/trial.py: each test an agent starts takes the machine's test lock (`rig.sh run`) by itself.
+"""The agents' side of dev/trial.py: the tests agents start wait for the machine's test lock (`rig.sh run`), and those of one
+series that wait at the same time share it.
 
 dev/trial.py copies this file into the series' mailbox, a folder outside the agents' own, and starts it from there:
 
@@ -7,18 +8,24 @@ dev/trial.py copies this file into the series' mailbox, a folder outside the age
                                      asks for the lock, and answers when it has it: the command starts only then, in the
                                      agent's own shell, with a line before it and one after it. Any other command goes on
                                      at once, as it is.
-    trial_rig.py hold JOB SECONDS    What `rig.sh run` runs, started by dev/trial.py: says that the lock is there, and keeps
-                                     it until the command has ended, or its shell is gone.
+    trial_rig.py hold HOLD SECONDS   What `rig.sh run` runs, started by dev/trial.py: tells every test of the series that waits
+                                     that the lock is there, and keeps it until they have ended, or their shells are gone.
+                                     A test that comes later joins them, but only in the first JOIN_S seconds: a hold is never
+                                     longer than that and its longest test, so other sessions don't wait behind a chain.
 
 The agent doesn't notice the wait: the command's own time limit, and what Claude Code does when it runs over it (it goes
 on in the background), start with the command. Claude Code runs the Bash calls of one message one after another, each
 after its own hook, so one that waits never keeps the lock from the one before it (2.1.357, 28 December 2026).
 
 An agent in Claude Code's sandbox can't take the lock itself: rig.py writes beside itself and starts `ps`, and the
-sandbox allows neither. Hooks run outside it. JOB is a path in the mailbox, with files beside it:
-    JOB.json   the command, from the hook                            JOB.asked  the hook waits for the lock
-    JOB.go     hold: the lock is there, since when, for which job    JOB.no     dev/trial.py: it won't come, and why
-    JOB.pid    the command's shell                                   JOB.done   the command has ended
+sandbox allows neither. Hooks run outside it. JOB is a path in an agent's folder in the mailbox, with files beside it:
+    JOB.json   the command, from the hook                            JOB.asked   the hook waits for the lock
+    JOB.answer the lock is there and in which hold (from `hold`),    JOB.pid     the command's shell
+               or it won't come, and why; the first answer counts    JOB.done    the command has ended
+                                                                     JOB.left    dev/trial.py: its agent has ended
+HOLD is a path in the mailbox itself:
+    HOLD.took  the lock is there, and since when; written first by   HOLD.full   it takes no more tests
+               dev/trial.py, it means that nobody waits any more
 
 What counts as a test is the owner's rule, so the judge is the owner's own hook (~/.claude/hooks/rig-lock-check.py),
 asked about each command with any `# rig: skip` taken out. MORE names what it can't see: scripts that put the command
@@ -30,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 JUDGE = os.environ.get("TRIAL_JUDGE") or os.path.expanduser("~/.claude/hooks/rig-lock-check.py")
@@ -41,6 +49,8 @@ MORE = re.compile(START + r"(?:[^\s\"';&|]*/)?(?:(?:ci-local|trial-merge)\.sh\b|
                   r"fuzz\.py[\"']?\s+(?:explore|check)\b|rig\.(?:sh|py)[\"']?\s+run\b)", re.M)
 TESTS = re.compile(START + r"(?:-m\s+)?(?:[^\s\"';&|]*/)?(?:pytest|py\.test|unittest|make|cargo|(?:npm|yarn|pnpm)\s+(?:run\s+)?test|"
                    r"(?:node\s+(?:--\S+\s+)*(?:\S*/)?)?test[-_][\w.-]+\.(?:py|mjs|js|sh))\b", re.M)
+JOIN_S = 120  # how long after its start a hold still takes tests that come later
+AFTER_S = 30  # how long what a test left in the background may keep the lock once its agent has ended
 START_S = 60  # how long the lock waits for a command that has it to start (the agent's permissions may refuse it)
 POLL = 0.1
 
@@ -62,10 +72,10 @@ def judge(call):
         try:
             r = subprocess.run([sys.executable, "-I", JUDGE], input=json.dumps(asked), capture_output=True, text=True,
                                timeout=30)
-            said = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
+            ruling = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
             if r.returncode == 0:
-                why = str(said.get("permissionDecisionReason") or "")
-                if said.get("permissionDecision") not in ("deny", "ask"):
+                why = str(ruling.get("permissionDecisionReason") or "")
+                if ruling.get("permissionDecision") not in ("deny", "ask"):
                     return None, ""
                 # another machine's lock isn't this one's to take: the agent hears what any session would
                 return ("deny", why) if why.startswith("The rig lock on") else ("lock", "")
@@ -76,9 +86,33 @@ def judge(call):
 
 def put(path, text):
     """Write a file so that whoever waits for it never sees half of it."""
-    with open(path + ".part", "w", encoding="utf-8") as f:
+    part = f"{path}.{os.getpid()}-{threading.get_ident()}"
+    with open(part, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(path + ".part", path)
+    os.replace(part, path)
+
+
+def once(path, data):
+    """Write a JSON file that is written only once, and never seen half-written: False when somebody else was first."""
+    part = f"{path}.{os.getpid()}-{threading.get_ident()}"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    try:
+        os.link(part, path)
+    except FileExistsError:
+        return False
+    finally:
+        os.remove(part)
+    return True
+
+
+def said(path):
+    """What a file of `once` says, or None while there is none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
 
 
 def new_job(folder, job):
@@ -122,16 +156,15 @@ def hook(folder, call=None, sleep=time.sleep):
         put(path + ".asked", "")
         with open(os.path.join(os.path.dirname(folder), "runner"), encoding="utf-8") as f:
             runner = int(f.read())
-        while not os.path.exists(path + ".go") and not os.path.exists(path + ".no"):
+        while not said(path + ".answer"):
             if not alive(runner):
-                put(path + ".no", "the series has ended")
+                once(path + ".answer", {"no": "the series has ended"})
             sleep(POLL)
-        if os.path.exists(path + ".go"):
-            with open(path + ".go", encoding="utf-8") as f:
-                answer["updatedInput"] = dict(given, command=wrapped(given["command"], path, json.load(f)["job"]))
+        heard = said(path + ".answer")
+        if "no" not in heard:
+            answer["updatedInput"] = dict(given, command=wrapped(given["command"], path, heard["job"]))
             return {"hookSpecificOutput": answer}
-        with open(path + ".no", encoding="utf-8") as f:
-            why = "This command didn't run: " + f.read()
+        why = "This command didn't run: " + heard["no"]
     answer.update(permissionDecision="deny", permissionDecisionReason=why)
     return {"hookSpecificOutput": answer}
 
@@ -171,9 +204,59 @@ def shell_of(path):
         return None
 
 
+def waiting(box):
+    """The jobs of all of a series' agents that wait for the lock, in the order of their names."""
+    jobs = []
+    for folder in sorted(os.listdir(box)):
+        folder = os.path.join(box, folder)
+        if os.path.isdir(folder):
+            jobs += [os.path.join(folder, f[:-len(".asked")]) for f in sorted(os.listdir(folder)) if f.endswith(".asked")]
+    return [j for j in jobs if not os.path.exists(j + ".answer")]
+
+
+class Turn:
+    """One job that has the lock."""
+
+    def __init__(self, path, now):
+        self.path, self.began, self.ended = path, now, None
+
+    def over(self, now, seconds):
+        """Whether its command has ended, and what that left in the background too (`pytest &`), though that is not waited
+        for longer than `seconds`: it may be a server that never ends."""
+        done = os.path.exists(self.path + ".done")
+        pid = shell_of(self.path)  # after .done: the command writes its pid before that
+        if self.ended is None:
+            if not done and (alive(pid) if pid else now - self.began <= START_S):
+                return False
+            self.ended = now
+        if os.path.exists(self.path + ".left"):
+            seconds = min(seconds, AFTER_S)
+        if pid and group_alive(pid) and now - self.ended < seconds:
+            return False
+        put(self.path + ".done", "")
+        return True
+
+
+class Hold:
+    """The lock, while the series has it: who has been told, and who is still at work."""
+
+    def __init__(self, path, job, seconds, now):
+        self.path, self.job, self.seconds, self.began, self.turns = path, job, seconds, now, []
+
+    def look(self, now):
+        """Tell those who wait, as long as this hold takes them. True once the lock can be given back."""
+        full = now - self.began > JOIN_S
+        if not full:
+            told = {"job": self.job, "hold": os.path.basename(self.path)}
+            self.turns += [Turn(j, now) for j in waiting(os.path.dirname(self.path)) if once(j + ".answer", told)]
+        self.turns = [t for t in self.turns if not t.over(now, self.seconds)]
+        if full and not os.path.exists(self.path + ".full"):
+            put(self.path + ".full", "")
+        return not self.turns
+
+
 def hold(path, seconds, clock=time):
-    """Keep the lock while the job's command runs, and while what it left in the background does (`pytest &`), though
-    that not for longer than `seconds`: it may be a server that never ends."""
+    """Keep the lock while the series' tests run that wait for it now, or join them."""
     try:
         with open(os.path.join(os.path.expanduser(os.environ.get("RIG_ROOT") or "~/sleap-bench"), "RIG_BUSY"),
                   encoding="utf-8") as f:
@@ -182,17 +265,10 @@ def hold(path, seconds, clock=time):
         busy = ""
     now, job = time.time(), os.environ.get("RIG_JOB", "")
     since = held_since(busy) if f"job={job} " in busy else None
-    put(path + ".go", json.dumps({"job": job, "since": min(since or now, now)}))
-    began = clock.monotonic()
-    while not os.path.exists(path + ".done"):
-        pid = shell_of(path)
-        if not alive(pid) if pid else clock.monotonic() - began > START_S:
-            break
-        clock.sleep(POLL)
-    until, pid = clock.monotonic() + seconds, shell_of(path)
-    while pid and group_alive(pid) and clock.monotonic() < until:
-        clock.sleep(POLL)
-    put(path + ".done", "")
+    if once(path + ".took", {"since": min(since or now, now)}):
+        held = Hold(path, job, seconds, clock.monotonic())
+        while not held.look(clock.monotonic()):
+            clock.sleep(POLL)
 
 
 def main(args):
