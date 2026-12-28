@@ -145,6 +145,27 @@ class Judge(unittest.TestCase):
         self.fails("standard", "before the reviewer started", lambda f: f["calls"].append(f["calls"].pop(0)))
         for mode in ("approach", "deep", "audit"):
             self.fails(mode, f"didn't look for {mode}'s header", edit(0, "command", f"-{mode}.txt", "-standard.txt"))
+        # what the user saw: 28 December 2026, a deep review read its header and never showed it, and the check passed
+        with tempfile.TemporaryDirectory() as tmp:
+            made = live.pictures(os.path.join(tmp, "headers"))
+            self.assertEqual(sorted(os.listdir(os.path.join(tmp, "headers"))), sorted(
+                ["architect-header.txt"] + [f"architect-header-{m}.txt" for m in live.MODES]))
+            repo = live.with_pictures(os.path.join(tmp, "repo"), os.path.join(tmp, "headers"))
+            for name in ("SKILL.md", live.MOVED):
+                with open(os.path.join(repo, "plugins", "architect", "skills", "review", name), encoding="utf-8") as f:
+                    self.assertNotIn("~/.claude/architect-header", f.read())
+        def picture(kind):
+            return "```\n" + "\n".join(made[kind]) + "\n```\nThe architect is reviewing the session."
+        for mode, f in self.good.items():
+            said = f["said"]
+            for opening, wrong in ((picture(mode), None if mode != "quick" else "the headers the user saw were ['quick']"),
+                                   ("The architect is reviewing the session.", None if mode == "quick" else "the headers the user saw were []"),
+                                   (picture("shared"), "the headers the user saw were ['shared']")):
+                bad = live.problems(mode, dict(f, said=[("m0", opening)] + said), shown=made)
+                self.assertEqual([b for b in bad if "header" in b][:1] if wrong else bad, [wrong] if wrong else [], (mode, opening))
+            if mode != "quick":  # shown, but under the line that should follow it in a message of its own
+                late = [("m0", "The architect is reviewing."), ("m0b", picture(mode))] + said
+                self.assertIn("wasn't the first thing", "\n".join(live.problems(mode, dict(f, said=late), shown=made)))
         for mode in ("deep", "audit"):
             self.fails(mode, "no header to fall back on", edit(0, "command", "architect-header.txt", "x.txt"))
         f = copy.deepcopy(self.good["quick"])
