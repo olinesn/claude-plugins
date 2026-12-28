@@ -117,13 +117,16 @@ def fields(data):
 
 def changed_files(top, base, head):
     """Every file that differs between two commits. A renamed file is its old path gone and its new path added."""
-    options = ("diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv")
-    lines = {}
-    for row in fields(git(top, *options, "--numstat", base, head)):
+    said = fields(git(top, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev",
+                      "--numstat", base, head))
+    n = 0  # first two fields for each file, then one line of counts for each
+    while n < len(said) and said[n].startswith(":"):
+        n += 2
+    out, lines = [], {}
+    for row in said[n:]:
         added, deleted, path = row.split("\t", 2)
         lines[path] = None if "-" in (added, deleted) else int(added) + int(deleted)
-    out, raw = [], fields(git(top, *options, "--raw", "--no-abbrev", base, head))
-    for what, path in zip(raw[::2], raw[1::2]):
+    for what, path in zip(said[:n:2], said[1:n:2]):
         _, mode, _, blob, status = what.split(" ")
         out.append(Changed(path, status != "A", GONE if status == "D" else f"{mode} {blob}", lines.get(path)))
     return out

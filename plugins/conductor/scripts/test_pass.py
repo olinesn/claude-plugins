@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -321,7 +322,7 @@ class CoverageTest(Repo):
         name = self.open()
         final = self.commit({"tests/test_copy.py": "assert 1\n"})
         self.complete(name)
-        self.assertIn("its 2 files are the same at both", self.covered(attacked, True))
+        self.assertIn("the files it answers for are the same at both", self.covered(attacked, True))
         self.covered(final, True)
 
     def test_c1_a_later_merge_that_leaves_the_held_files_alone(self):
@@ -425,6 +426,28 @@ class CoverageTest(Repo):
         said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", self.base, expect=1)
         self.assertIn("can't be looked up here", said)
 
+    def test_the_attacked_commit_outside_the_checkout(self):
+        """The entries themselves say what the held files were there."""
+        for fix in (False, True):
+            attacked = self.commit({"src/copy.py": f"x{fix}\n"})
+            name = self.open(findings=[FAULT] if fix else [])
+            final = self.commit({"src/copy.py": "y\n"} if fix else {"tests/test_copy.py": "assert 1\n"})
+            self.complete(name, *(("--fix", "contract-1=" + final, *self.none()) if fix else ()))
+            os.chdir(self.tmp)
+            said = self.run_ledger("check", "--repo", "someone/thing", "--pr", "7", "--commit", attacked, expect=1 if fix else 0)
+            self.assertIn("not the same there: src/copy.py" if fix else "the files it answers for are the same at both", said)
+            os.chdir(self.repo)
+
+    def test_a_file_that_a_merge_during_the_pass_made_a_new_one(self):
+        """main removed a program file that this pull request changed, so once main is merged it is the pull request's own."""
+        self.on_main({"src/show.py": None})
+        self.commit({"src/show.py": "print(5)\n", "src/copy.py": "x\n"})
+        attacked = self.git("rev-parse", "HEAD")
+        name = self.open()
+        self.git("merge", "-q", "-s", "ours", "main", "-m", "m")
+        self.complete(name)
+        self.covered(attacked, True)
+
     def test_a_base_that_holds_the_commit_or_is_not_there(self):
         self.commit({"src/copy.py": "x\n"})
         found = self.write("found.json", "[]")
@@ -484,6 +507,69 @@ class CoverageTest(Repo):
             for entry in (name, done):
                 self.run_ledger("correct", entry, "--set-file", self.write("c.json", json.dumps({"held": held})), "--note", "n", "--offline",
                                 expect=2)
+
+
+    def test_the_two_lines_for_checks_run(self):
+        attacked = self.commit({"src/copy.py": "x\n"})[:7]
+        name = self.open("--attacker", "contract", findings=[FAULT, dict(FAULT, id="inputs-1", severity="S3"), dict(FAULT, id="inputs-2", verdict="rejected")])
+        self.run_ledger("pass-lines", name, expect=2)
+        fix = self.commit({"src/copy.py": "y\n"})
+        final = self.commit({"tests/test_copy.py": "assert 1\n"})[:7]
+        self.complete(name, "--fix", "contract-1=" + fix, "--after", "10/10", *self.none())
+        self.assertEqual(self.run_ledger("pass-lines", name).splitlines(), [
+            f"Red team ({attacked}): 2 attackers, 2 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: none confirmed. 1 listed for a follow-up.",
+            f"Planted bugs ({final}): 7 of 10 caught at first, 10 of 10 after new tests; fresh batch 6 of 10."])
+        clean = self.open(findings=[])
+        self.complete(clean)
+        self.assertEqual(self.run_ledger("pass-lines", clean).splitlines(), [
+            f"Red team ({final}): 1 attacker, none confirmed.", f"Planted bugs ({final}): 7 of 10 caught at first; fresh batch 6 of 10."])
+
+
+class SkillTest(Case):
+    """The skill that a session follows names commands, options and files that exist."""
+    PASS = os.path.join(os.path.dirname(HERE), "skills", "pass")
+
+    def test_every_command_in_the_skill_can_be_given(self):
+        with open(os.path.join(self.PASS, "SKILL.md"), encoding="utf-8") as f:
+            text = f.read().replace("\\\n", " ")
+        given = re.findall(r"python3 <(decide|ledger)\.py>([^\n`]*)", text)
+        self.assertGreater(len(given), 6)
+        for script, rest in given:
+            command = rest.split()[0] if script == "ledger" else ""
+            said = subprocess.run([sys.executable, os.path.join(HERE, script + ".py"), *([command] if command else []), "-h"],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(said.returncode, 0, rest)
+            for option in re.findall(r"(?<!\S)(--[a-z-]+)", rest):
+                self.assertRegex(said.stdout, re.escape(option) + r"\b", f"{script}.py {command}")
+
+    def tools(self, script, **env):
+        return subprocess.run([sys.executable, script], capture_output=True, text=True, encoding="utf-8", env=dict(self.env, **env))
+
+    def test_the_tools_are_found_beside_this_plugin(self):
+        r = self.tools(os.path.join(self.PASS, "scripts", "find_tools.py"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        found = dict(line.split(": ", 1) for line in r.stdout.splitlines())
+        self.assertEqual(sorted(found), ["agentops.py", "claims.py", "fuzz.py", "mutants.md", "mutate.py"])
+        self.assertTrue(all(os.path.isfile(p) for p in found.values()))
+
+    def test_the_newest_of_several_versions_is_found(self):
+        """As Claude Code installs them: a folder for each version."""
+        def plugin(where, name, version, *tools):
+            self.write(f"{where}/.claude-plugin/plugin.json", json.dumps({"name": name, "version": version}))
+            for tool in tools:
+                self.write(f"{where}/{tool}", "x\n")
+        cache = ".claude/plugins/cache/market"
+        script = shutil.copy(os.path.join(self.PASS, "scripts", "find_tools.py"), os.path.dirname(self.write(f"{cache}/conductor/0.1.2/skills/pass/scripts/x", "")))
+        for version in ("0.1.9", "0.1.10"):
+            plugin(f"{cache}/redteam/{version}", "redteam", version, "skills/attack/scripts/claims.py")
+        plugin(".claude/plugins/synced/account/mutation~g2", "mutation", "0.1.3", "skills/run/scripts/mutate.py", "skills/run/mutants.md")
+        plugin(".claude/plugins/synced/account/mutation", "mutation", "0.1.2", "skills/run/scripts/mutate.py", "skills/run/mutants.md")
+        r = self.tools(script)
+        self.assertIn(os.path.join("redteam", "0.1.10", "skills"), r.stdout)
+        self.assertIn(os.path.join("mutation~g2", "skills"), r.stdout)
+        self.assertEqual((r.returncode, "fuzz.py: not here" in r.stderr), (0, True))
+        shutil.rmtree(self.at(*cache.split("/"), "redteam"))
+        self.assertEqual(self.tools(script).returncode, 1)
 
 
 if __name__ == "__main__":

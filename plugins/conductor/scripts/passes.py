@@ -167,6 +167,31 @@ def follow_ups(opening, fixes, second=None):
     return [f["id"] for f in opening.get("findings", []) + (second or []) if f["verdict"] == "confirmed" and f["id"] not in fixed]
 
 
+def lines(opening, done):
+    """The two lines a completed pass has in the pull request's "Checks run"."""
+    def commits(fixes):
+        return ", ".join(sorted({f["commit"][:7] for f in fixes}))
+
+    def confirmed(findings):
+        return {f["id"] for f in findings if f["verdict"] == "confirmed"}
+    first, second, fixes = confirmed(opening.get("findings", [])), second_attack(done), done.get("fixes", [])
+    here = [f for f in fixes if f["finding"] in first]
+    later, n = done.get("follow_up", []), len(opening["attackers"])
+    out = f"Red team ({done['attacked'][:7]}): {n} attacker{'s' if n > 1 else ''}, {len(first) or 'none'} confirmed"
+    out += f", {len(here)} fixed here ({commits(here)})" if here else ""
+    out += "." if second is None else f". One attack on the fixes: {len(confirmed(second)) or 'none'} confirmed"
+    if second is not None:
+        again = [f for f in fixes if f["finding"] not in first]
+        out += (f", {len(again)} fixed here ({commits(again)})" if again else "") + "."
+    out += f" {len(later)} listed for a follow-up." if later else ""
+
+    def score(name):
+        return f"{done['planted'][name]['caught']} of {done['planted'][name]['planted']}"
+    bugs = f"Planted bugs ({done['commit'][:7]}): {score('first')} caught at first"
+    bugs += f", {score('after')} after new tests" if done["planted"].get("after") else ""
+    return [out, bugs + f"; fresh batch {score('fresh')}."]
+
+
 def standing_openings(ledger, pass_id):
     """The entries that open this pass and still stand, oldest first: the opening, or what took its place. Two corrections
     made on two computers can both stand."""
@@ -194,19 +219,16 @@ def apart(ledger, done, commit, seen):
     files = held_files(done)
     if files is None:
         return "its entry doesn't say which files it answers for, so it covers that commit alone"
-    name, where = done.get("pass"), ""
-    openings = standing_openings(ledger, name) if isinstance(name, str) and name in ledger else []
-    if commit == done.get("attacked") and openings:
-        there = [held_files(o) for o in openings]
-    elif seen:
-        found, why = seen(done, commit)
-        if found is None:
-            return why
-        there, where = [found], f" ({why})"
+    found, where = seen(done, commit) if seen else (None, "what its files are there can't be looked up")
+    if found is not None:
+        there, where = [found], f" ({where})"
+    elif commit == done.get("attacked"):  # the opening entries say it too, where there is no checkout to look in
+        there = [held_files(o) for o in standing_openings(ledger, done["pass"])]
+        if None in there:
+            return "its opening entry doesn't say which files it answers for"
+        where = ""
     else:
-        return "what its files are there can't be looked up"
-    if None in there:
-        return "its opening entry doesn't say which files it answers for"
+        return where
     differ = sorted({p for t in there for p in {**files, **t} if t.get(p) != files.get(p)})
     if differ:
         return "not the same there: " + ", ".join(differ[:8]) + (f" and {len(differ) - 8} more" if len(differ) > 8 else "") + where
@@ -276,7 +298,7 @@ def check(ledger, repo, pr, commit, seen=None, without=()):
             said.append(f"the completed pass {e['pass']} covers {final} only with an earlier one: {rest}")
             continue
         if not differ:
-            same = "" if commit == e["commit"] else f"; its {len(e['held']['files'])} files are the same at both"
+            same = "" if commit == e["commit"] else "; the files it answers for are the same at both"
             return True, [f"pass {e['pass']} covers {commit[:12]}: attacked at {e['attacked'][:12]}, completed at {final}{same}"]
         said.append(f"the completed pass {e['pass']} covers {final}, not {commit[:12]}: {differ}")
     completed = {ledger.root(e["pass"]) for e in done if isinstance(e.get("pass"), str)}

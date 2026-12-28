@@ -8,7 +8,7 @@
                  kept it from telling (2)
   find           the entries for a repository, a pull request, a plugin, a file or a span of days
   pass-open      record a pass whose attack is back; prints its id
-  pass-complete  record that a pass is done
+  pass-complete  record that a pass is done;  pass-lines  its two lines for "Checks run"
   add            record anything else a plugin did
   correct        record that an entry is wrong: void, or what it should have said
   accept-damage  record that a damaged line, which nothing can restore, is lost
@@ -688,6 +688,20 @@ def cmd_pass_complete(a):
     return record(make, a.offline, a.evidence)
 
 
+def cmd_pass_lines(a):
+    try:
+        known = own_copy(copies.read_config() or {"copies": []}).reach()
+    except NotReached as e:
+        raise Trouble(f"this computer's copy can't be read: {e}") from None
+    done = [e for e in known.entries() if e.get("kind") == passes.COMPLETED and a.id in known and isinstance(e.get("pass"), str)
+            and known.root(e["pass"]) == known.root(a.id) and not passes.why_not(known, e)]
+    if not done:
+        raise Trouble(f"{a.id} isn't a completed pass that this computer knows")
+    for line in passes.lines(passes.standing_openings(known, a.id)[-1], done[-1]):
+        print(line)
+    return 0
+
+
 def cmd_add(a):
     if a.kind in (passes.OPENED, passes.COMPLETED, ACCEPTED, "correction"):
         raise Trouble(f"{a.kind} is recorded with a command of its own, which checks it")
@@ -892,6 +906,8 @@ def parser():
     c.add_argument("--fix-attack", metavar="FILE", help="what the attack on the pass's own fixes found: a list like pass-open's --findings")
     c.add_argument("--base", help="what the pull request goes into, when that has changed since pass-open")
     cost(c)
+    command("pass-lines", cmd_pass_lines, "a completed pass's two lines for the pull request's \"Checks run\"", network=False).add_argument(
+        "id", help="the pass's id, from pass-open")
     c = command("add", cmd_add, "record something else a plugin did")
     pr_options(c, False)
     c.add_argument("--plugin", required=True, choices=importer.PLUGINS)

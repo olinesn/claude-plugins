@@ -1,10 +1,11 @@
 # conductor
 
-Back-end infrastructure for the other plugins. There is nothing to type: it is scripts and file formats that sessions and other plugins call, and a hook that keeps them current. This version holds one thing, the **ledger**: a backup of what each plugin did and of what it produced, kept in several folders. It is enough to see and run again what was found, with no GitHub and no Claude.
+Back-end infrastructure for the other plugins. There is nothing to type: it is scripts and file formats that sessions and other plugins call, a skill that a session follows, and a hook that keeps the records current. It holds two things:
+
+- **The ledger:** a backup of what each plugin did and of what it produced, kept in several folders. It is enough to see and run again what was found, with no GitHub and no Claude.
+- **The pass:** an attack on one pull request's code, with bugs planted in it, before it is marked ready. `decide.py` says whether a change needs one, the skill `conductor:pass` runs it, and the ledger says which commits it covers.
 
 **The ledger never goes to GitHub.** Nothing of it is committed, pushed, or written to agentops' registry. A folder inside a git working tree is refused each time, a folder that became one later included.
-
-It doesn't decide which checks a change needs. That part comes later.
 
 ## Install
 
@@ -12,7 +13,7 @@ It doesn't decide which checks a change needs. That part comes later.
 /plugin install conductor@olinesn-tools
 ```
 
-It needs Python 3.9 and git. Where the agentops plugin has a registry, it imports what every plugin records there.
+It needs Python 3.9 and git. A pass also needs the redteam and mutation plugins, and fuzz for some changes. Where the agentops plugin has a registry, it imports what every plugin records there.
 
 ## Commands
 
@@ -22,9 +23,10 @@ It needs Python 3.9 and git. Where the agentops plugin has a registry, it import
 |---|---|---|
 | `update` | Imports what is new, adds to every copy what it lacks, writes the two files. `--deep` also reads every kept file in full and replaces one that changed | 0, or 1 when something wasn't reached, read or kept |
 | `verify` | Says which copy lacks which entries, and which of the files they keep, each checked by its sha256; also damaged lines, and a `LEDGER.md` or `SUMMARY.md` that is behind | 0 only when every copy was reached and has everything |
-| `check --repo o/n --pr N --commit C` | Whether a completed pass covers a commit. Waits for no network. The repository can be left out inside a checkout | 0 only when one does; 1 when none does, with why; 2 when it can't tell, as when this computer's copy can't be read, or has a damaged line that could be a correction |
+| `check --repo o/n --pr N --commit C` | Whether a completed pass covers a commit. Waits for no network. Run it in the checkout, to look up what the files are at that commit; the repository can be left out then | 0 only when one does; 1 when none does, with why; 2 when it can't tell, as when this computer's copy can't be read, or has a damaged line that could be a correction |
 | `find` | Entries by `--repo`, `--pr`, `--plugin`, `--kind`, `--file`, `--since` and `--until` (days, this computer's own unless `--utc`); `--json` for whole entries | 0, or 1 when something couldn't be read, which it names |
 | `pass-open`, `pass-complete` | The two entries of a pass, below | 0 once this computer's copy holds it |
+| `pass-lines <id>` | A completed pass's two lines for the pull request's "Checks run" | 0 |
 | `add` | Anything else a plugin did | the same |
 | `correct <id>` | Says that an entry is wrong: `--void`, or what it should have said | the same |
 | `accept-damage <line>` | Says that a damaged line, which no copy can restore, is lost for good, so that `verify` and `check` stop waiting for it | the same |
@@ -73,16 +75,40 @@ What a run produced: a red team's contract, findings, failing tests and verdicts
 
 ## A pass
 
-An attack on one pull request's code, with bugs planted in it, before it is marked ready.
+An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. It costs up to $20 or $70 at API list prices.
+
+### Does a change need one?
 
 ```bash
-ledger.py pass-open --pr 12 --commit HEAD --size full --attacker inputs --attacker contract --findings verified.json --evidence <the run's folder>
-ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --first 14/18 --after 18/18 --fresh 9/10 --evidence <the planted bugs' folder>
+decide.py --base origin/main --description <the pull request's description, in a file>
+```
+
+It needs one when, since it left the base, it touches a file on the repository's list, or adds a program file anywhere outside tests and docs. `decide.py -h` gives the rules in full.
+
+- **The list is `.claude/pass-files.txt`,** one pattern a line, read at the base: a pull request can't take its own file off it. For example:
+  ```
+  # Files that can be wrong without saying so
+  src/copy.py       # moves recordings
+  src/timing/*
+  ```
+- **A repository with no list** gets no pass from this: it says so, and one runs there only when somebody asks.
+- **Small** is up to 50 changed lines in listed files and no new program file. Anything else is full.
+- **A reason instead of a pass** is a line in "Checks run": `No pass: a revert of #12`, `No pass: comments only` or `No pass: fixes red-team finding contract-1` for listed files, and `No pass (tools/new.py): can't be silently wrong: it prints a table that a person reads` for a new file, which it has to name. Only the form is checked.
+- **Exit code:** 0 when nothing asks for a pass, 1 when one is needed, 2 when it can't tell, which is never "not needed".
+
+### What is recorded
+
+```bash
+ledger.py pass-open --pr 12 --commit HEAD --base origin/main --size full --attacker inputs --attacker contract --findings verified.json --evidence <the run's folder>
+ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --fix-attack fixes-verified.json --first 14/18 --after 18/18 --fresh 9/10 --evidence <the planted bugs' folder>
 ```
 
 - **`pass-open`** when the attack is back, before anything else: the commit attacked, who attacked what, each finding with its severity and verdict (redteam's `verified.json` as it is).
 - **`pass-complete`** when it is done: the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
-- **`check`** says yes for the commit attacked, a commit listed as a fix, and the final commit, of that repository and pull request, and no other. It answers from what this computer knows: a pass, or a correction, recorded elsewhere counts once `update` has brought it in. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
+- **`--base`** is what the pull request goes into. With it, both entries keep which files the pass answers for (`held`: the listed files the change touches and the program files it adds; every program file it changes, where neither rule holds any), and what each one is. A pass opened with it that fixed something also has to say what one attack on its fixes found (`--fix-attack`), which counts like the first one's findings.
+- **`check`** says yes for the final commit, and for any other commit of that pull request at which those files are the same and it holds no others. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did. A merge from the base that leaves them alone changes nothing. A pass opened without `--base` covers its final commit alone.
+- **A change made after a pass** needs one of its own, on that change: `decide.py --since <a commit the earlier pass covers>` says how large, and `pass-open --since` records it. It counts as long as the earlier one does.
+- **It answers from what this computer knows:** a pass, or a correction, recorded elsewhere counts once `update` has brought it in. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
 
 ## The copies
 
@@ -106,7 +132,8 @@ A file that would pass 150,000 characters is split by year, then month, and `LED
 ```bash
 python3 plugins/conductor/scripts/test_ledger.py
 python3 plugins/conductor/scripts/test_ledger_faults.py   # the faults its red team found before the first release
-python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py   # needs pytest and hypothesis
+python3 plugins/conductor/scripts/test_pass.py            # deciding, coverage and the skill's commands
+python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py tests/test_conductor_pass_properties.py   # needs pytest and hypothesis
 ```
 
 The first two run this repository's agentops and pr-standards for real, against a throwaway registry with a local remote. If you change how an event is read (`event_entry` in `importer.py`), raise `MAPPING`: a test holds the lines the present version gives.
