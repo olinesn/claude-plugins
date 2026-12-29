@@ -21,7 +21,7 @@ so the check sees that a review shows its own first of all, and a quick one none
 
 Prints a line of numbers per review, the medians before and after, and each step of its mode that a review didn't do.
 Exit 0 when every review did every step, 1 when one didn't, 2 on a usage error. Needs a signed-in `claude`, git and
-python3. Run it under the machine's test lock. The run's files stay in a folder under $TMPDIR, named at the end."""
+python3. It needs no test lock: the reviews only read. The run's files stay in a folder under $TMPDIR, named at the end."""
 import argparse, glob, json, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 

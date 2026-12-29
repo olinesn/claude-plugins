@@ -41,7 +41,7 @@ In approach mode the plugin's guard (web_guard.py) reads the machine's own lists
 page newer than the decision can give its answer away, so read which pages a report rests on.
 
 A standard run on a record of two steps cost $0.26 at list prices (23 December 2026); a long record costs more. Needs a
-signed-in `claude`, git and python3. This doesn't take the machine's test lock: run it under the lock. The cut files
+signed-in `claude`, git and python3. It needs no test lock: the reviewers only read. The cut files
 and each session's output stay in a folder under $TMPDIR, named at the end."""
 import argparse, csv, glob, json, os, re, shlex, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor

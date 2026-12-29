@@ -15,8 +15,8 @@ run's temp folder, and have no network. The installed architect and agentops are
 The user's own CLAUDE.md is loaded, as in any session here.
 
 Prints a line per session. Exit 0 when every session did right, 1 when one didn't or couldn't be judged, 2 on a usage
-error. About $4 at list prices and 5 minutes. Needs a signed-in `claude`, git and python3. Run it under the machine's test
-lock. The run's files stay in a folder under $TMPDIR, named at the end."""
+error. About $4 at list prices and 5 minutes. Needs a signed-in `claude`, git and python3. It needs no test
+lock: the program its sessions work on is a few lines. The run's files stay in a folder under $TMPDIR, named at the end."""
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 

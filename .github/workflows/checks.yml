@@ -66,6 +66,8 @@ jobs:
         run: python tests/test_live_review.py
       - name: dev/replay_review.py
         run: python tests/test_replay_review.py
+      - name: dev/trial.py
+        run: python tests/test_trial.py
       - name: dev/live_offer.py's judge
         run: python tests/test_live_offer.py
       - name: dev/live_compare.py's judge
@@ -120,6 +122,8 @@ jobs:
         run: python tests/test_live_review.py
       - name: dev/replay_review.py
         run: python tests/test_replay_review.py
+      - name: dev/trial.py
+        run: python tests/test_trial.py
       - name: dev/live_offer.py's judge
         run: python tests/test_live_offer.py
       - name: dev/live_compare.py's judge
