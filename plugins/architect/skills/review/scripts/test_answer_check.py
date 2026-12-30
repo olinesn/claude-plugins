@@ -427,9 +427,11 @@ class AnswerCheck(unittest.TestCase):
             f.write("".join(json.dumps(e) + "\n" for e in entries))
         fake = os.path.join(self.dir, "fake_agentops.py")
         with open(fake, "w") as f:
-            # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call is
-            # logged with the session id it was given
+            # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call that
+            # writes is logged with the session id it was given. `reviews`, which only reads, isn't, and says nothing
             f.write("import os, sys, shutil\n"
+                    "if sys.argv[1] == 'reviews':\n"
+                    "    sys.exit()\n"
                     f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + ' session='"
                     " + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + '\\n')\n"
                     f"if {refusal!r} and sys.argv[1] == 'event':\n"
@@ -555,13 +557,23 @@ class AnswerCheck(unittest.TestCase):
             recorded = json.load(f)
         self.assertEqual((recorded["type"], recorded["session"], recorded["data"]), ("review.run", "s1", RECORD))
 
-    def test_a_command_let_through_later_clears_the_saved_record(self):
-        # the session answered and ran the command itself: the record must not be written a second time
+    @unittest.skipUnless(os.path.exists(AGENTOPS), "agentops isn't in this checkout")
+    def test_a_command_let_through_later_records_the_review_once(self):
+        # the session answered and ran the command itself: the record must not be written a second time. The command
+        # really runs, against a registry of its own: until it has, nothing is recorded, so the saved copy may still
+        # be there (this test once asked for it to be gone before)
+        registry = os.path.join(self.dir, "registry")
+        subprocess.run(["git", "init", "-q", registry], check=True)
+        env = dict(AGENTOPS_HOME=os.path.join(self.dir, "agentops-home"), AGENTOPS_REGISTRY=registry,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         self.held_then_saved()
-        self.assertIsNone(self.hook(started() + [hand_back(REPORT), says(ANSWER)], session="s1"))
+        answered = started() + [hand_back(REPORT), says(ANSWER)]
+        self.assertIsNone(self.hook(answered, session="s1"))
+        subprocess.run([sys.executable, AGENTOPS, "event", "review.run", "--data-file", self.file], check=True,
+                       capture_output=True, env=dict(os.environ, CLAUDE_CODE_SESSION_ID="s1", **env))
+        self.assertIsNone(self.stop(answered, last=ANSWER, agentops=AGENTOPS, **env))
         self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
-        self.assertIsNone(self.stop(started() + [hand_back(REPORT), says(ANSWER)], last=ANSWER))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+        self.assertEqual(sum(len(names) for _, _, names in os.walk(os.path.join(registry, "events"))), 1)
 
     def test_the_hold_points_to_the_card_and_says_not_to_run_the_command_again(self):
         held = self.held_then_saved()
