@@ -618,6 +618,29 @@ class AgentOps(unittest.TestCase):
         self.assertIn("USER (sent while a turn ran): ALSO A RED TEAM", digest)
         self.assertIn("EVENT: <task-notification>agent done", digest)
 
+    def test_a_subagents_time_starts_at_its_brief(self):
+        # the app puts the user's earlier messages before a subagent's brief, with the times they were first sent at:
+        # one that ran a minute, handed a message from 12 minutes earlier, ran a minute, not 13
+        def queued(text, at, side):
+            return json.dumps({"type": "attachment", "isSidechain": side, "timestamp": at, "attachment": {
+                "type": "queued_command", "prompt": text, "origin": {"kind": "unclassified"}}}) + "\n"
+        path = self.write_session("s-6")
+        sub = os.path.join(path[:-len(".jsonl")], "subagents", "agent-1.jsonl")
+        own = open(sub).read()
+        open(sub, "w").write(queued("AN EARLIER REQUEST", "2026-11-29T09:48:00Z", True) +
+                             queued("A LATER ONE", "2026-11-29T09:57:00Z", True) + own)
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        tpath = os.path.join(self.reg, "traces", "2026", "11", "s-6.json")
+        t = json.load(open(tpath))
+        self.assertEqual(t["subagents"][0]["wall_s"], 60.0)
+        # one sent while it ran counts, and so does one that opens the session's own record
+        open(sub, "a").write(queued("SENT WHILE IT RAN", "2026-11-29T10:01:30Z", True))
+        main = open(path).read()
+        open(path, "w").write(queued("SENT FIRST", "2026-11-29T09:59:00Z", False) + main)
+        self.ops("trace", "--transcript", path, "--cwd", self.tmp)
+        t = json.load(open(tpath))
+        self.assertEqual((t["subagents"][0]["wall_s"], t["wall_s"]), (90.0, 120.0))
+
     def test_a_refreshed_trace_drops_its_old_digest_object(self):
         path = self.write_session("s-5", sub=False)
         self.ops("trace", "--transcript", path, "--cwd", self.tmp)

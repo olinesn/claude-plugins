@@ -469,10 +469,15 @@ def summarize(path, result_chars=400):
     lines, tools, errors, models = [], Counter(), 0, Counter()
     tok = Counter()
     skills, agents, replies, stamps, turns = [], [], {}, [], 0
+    briefed = False
     for e in ev:
-        if e.get("timestamp"):
+        queued = e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command"
+        briefed = briefed or e.get("type") in ("user", "assistant")
+        # a subagent's transcript starts with the user's earlier messages, with the times they were first sent at,
+        # often long before it started: its time starts at its brief
+        if e.get("timestamp") and (briefed or not (queued and e.get("isSidechain"))):
             stamps.append(e["timestamp"])
-        if e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
+        if queued:
             # typed while a turn ran: kept as an attachment, and often a change of scope
             att = e["attachment"]
             text = REMINDER.sub("", str(att.get("prompt") or "")).strip()
