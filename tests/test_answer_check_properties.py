@@ -8,12 +8,15 @@ finding by its id. Its promises, each a property here:
   `;` chains, `$( )`, a pipe into a shell, a script written and then run, with a --data-file or an inline record;
 - the hold names exactly the ids still unanswered: ids only in a tool call, in reasoning or before the report don't
   count as answers, and R1.C10 doesn't answer R1.C1;
-- no command text makes it crash.
+- no command text makes it crash;
+- a review whose record was held is never lost and never recorded twice, whatever is corrected, let through, refused by
+  agentops or left unrun before its turn ends.
 The commands are built from the shapes sessions really write (the past commands compare_holds.py gathers); every
 name, path and host in them is made up.
 Run: python -m pytest -q -p no:cacheprovider tests/test_answer_check_properties.py
 """
-import atexit, base64, glob, hashlib, json, os, re, shlex, shutil, sys, tempfile, threading
+import atexit, base64, datetime, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, types
+from unittest import mock
 
 import pytest
 from hypothesis import Phase, given, settings, strategies as st
@@ -21,6 +24,8 @@ from hypothesis import Phase, given, settings, strategies as st
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "plugins", "architect", "skills", "review", "scripts"))
 import answer_check  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "plugins", "agentops", "skills", "ops", "scripts"))
+import agentops  # noqa: E402
 
 WINDOWS = os.name == "nt"
 # A folder named after the checkout, not a random one: the paths in the commands are part of the inputs, which the
@@ -721,3 +726,151 @@ def test_a_quoted_recording_with_another_kind_of_space_ends(space, data, ids):
     command = data.draw(st.sampled_from([f"bash -c {q(odd)}", f"sh -c {dq(odd)}", f"ssh host {q(odd)}",
                                          "bash -c " + q("bash -c " + q(odd))]))
     assert ends_soon(hook, command, unanswered_transcript(ids)), command
+
+
+# ---------------------------------------------------------------- a held record's saved copy
+
+REVIEWS = (0, 1, 2)
+NUMBER = (1, 1, 2)  # three reviews of one session, two of which it gave the same number
+
+
+def version(review, how):
+    """The review's record as the session writes it: whole, or with something still to put right."""
+    out = record_of([f"R{NUMBER[review]}.{k}1" for k in "CST"], "quick", None)
+    for k, f in enumerate(out["findings"]):
+        f["claim"] = f"claim {review}.{k}"
+    first, last = out["findings"][0], out["findings"][-1]
+    if how == "a finding left out":  # agentops takes this one: it can't know
+        out["findings"].pop()
+    elif how == "another claim":
+        last["claim"] += " in other words"
+    elif how == "another id":
+        last["id"] = last["id"].replace("T1", "T2")
+    elif how == "no id":
+        del last["id"]
+    elif how == "no claim":
+        del first["claim"]
+    elif how == "a wrong verdict":
+        first["verdict"] = "agree"
+    return out
+
+
+def review_of(record):
+    return int(next(f["claim"] for f in record["findings"] if "claim" in f)[6])
+
+
+HOW = st.sampled_from(["whole", "a finding left out", "another claim", "another id", "no id", "no claim",
+                       "a wrong verdict"])
+REVIEW = st.sampled_from(REVIEWS)
+# run: the session writes the record to a file of its own and runs the command on it; fix: it writes it over the saved
+# copy, as the turn's end asks when agentops refused that, and runs the command on the copy. The last value: whether a
+# command this hook lets through runs (the person, or another hook, can still refuse it)
+STEPS = st.lists(st.one_of(st.tuples(st.sampled_from(["run", "run", "fix"]), REVIEW, HOW, st.booleans()),
+                           st.tuples(st.just("answer"), st.sampled_from([1, 2])), st.just(("end",))),
+                 min_size=1, max_size=12)
+
+
+@given(steps=STEPS)
+def test_a_held_review_is_never_lost_nor_recorded_twice(steps):
+    _n[0] += 1
+    session, registry = f"0f0e0d0c-0b0a-4908-8707-{_n[0]:012d}", os.path.join(TMP, f"registry-{_n[0]}")
+    ids = [f"R{n}.{k}" for n in (1, 2) for k in ("C1", "S1", "T1", "T2")]
+    entries = started() + [hand_back(ids)]
+    waiting = {}  # each held review's record that isn't in the registry yet, as last written
+    # simulated time, one second an event: the clock's and the file system's own times differ by milliseconds
+    clock, stamps = [1_800_000_000], {}
+
+    def tick():
+        clock[0] += 1
+        return clock[0]
+
+    def now():
+        return datetime.datetime.fromtimestamp(tick(), datetime.timezone.utc)
+
+    def stamp():
+        """Give each copy that was just written the simulated time."""
+        for path in glob.glob(os.path.join(PENDING, session, "review-*.json")):
+            if os.path.getmtime(path) != stamps.get(path):
+                stamps[path] = tick()
+                os.utime(path, (stamps[path], stamps[path]))
+
+    def run(argv, **_):
+        """agentops itself, in this process, with a registry of its own."""
+        if argv[2] == "event":
+            with open(argv[-1]) as f:
+                data = json.load(f)
+            problem = agentops.event_problems("review.run", data)
+            if not problem:
+                agentops.record_event(registry, "review.run", data)
+            return types.SimpleNamespace(returncode=1 if problem else 0, stdout="", stderr=problem or "")
+        out = json.dumps({"reviews": agentops.review_records(registry)}) if argv[2] == "reviews" else ""
+        return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    def recorded():
+        return [review_of(r) for r in agentops.review_records(registry)]
+
+    def saved():
+        out = {}
+        for path in glob.glob(os.path.join(PENDING, session, "review-*.json")):
+            with open(path) as f:
+                record = json.load(f)
+            assert review_of(record) not in out, "two copies of one review"
+            out[review_of(record)] = (path, record)
+        return out
+
+    def record_with(path, review, record, runs):
+        """The recording command on this file, as the hook answers it."""
+        had = review in saved()
+        held = hook(f"python3 agentops.py event review.run --data-file {q(bash_path(path))}", entries, session)
+        stamp()
+        if held:
+            waiting[review] = record
+        else:
+            if had and (review in waiting or saved()[review][1] != before.get(review, (None, None))[1]):
+                waiting[review] = record
+            if runs and run(["python3", "agentops.py", "event", path]).returncode == 0:
+                waiting.pop(review, None)
+
+    def end_turn():
+        was = recorded()
+        with open(TRANSCRIPT, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        answer_check.stop({"session_id": session, "transcript_path": TRANSCRIPT}, tries=1, pause=0)
+        for review in REVIEWS:
+            new = recorded().count(review) - was.count(review)
+            assert new <= (review in waiting), f"review {review} was recorded again"
+            if new:
+                del waiting[review]
+        assert set(saved()) == set(waiting), "a copy of a recorded review is left, or a waiting one is gone"
+
+    with mock.patch.dict(os.environ, ARCHITECT_PENDING_DIR=PENDING, ARCHITECT_AGENTOPS="agentops.py",
+                         CLAUDE_CODE_SESSION_ID=session), mock.patch.object(agentops, "now", now), \
+            mock.patch.object(answer_check, "subprocess", types.SimpleNamespace(
+                run=run, SubprocessError=subprocess.SubprocessError)):
+        ever = set()
+        for step in steps + [("answer", 1), ("answer", 2), ("end",), ("mend",), ("end",)]:
+            before = saved()
+            if step[0] == "answer":
+                entries.append(says(text("\n".join(f"- **{i}**: adopt." for i in ids if i[1] == str(step[1])))))
+            elif step[0] == "end":
+                end_turn()
+            elif step[0] == "mend":  # what agentops still refuses is put right, in the saved copy
+                for review, (path, _) in saved().items():
+                    waiting[review] = version(review, "whole")
+                    with open(path, "w") as f:
+                        json.dump(waiting[review], f)
+                stamp()
+            elif step[0] == "run":
+                record = version(*step[1:3])
+                record_with(record_file(record, ""), step[1], record, step[3])
+            elif step[1] in before:  # fix
+                path, record = before[step[1]][0], version(*step[1:3])
+                with open(path, "w") as f:
+                    json.dump(record, f)
+                stamp()
+                waiting[step[1]] = record
+                record_with(path, step[1], record, step[3])
+            ever |= set(waiting)
+            for review, record in waiting.items():
+                assert saved()[review][1] == record, f"review {review}'s record is neither saved nor recorded"
+        assert not saved() and ever <= set(recorded())

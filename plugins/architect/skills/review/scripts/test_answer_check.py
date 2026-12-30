@@ -759,6 +759,84 @@ class SavedCopy(unittest.TestCase):
         self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
         self.assertEqual((self.recorded(), self.saved()), ([earlier, RECORD], []))
 
+    def test_a_corrected_record_let_through_clears_the_copy_saved_before_it(self):
+        # the record was held with a finding left out; the session put it right in its own file, answered, and ran the
+        # command. The copy, found by its exact ids, was no longer this review's, and was recorded as well
+        short = dict(RECORD, findings=RECORD["findings"][:2])
+        renumbered = json.loads(json.dumps(RECORD).replace("R1.", "R2."))
+        for held, answer in ((short, ANSWER), (renumbered, ANSWER.replace("R1.", "R2.") + ANSWER)):
+            with self.subTest(held["findings"][0]["id"]):
+                self.setUp()
+                self.entries[3:4] = [hand_back(REPORT + REPORT.replace("R1.", "R2."))]
+                self.write(held)
+                self.assertIsNone(self.run_command())
+                self.entries.append(says(answer))
+                self.write(RECORD)
+                self.assertEqual(self.run_command().returncode, 0)
+                self.assertIsNone(self.end_turn("Recorded the review."))
+                self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_saved_copy_whose_ids_were_corrected_is_recorded_once(self):
+        # agentops refused the saved record for an id left out; the session wrote it in and ran the command
+        bad = json.loads(json.dumps(RECORD))
+        del bad["findings"][2]["id"]
+        self.write(bad)
+        self.assertIsNone(self.run_command())
+        self.assertIn("Missing: findings[2].id", self.end_turn(ANSWER)["reason"])
+        [saved] = self.saved()
+        self.write(RECORD, saved)
+        self.assertEqual(self.run_command(saved).returncode, 0)
+        self.assertIsNone(self.end_turn("Recorded the review.", active=True))
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_record_corrected_while_it_is_held_is_saved_once(self):
+        self.write(dict(RECORD, findings=RECORD["findings"][:2]))
+        self.assertIsNone(self.run_command())
+        self.write(RECORD)
+        self.assertIsNone(self.run_command())
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_two_reviews_with_one_number_are_both_kept(self):
+        # a session can give two reviews one number (10 pairs in the owner's registry, two of them held and recorded
+        # together): a copy found by the number alone would write one over the other
+        other = json.loads(json.dumps(dict(RECORD, findings=RECORD["findings"][:1])))
+        other["findings"][0]["claim"] = "another review's claim"
+        for record in (RECORD, other):
+            self.write(record)
+            self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 2)
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)  # the second goes in by itself, the first at the turn's end
+        self.assertIn("recorded review R1", self.end_turn()["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([other, RECORD], []))
+
+    def test_a_damaged_copy_does_not_stop_another_review_from_being_held(self):
+        os.makedirs(os.path.join(self.pending, "s1"))
+        for i, damaged in enumerate(('{"findings": [{"id": "R1.C1"', "[]", '{"findings": 3}', '{"findings": [3]}')):
+            with open(os.path.join(self.pending, "s1", f"review-0{i}.json"), "w") as f:
+                f.write(damaged)
+        self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 5)
+
+    def test_which_records_are_of_one_review(self):
+        def record(**findings):
+            return {"findings": [{"id": i.replace("_", "."), "claim": c} if c else {"id": i.replace("_", ".")}
+                                 for i, c in findings.items()]}
+        one = record(R1_C1="slow", R1_S1="cache it")
+        for other, same in ((record(R1_C1="slow", R1_S1="cache it", R1_T1="more"), True),
+                            (record(R1_C1="slow", R1_S2="cache it"), True),       # an id put right
+                            (record(R2_C1="slow", R2_S1="cache it"), True),       # the number put right
+                            (record(R1_C1="slow", R1_S1="cache the file"), True),  # a claim put right
+                            (record(R1_C1=None, R1_S1=None), True),               # its claims left out
+                            (record(R1_C1="wrong unit", R1_S1="two loops"), False),  # another review, same number
+                            (record(R1_T1="wrong unit"), False),
+                            (record(R2_C1="slow", R2_S1="two loops"), False),      # the next one, raising one again
+                            ({"findings": []}, False), ({}, False)):
+            with self.subTest(other=other):
+                self.assertEqual(answer_check.same_review(one, other), same)
+                self.assertEqual(answer_check.same_review(other, one), same)
+
 
 class FindAgentops(unittest.TestCase):
     """answer_check finds agentops.py installed, or synced from the claude.ai account."""

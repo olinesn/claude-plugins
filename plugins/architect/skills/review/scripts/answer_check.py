@@ -580,13 +580,41 @@ def pending_dir(session):
     return os.path.join(root, re.sub(r"[^\w.-]", "_", session))
 
 
-def pending_path(session, ids):
-    """The saved file for this review: the one already saved, or a new name that sorts by when it was saved, so
-    two reviews held in one turn are recorded in their order (a name of the ids' hash alone recorded review 2 first
-    in a fresh cloud session on 17 December)."""
-    key = hashlib.sha1(" ".join(ids).encode()).hexdigest()[:12]
-    found = sorted(glob.glob(os.path.join(pending_dir(session), "review-*" + key + ".json")))
-    return found[0] if found else os.path.join(pending_dir(session), f"review-{time.time_ns():020d}-{key}.json")
+def claims_of(record):
+    """(id, claim) of each finding that has a claim; its id is None where it has none."""
+    return [(f["id"] if isinstance(f.get("id"), str) else None, f["claim"]) for f in record.get("findings") or []
+            if isinstance(f, dict) and isinstance(f.get("claim"), str) and f["claim"].strip()]
+
+
+def same_review(a, b):
+    """Whether two records are of one review, one of them corrected since: a finding added, an id or a field put
+    right. The claims tell. On 30 December 2026 the owner's registry held 835 pairs of reviews that shared a session,
+    and only the one review recorded twice had a claim in common. The review's number alone doesn't: 10 of the pairs
+    were different reviews with one number, two of them recorded within the same minute, and taking one for the other
+    loses a record."""
+    mine, theirs = claims_of(a), claims_of(b)
+    if mine and [c for _, c in mine] == [c for _, c in theirs]:
+        return True  # only ids or other fields differ, the review's number perhaps
+    ids = set(ids_of(a)), set(ids_of(b))
+    if not {i.split(".")[0] for i in ids[0]} & {i.split(".")[0] for i in ids[1]}:
+        return False
+    if {c for _, c in mine} & {c for _, c in theirs}:
+        return True
+    # no claim in common, with ids that are: another review of that number, unless the claims are what was missing
+    shared = ids[0] & ids[1]
+    return bool(shared) and not shared & {i for i, _ in mine} & {i for i, _ in theirs}
+
+
+def saved_copy(session, record):
+    """The file this review's record was saved in when it was held earlier, or None."""
+    for path in sorted(glob.glob(os.path.join(pending_dir(session), "review-*.json"))):
+        try:
+            with open(path) as f:
+                if same_review(json.load(f), record):
+                    return path
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue  # a copy that can't be read as a record is none of this review
+    return None
 
 
 def write_record(path, record):
@@ -596,18 +624,23 @@ def write_record(path, record):
     os.replace(path + ".tmp", path)
 
 
-def save_pending(session, ids, record):
+def save_pending(session, record):
+    """Save a held record: over the copy of the same review where there is one, or under a new name that sorts by when
+    it was saved, so two reviews held in one turn are recorded in their order (a name of the ids' hash alone recorded
+    review 2 first in a fresh cloud session on 17 December)."""
     os.makedirs(pending_dir(session), exist_ok=True)
-    write_record(pending_path(session, ids), record)
+    key = hashlib.sha1(json.dumps(record, sort_keys=True).encode()).hexdigest()[:12]
+    write_record(saved_copy(session, record)
+                 or os.path.join(pending_dir(session), f"review-{time.time_ns():020d}-{key}.json"), record)
 
 
-def about_to_record(session, ids, record):
+def about_to_record(session, record):
     """A command that records this review was let through. It hasn't run yet, and agentops can still refuse its record
     (a missing field), so a copy saved when it was held earlier stays: it becomes what the command is about to write.
     The turn's end drops it once the registry holds the review, recorded since the copy was last written. So a copy
     that already says the same is left alone: the same command may have run before."""
-    path = pending_path(session, ids)
-    if not os.path.exists(path):
+    path = saved_copy(session, record)
+    if not path:
         return
     with open(path) as f:
         same = json.load(f) == record
@@ -745,9 +778,9 @@ def check(event, tries=4, pause=1.0):
         missing = [fid for ids, record in records for fid in (unanswered(ids, transcript, audit=is_audit(record))
                                                                or [])]
         if not missing:
-            for ids, record in records if session else []:
+            for _, record in records if session else []:
                 if record is not None:
-                    about_to_record(session, ids, record)
+                    about_to_record(session, record)
             return None
         if attempt + 1 < tries:
             time.sleep(pause)
@@ -755,8 +788,8 @@ def check(event, tries=4, pause=1.0):
     saved = bool(session) and all(record is not None for _, record in records)
     if saved:
         try:
-            for ids, record in records:
-                save_pending(session, ids, record)
+            for _, record in records:
+                save_pending(session, record)
         except OSError:
             saved = False
     if saved:
@@ -810,7 +843,7 @@ def stop(event, tries=4, pause=1.0):
             saved = os.path.getmtime(path)
         except (OSError, ValueError):
             continue
-        if any(when >= saved and ids_of(r) == ids_of(record) for when, r in done):
+        if any(when >= saved and same_review(r, record) for when, r in done):
             os.remove(path)  # a command the hook let through recorded it, since this copy was last written
             continue
         left = None
