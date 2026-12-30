@@ -4,8 +4,8 @@ for the architect agent.
 
 Usage:
   digest.py [TRANSCRIPT.jsonl] [--out PATH] [--result-chars N] [--max-chars N]
-            [--include-subagents] [--arbiter | --audit-key] [--review ID]
-            [--reports ID,ID]
+            [--include-subagents] [--arbiter | --audit-key | --outside]
+            [--review ID] [--reports ID,ID]
 
 With no transcript argument, finds <config>/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl, where <config> is
 $CLAUDE_CONFIG_DIR, or ~/.claude when that is not set.
@@ -34,6 +34,10 @@ where the review ids don't tell. --audit-key prints which was which, for the ses
 record once the arbiter has reported: for the reports the latest --arbiter run judged, by the same --review and --reports. If the
 session saw the key (in a tool's output) after the audit's reviewers started (an arbiter run again after it, say), the
 arbiter's digest warns at the top that the audit is no longer blind.
+
+--outside writes the digest an outside opinion reads (outside_opinion.py passes it, with the --review it was given): it
+is part of the review whose reviewers it runs beside, also when they have reported before it starts, so it gets that
+review's number and their reports are hidden, as from one another.
 """
 import base64, binascii, hashlib, json, os, re, shlex, sys, glob, argparse, tempfile
 from collections import Counter
@@ -321,6 +325,15 @@ def option(words, name):
         if w.startswith(name + "="):
             return w.split("=", 1)[1]
     return None
+
+
+def runs_outside(name, inp):
+    """Whether a tool call runs outside_opinion.py, in either mode."""
+    cmd = as_text(inp.get("command")) if name == "Bash" else ""
+    try:
+        return "outside_opinion.py" in cmd and script_words(cmd, "outside_opinion.py") is not None
+    except ValueError:  # quotes that don't close
+        return True
 
 
 def is_audit_outside(name, inp):
@@ -651,7 +664,10 @@ def parse(path, result_chars, stats, sidechain_ok, lines=None, marks=None):
                     steps.append((dt, "CALL", f"CALL {name}: {fmt_input(name, inp)}{dup}"))
                     if kind:
                         review_calls[tid] = {"kind": kind, "group": groups[tid], "input": inp, "tid": tid,
-                                             "call_step": len(steps), "aid": tid, "review": review_id(name, inp)}
+                                             "call_step": len(steps), "aid": tid, "review": review_id(name, inp),
+                                             "reply": groups[tid]}
+                    if runs_outside(name, inp):
+                        stats["outside_reply"] = groups[tid]  # the reply that ran the outside opinion last
                     for task in background:
                         if reads_output(name, inp, task):
                             reading[tid] = task
@@ -891,6 +907,17 @@ def join_reruns(calls, reports, steps=(), audit=False, known=()):
         prev = g
     for r in reports:
         r["group"] = moved.get(r["group"], r["group"])
+
+
+def outside_group(calls, named, newest, reply):
+    """The review an outside opinion is part of: the one whose id it was given (named), or, where no call carries that
+    id, the newest one (newest) when the reply that ran it (reply) also started one of its reviewers. None when neither
+    tells: one a session runs by itself, after a review, is not part of that review."""
+    if named and any(c["group"] == named for c in calls.values()):
+        return named
+    beside = reply and any(c["group"] == newest and c["kind"] == "architect" and c.get("reply") == reply
+                           for c in calls.values())
+    return newest if beside else None
 
 
 def hide(text, words):
@@ -1282,6 +1309,9 @@ def main():
                           "wrote which hidden; written to a temp file named arbiter-digest-*.md unless --out names one")
     who.add_argument("--audit-key", action="store_true",
                      help="print which model was Reviewer A and which B in the latest audit, and stop")
+    who.add_argument("--outside", action="store_true",
+                     help="the digest an outside opinion reads: it is part of the review whose reviewers it runs beside "
+                          "(the one --review names), so their reports are hidden, also when they came first")
     ap.add_argument("--reports", metavar="ID,ID",
                     help="with --arbiter: the calls whose reports the arbiter judges, by agent id (or tool-use id; "
                          "the outside opinion's comes with them), when --arbiter refuses because it counted a "
@@ -1290,11 +1320,12 @@ def main():
     ap.add_argument("--review", metavar="ID",
                     help="with --arbiter: the audit's review id, as its reviewers' briefs give it (by default, the "
                          "review started last). With --audit-key: the same (by default, what the latest --arbiter run "
-                         "was given)")
+                         "was given). With --outside: the id of the review it is part of")
     a = ap.parse_args()
-    for given, name in ((a.reports, "--reports"), (a.review, "--review")):
-        if given is not None and not (a.arbiter or a.audit_key):
-            ap.error(f"{name} goes with --arbiter or --audit-key")
+    if a.reports is not None and not (a.arbiter or a.audit_key):
+        ap.error("--reports goes with --arbiter or --audit-key")
+    if a.review is not None and not (a.arbiter or a.audit_key or a.outside):
+        ap.error("--review goes with --arbiter, --audit-key or --outside")
     path = a.transcript or find_transcript()
 
     stats = {"first": None, "last": None, "tools": Counter(), "calls": Counter(), "errors": 0}
@@ -1315,7 +1346,7 @@ def main():
     run = runs[-1] if a.audit_key and runs else None
     review = a.review if a.review is not None else run_option(run["command"], "--review") if run else None
     named = ID_GROUP + review if review is not None else None
-    if named and named not in known:
+    if named and named not in known and not a.outside:
         sys.exit(f"digest.py --review {review}: no reviewer's call in this transcript carries this review id. Ids "
                  "found: " + (", ".join(sorted(g[len(ID_GROUP):] for g in known)) or "none"))
     ids = a.reports if a.reports is not None else run_option(run["command"], "--reports") if run else None
@@ -1338,14 +1369,17 @@ def main():
     have = {r["tid"] for r in reports}
     pending = [c for c in calls.values() if c["group"] == newest and c["kind"] == "architect"
                and c["tid"] not in have and not c.get("failed") and not c.get("empty")]
-    if pending and not a.arbiter:
+    # the review whose reviewer, or outside opinion, reads this
+    ours = outside_group(calls, named, newest, stats.get("outside_reply")) if a.outside else None
+    ours = ours or (newest if pending else None)
+    if ours and not a.arbiter:
         for r in reports:
-            if r["group"] == newest:
+            if r["group"] == ours:
                 steps[r["step"] - 1] = (steps[r["step"] - 1][0], "REVIEW", "REVIEW: another reviewer's report in "
                                         "this same review (hidden: the reviewers of one review work on their own)")
         # and a report handed back since this review started whose call has not returned: until it does, it can't
         # be told from another reviewer's
-        start = min(c["call_step"] for c in calls.values() if c["group"] == newest and c["call_step"])
+        start = min(c["call_step"] for c in calls.values() if c["group"] == ours and c["call_step"])
         for s in early:
             if s > start:
                 steps[s - 1] = (steps[s - 1][0], "REVIEW", "REVIEW: a report handed back while this review's "
@@ -1414,7 +1448,7 @@ def main():
         for sf in sub_files:
             if hidden is not None and is_hidden_reviewer(sf, hidden):
                 continue
-            if pending and (calls_of.get(subagent_meta(sf).get("toolUseId")) or {}).get("group") == newest:
+            if ours and (calls_of.get(subagent_meta(sf).get("toolUseId")) or {}).get("group") == ours:
                 continue  # the reviewers of one review work on their own
             steps.append((0, "EVENT", f"===== SUBAGENT TRANSCRIPT {os.path.basename(sf)} ====="))
             steps += parse(sf, a.result_chars, stats, sidechain_ok=True)
@@ -1495,7 +1529,7 @@ def main():
     # audit's arbiter joins its reviewers'). Only where no report was found (an older background run) fall back to
     # the relays: a later message can quote both a report's mark and "Executor response" without being a relay, so they
     # over-count
-    current = group if a.arbiter else newest if pending else None
+    current = group if a.arbiter else ours
     number = order.index(current) + 1 if current in order else len(order or relays) + 1
     earlier = number - 1
     shown = [r for r in reports if order.index(r["group"]) < earlier] if order else []

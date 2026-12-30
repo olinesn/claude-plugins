@@ -759,6 +759,36 @@ class OutsideOpinionTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertTrue(r.stdout.startswith("## Verdict\nR1.O1 half a find\n\n(the outside opinion's answer was cut off"))
 
+    def test_reasoning_cut_off_before_it_closed_is_no_report(self):
+        # a model that ran out of room while still thinking never closed its <think> block: its raw reasoning was
+        # printed as the report, with exit 0, for an audit's arbiter to grade
+        thinking = "<think>\nLet me look at step 12. Maybe the executor skipped the test, or maybe"
+        for setting in ("ollama:qwen3.6:35b {url}", "server:{url}/v1"):
+            room, empty = "the model ran out of room before it answered", "the server at .* gave an empty answer"
+            for answer in (thinking, "\n  " + thinking, "<think>first</think>\n" + thinking,
+                           thinking[len("<think>\n"):]):  # the server put the opening tag in the prompt
+                for cut, why in ((True, room), (False, empty)) if answer.lstrip().startswith("<") else ((True, room),):
+                    with self.subTest(setting=setting, answer=answer, cut=cut):
+                        url, _ = self.stand_in_server(answer, cut=cut)
+                        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": setting.format(url=url)})
+                        self.assertEqual(r.returncode, 1)
+                        self.assertRegex(r.stdout, "^outside opinion: " + why)
+                        self.assertNotIn("step 12", r.stdout)
+
+    def test_a_cut_off_report_keeps_what_came_before_more_reasoning(self):
+        url, _ = self.stand_in_server("## Verdict\nR1.O1 a find\n<think>\nis there a second", cut=True)
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"server:{url}/v1"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(r.stdout.startswith("## Verdict\nR1.O1 a find\n\n(the outside opinion's answer was cut off"))
+
+    def test_a_whole_report_that_quotes_the_tag_is_kept_whole(self):
+        # a review of this very script quotes it
+        for report in ("## Verdict\nR1.O1 an unclosed `<think>` counts as the answer.\nR1.O2 another",
+                       "## Verdict\nR1.O1 it misses this:\n<think>\nR1.O2 another"):
+            url, _ = self.stand_in_server("<think>weighing it up</think>\n" + report)
+            r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"server:{url}/v1"})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, report))
+
     def test_ollama_on_another_machine_by_its_host(self):
         url, seen = self.stand_in_server("R1.O1 from the other machine")
         r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "ollama:qwen3:32b",
@@ -1346,6 +1376,104 @@ def reinvoked(t, args=None, split=False):
              (f"\n\nARGUMENTS: {args}" if args else ""))
     blocks = [RELOADED, skill] if split else [f"{RELOADED}\n\n{skill}"]
     return entry("user", [{"type": "text", "text": b} for b in blocks], t, isMeta=True)
+
+
+class LateOutsideOpinionTest(unittest.TestCase):
+    """An outside opinion that starts once the reviewers beside it have reported (its Bash call waited for a permission
+    answer, or the app ran it after them) was told it was the next review, and was shown both their reports."""
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+
+    def prompt(self, entries, mode, *args):
+        """What the outside reviewer is given: outside_opinion.py run with one that answers with its prompt."""
+        write(os.path.join(self.home, ".claude", "projects", "-w", f"{SID}.jsonl"),
+              [json.dumps(e) for e in entries], time.time())
+        echo = shlex.join([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"])
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID, ARCHITECT_OUTSIDE_REVIEWER=echo)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--mode", mode, *args], env=env,
+                           cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    @staticmethod
+    def review(mode, rid, n, minute, message=False, outside=True):
+        """A review's two reviewers and its outside opinion, started in one reply, and the reviewers' reports, in
+        their results or (message) handed back as messages."""
+        def t(second):
+            return f"2026-01-01T00:{minute:02d}:{second:02d}Z"
+        brief = "Mode: deep\n" + (f"Review id: {rid}\n" if rid else "")
+        blocks = [{"type": "tool_use", "id": f"r{n}{who}", "name": "Agent", "input": {
+            "subagent_type": "architect:architect", "model": model, "effort": "high", "description": "Reviewer",
+            "prompt": brief}} for who, model in (("a", "fable"), ("b", "opus"))]
+        if outside:
+            blocks.append({"type": "tool_use", "id": f"o{n}", "name": "Bash", "input": {
+                "command": f"python3 /p/scripts/outside_opinion.py --mode {mode}"
+                           + (f" --review {rid}" if rid else "") + ' --focus "general review"', "timeout": 600000}})
+        out = [entry("user", f"/architect:review {mode}", t(0)), entry("assistant", blocks, t(1), f"m{n}")]
+        for i, who in enumerate("ab"):
+            tid, aid, report = f"r{n}{who}", f"a{n}{who}" + "0" * 13, f"## Verdict\nREPORT {n}{who}\n**R{n}.C1** one"
+            if message:
+                out += [entry("user", [{"type": "tool_result", "tool_use_id": tid, "content": f"This agent's report was "
+                                        f'delivered to you as a message from "{aid}". Read it there.'}], t(20 + i),
+                              toolUseResult={"agentId": aid}), app_handed_back(aid, report, t(22 + i))]
+            else:
+                out.append(app_finished(tid, aid, report, t(20 + i)))
+        return out
+
+    def test_it_has_its_reviews_number_and_not_the_reviewers_reports(self):
+        for mode in ("audit", "deep"):
+            for rid in ("1766500001", None):  # None: an older session, whose calls carry no id
+                for message in (False, True):
+                    with self.subTest(mode=mode, rid=rid, message=message):
+                        out = self.prompt(self.review(mode, rid, 1, 1, message), mode, *(["--review", rid] if rid else []))
+                        self.assertIn("this review is number 1 in this session", out)
+                        self.assertNotIn("REPORT 1", out)
+                        self.assertEqual(out.count("another reviewer's report in this same review (hidden"), 2)
+
+    def test_one_sent_to_the_background_is_told_the_same(self):
+        launched = entry("user", [{"type": "tool_result", "tool_use_id": "o1", "content":
+                                   "Command running in background with ID: bo1. Output is being written to: /t/bo1.output."}],
+                         "2026-01-01T00:01:02Z", toolUseResult={"backgroundTaskId": "bo1"})
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                entries = self.review(mode, "1766500001", 1, 1)
+                out = self.prompt(entries[:2] + [launched] + entries[2:], mode, "--review", "1766500001")
+                self.assertIn("this review is number 1 in this session", out)
+                self.assertNotIn("REPORT 1", out)
+
+    def test_one_run_again_in_a_later_reply_is_told_the_same(self):
+        # it failed beside the reviewers, and the session ran it again once they had reported: only its id tells
+        rid = "1766500001"
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                failed = entry("user", [{"type": "tool_result", "tool_use_id": "o1", "is_error": True,
+                                         "content": "outside opinion: can't reach the server"}], "2026-01-01T00:01:09Z")
+                again = entry("assistant", [{"type": "tool_use", "id": "o2", "name": "Bash", "input": {
+                    "command": f"python3 /p/scripts/outside_opinion.py --mode {mode} --review {rid}"}}],
+                    "2026-01-01T00:02:00Z", "m2")
+                out = self.prompt(self.review(mode, rid, 1, 1) + [failed, again], mode, "--review", rid)
+                self.assertIn("this review is number 1 in this session", out)
+                self.assertNotIn("REPORT 1", out)
+
+    def test_an_earlier_reviews_reports_are_still_shown(self):
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                entries = self.review("deep", "1766500001", 1, 1, outside=False) + self.review(mode, "1766500002", 2, 5)
+                out = self.prompt(entries, mode, "--review", "1766500002")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertEqual((out.count("REPORT 1a"), out.count("REPORT 1b"), out.count("REPORT 2")), (1, 1, 0))
+
+    def test_one_run_by_itself_after_a_review_is_the_next_review(self):
+        # nobody's second opinion: it follows up on the review before it, whose reports it reads
+        for mode, args in (("deep", []), ("audit", []), ("audit", ["--review", "1766500009"])):
+            with self.subTest(mode=mode, args=args):
+                alone = entry("assistant", [{"type": "tool_use", "id": "o9", "name": "Bash", "input": {
+                    "command": " ".join(["python3 /p/scripts/outside_opinion.py --mode", mode, *args])}}],
+                    "2026-01-01T00:09:00Z", "m9")
+                out = self.prompt(self.review("deep", "1766500001", 1, 1, outside=False) + [alone], mode, *args)
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("REPORT 1a", out)
 
 
 class BlindDigest(unittest.TestCase):

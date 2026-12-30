@@ -427,9 +427,11 @@ class AnswerCheck(unittest.TestCase):
             f.write("".join(json.dumps(e) + "\n" for e in entries))
         fake = os.path.join(self.dir, "fake_agentops.py")
         with open(fake, "w") as f:
-            # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call is
-            # logged with the session id it was given
+            # a stand-in for agentops: `event` copies the record (and keeps every one, in order); every call that
+            # writes is logged with the session id it was given. `reviews`, which only reads, isn't, and says nothing
             f.write("import os, sys, shutil\n"
+                    "if sys.argv[1] == 'reviews':\n"
+                    "    sys.exit()\n"
                     f"open({os.path.join(self.dir, 'args.txt')!r}, 'a').write(' '.join(sys.argv[1:]) + ' session='"
                     " + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + '\\n')\n"
                     f"if {refusal!r} and sys.argv[1] == 'event':\n"
@@ -555,13 +557,23 @@ class AnswerCheck(unittest.TestCase):
             recorded = json.load(f)
         self.assertEqual((recorded["type"], recorded["session"], recorded["data"]), ("review.run", "s1", RECORD))
 
-    def test_a_command_let_through_later_clears_the_saved_record(self):
-        # the session answered and ran the command itself: the record must not be written a second time
+    @unittest.skipUnless(os.path.exists(AGENTOPS), "agentops isn't in this checkout")
+    def test_a_command_let_through_later_records_the_review_once(self):
+        # the session answered and ran the command itself: the record must not be written a second time. The command
+        # really runs, against a registry of its own: until it has, nothing is recorded, so the saved copy may still
+        # be there (this test once asked for it to be gone before)
+        registry = os.path.join(self.dir, "registry")
+        subprocess.run(["git", "init", "-q", registry], check=True)
+        env = dict(AGENTOPS_HOME=os.path.join(self.dir, "agentops-home"), AGENTOPS_REGISTRY=registry,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         self.held_then_saved()
-        self.assertIsNone(self.hook(started() + [hand_back(REPORT), says(ANSWER)], session="s1"))
+        answered = started() + [hand_back(REPORT), says(ANSWER)]
+        self.assertIsNone(self.hook(answered, session="s1"))
+        subprocess.run([sys.executable, AGENTOPS, "event", "review.run", "--data-file", self.file], check=True,
+                       capture_output=True, env=dict(os.environ, CLAUDE_CODE_SESSION_ID="s1", **env))
+        self.assertIsNone(self.stop(answered, last=ANSWER, agentops=AGENTOPS, **env))
         self.assertEqual(os.listdir(os.path.join(self.pending, "s1")), [])
-        self.assertIsNone(self.stop(started() + [hand_back(REPORT), says(ANSWER)], last=ANSWER))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "recorded.json")))
+        self.assertEqual(sum(len(names) for _, _, names in os.walk(os.path.join(registry, "events"))), 1)
 
     def test_the_hold_points_to_the_card_and_says_not_to_run_the_command_again(self):
         held = self.held_then_saved()
@@ -621,6 +633,226 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(bash, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" hook'])
         stop = [h["command"] for g in hooks.get("Stop", []) for h in g["hooks"]]
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
+
+
+@unittest.skipUnless(os.path.exists(AGENTOPS), "agentops isn't in this checkout")
+class SavedCopy(unittest.TestCase):
+    """A held record's saved copy goes only once the review is in the registry, which holds it once. The real
+    agentops answers here, with a registry of its own."""
+    hook, stop, held_then_saved = AnswerCheck.hook, AnswerCheck.stop, AnswerCheck.held_then_saved
+
+    def setUp(self):
+        AnswerCheck.setUp(self)
+        self.registry = os.path.join(self.dir, "registry")
+        subprocess.run(["git", "init", "-q", self.registry], check=True)
+        self.env = dict(AGENTOPS_HOME=os.path.join(self.dir, "agentops-home"), AGENTOPS_REGISTRY=self.registry,
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.entries = started() + [hand_back(REPORT), says("Recording it.")]
+
+    def write(self, record, path=None):
+        with open(path or self.file, "w") as f:
+            json.dump(record, f)
+
+    def record_it(self, path, session="s1"):
+        return subprocess.run([sys.executable, AGENTOPS, "event", "review.run", "--data-file", path], text=True,
+                              capture_output=True, env=dict(os.environ, CLAUDE_CODE_SESSION_ID=session, **self.env))
+
+    def run_command(self, path=None):
+        """The session's recording command: the hook sees it, and it runs only when the hook lets it through.
+        Returns what agentops answered, or None when it was held."""
+        path = path or self.file
+        if self.hook(self.entries, f"python3 agentops.py event review.run --data-file {path}", session="s1"):
+            return None
+        return self.record_it(path)
+
+    def end_turn(self, closing="Done.", active=False):
+        out = self.stop(self.entries, last=closing, active=active, agentops=AGENTOPS, **self.env)
+        self.entries.append(says(closing))
+        return out
+
+    def saved(self):
+        folder = os.path.join(self.pending, "s1")
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+
+    def recorded(self):
+        events = sorted(os.path.join(d, n) for d, _, names in os.walk(os.path.join(self.registry, "events"))
+                        for n in names)
+        out = []
+        for path in events:
+            with open(path) as f:
+                out.append(json.load(f)["data"])
+        return out
+
+    def missing_a_field(self):
+        bad = json.loads(json.dumps(RECORD))
+        del bad["findings"][0]["claim"]
+        return bad
+
+    def test_the_command_the_turn_end_asks_for_finds_the_saved_copy(self):
+        # agentops refused the saved record at the turn's end, and the hook said to fix the file and run a command on
+        # it. Letting that command through deleted the file before it ran: it found nothing, and the record was lost
+        self.write(self.missing_a_field())
+        self.assertIsNone(self.run_command())
+        reason = self.end_turn(ANSWER)["reason"]
+        [saved] = self.saved()
+        self.assertIn(f"Fix the file, then run `python3 {AGENTOPS} event review.run --data-file {saved}`", reason)
+        # the session fixes one field and breaks another: agentops refuses it again, and the copy is still there
+        wrong = json.loads(json.dumps(RECORD))
+        wrong["findings"][0]["verdict"] = "agree"
+        self.write(wrong, saved)
+        self.assertIn("findings[0].verdict", self.run_command(saved).stderr)
+        self.assertEqual(self.saved(), [saved])
+        self.write(RECORD, saved)
+        self.assertEqual(self.run_command(saved).returncode, 0)
+        self.assertIsNone(self.end_turn("Recorded the review.", active=True))
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_record_refused_after_it_was_let_through_is_still_saved(self):
+        # held, then run again on the session's own file with a field missing: agentops refuses it, and the turn's end
+        # says so on the copy, which holds what the session last tried to record
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.write(self.missing_a_field())
+        self.assertIn("Missing: findings[0].claim", self.run_command().stderr)
+        self.assertIn("Missing: findings[0].claim", self.end_turn()["reason"])
+        [saved] = self.saved()
+        with open(saved) as f:
+            self.assertEqual(json.load(f), self.missing_a_field())
+        self.write(RECORD, saved)  # fixed, and left to the turn's end
+        self.assertIn("recorded review R1", self.end_turn(active=True)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_command_let_through_that_never_ran_is_recorded_at_the_turns_end(self):
+        # the person, or another hook, can still refuse a command this one lets through
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.assertIsNone(self.hook(self.entries, session="s1"))
+        self.assertIn("recorded review R1", self.end_turn()["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_the_same_command_let_through_again_does_not_record_it_again(self):
+        # it ran the first time; the second time the person refused it. The copy, unchanged, is no newer than the record
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.assertIsNone(self.hook(self.entries, session="s1"))
+        self.assertIsNone(self.end_turn())
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_another_sessions_record_does_not_clear_the_copy(self):
+        # a fork of this session recorded the same review as its own
+        self.held_then_saved()
+        self.assertEqual(self.record_it(self.file, "s2").returncode, 0)
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD, RECORD], []))
+
+    def test_a_review_recorded_before_the_copy_was_saved_does_not_clear_it(self):
+        # the registry holds an earlier review with the same ids: the one saved now is another
+        earlier = json.loads(json.dumps(RECORD))
+        earlier["findings"][0]["claim"] = "an earlier claim"
+        self.write(earlier)
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.entries = self.entries[:-1]
+        self.write(RECORD)
+        self.held_then_saved()
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([earlier, RECORD], []))
+
+    def test_a_corrected_record_let_through_clears_the_copy_saved_before_it(self):
+        # the record was held with a finding left out; the session put it right in its own file, answered, and ran the
+        # command. The copy, found by its exact ids, was no longer this review's, and was recorded as well
+        no_claims = json.loads(json.dumps(RECORD))
+        for f in no_claims["findings"]:
+            del f["claim"]
+        for what, held in (("a finding", dict(RECORD, findings=RECORD["findings"][:2])), ("its claims", no_claims)):
+            with self.subTest(left_out=what):
+                self.setUp()
+                self.write(held)
+                self.assertIsNone(self.run_command())
+                self.entries.append(says(ANSWER))
+                self.write(RECORD)
+                self.assertEqual(self.run_command().returncode, 0)
+                self.assertIsNone(self.end_turn("Recorded the review."))
+                self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_saved_copy_whose_ids_were_corrected_is_recorded_once(self):
+        # agentops refused the saved record for an id left out; the session wrote it in and ran the command
+        bad = json.loads(json.dumps(RECORD))
+        del bad["findings"][2]["id"]
+        self.write(bad)
+        self.assertIsNone(self.run_command())
+        self.assertIn("Missing: findings[2].id", self.end_turn(ANSWER)["reason"])
+        [saved] = self.saved()
+        self.write(RECORD, saved)
+        self.assertEqual(self.run_command(saved).returncode, 0)
+        self.assertIsNone(self.end_turn("Recorded the review.", active=True))
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_record_corrected_while_it_is_held_is_saved_once(self):
+        self.write(dict(RECORD, findings=RECORD["findings"][:2]))
+        self.assertIsNone(self.run_command())
+        self.write(RECORD)
+        self.assertIsNone(self.run_command())
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_two_reviews_with_one_number_are_both_kept(self):
+        # a session can give two reviews one number (10 pairs in the owner's registry, two of them held and recorded
+        # together): a copy found by the number alone would write one over the other
+        other = json.loads(json.dumps(dict(RECORD, findings=RECORD["findings"][:1])))
+        other["findings"][0]["claim"] = "another review's claim"
+        for record in (RECORD, other):
+            self.write(record)
+            self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 2)
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)  # the second goes in by itself, the first at the turn's end
+        self.assertIn("recorded review R1", self.end_turn()["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([other, RECORD], []))
+
+    def test_two_reviews_with_one_claim_are_both_kept(self):
+        # the same thing is still wrong at the next review, in the same words (the pull request's own review, R1.C1)
+        first = dict(RECORD, findings=RECORD["findings"][:1])
+        second = json.loads(json.dumps(first).replace("R1.C1", "R2.C1"))
+        self.entries.append(hand_back("## Findings\n**R2.C1** one"))
+        for record in (first, second):
+            self.write(record)
+            self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 2)
+        self.entries.append(says("- **R2.C1**: adopt."))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.assertIn("recorded review R1", self.end_turn("- **R1.C1**: adopt.")["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([second, first], []))
+
+    def test_a_damaged_copy_does_not_stop_another_review_from_being_held(self):
+        os.makedirs(os.path.join(self.pending, "s1"))
+        for i, damaged in enumerate(('{"findings": [{"id": "R1.C1"', "[]", '{"findings": 3}', '{"findings": [3]}')):
+            with open(os.path.join(self.pending, "s1", f"review-0{i}.json"), "w") as f:
+                f.write(damaged)
+        self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 5)
+
+    def test_which_records_are_of_one_review(self):
+        def record(focus="the plan", **findings):
+            return {"focus": focus, "findings": [{"id": i.replace("_", "."), "claim": c} if c else
+                                                 {"id": i.replace("_", ".")} for i, c in findings.items()]}
+        one = record(R1_C1="slow", R1_S1="cache it")
+        for other, same in ((record(R1_C1="slow", R1_S1="cache it", R1_T1="more"), True),
+                            (record(R1_C1="slow", R1_S2="cache it"), True),       # an id put right
+                            (record(R1_C1="slow", R1_S1="cache the file"), True),  # a claim put right
+                            (record(R1_C1=None, R1_S1=None), True),               # its claims left out
+                            (record(R1_C1=None, R1_S1="cache it"), True),
+                            (record(focus="the tests", R1_C1=None, R1_S1=None), False),  # another's claims left out
+                            (record(R1_C1=None), False),
+                            (record(R1_C1="wrong unit", R1_S1="two loops"), False),  # another review, same number
+                            (record(R1_T1="wrong unit"), False),
+                            (record(R2_C1="slow", R2_S1="two loops"), False),      # the next one, raising one again
+                            (record(R2_C1="slow", R2_S1="cache it"), False),       # and raising all of them again
+                            ({"findings": []}, False), ({}, False)):
+            with self.subTest(other=other):
+                self.assertEqual(answer_check.same_review(one, other), same)
+                self.assertEqual(answer_check.same_review(other, one), same)
 
 
 class FindAgentops(unittest.TestCase):

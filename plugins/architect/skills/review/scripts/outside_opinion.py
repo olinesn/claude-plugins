@@ -23,8 +23,9 @@ two architects': the prompt asks for the architects' own finding ids and section
 Usage: outside_opinion.py [--mode deep|audit] [--review ID] [--focus TEXT] [--timeout SECONDS] [--name]
 Prints "off" when not turned on (exit 0); otherwise the outside reviewer's report (exit 0), or why it failed, as a
 line starting "outside opinion:" (exit 1). --review, the review's id, puts a line before and after the report, by
-which digest.py knows it wherever the session reads it. --name prints the reviewer's name (the model, or the command's name).
-The default time limit, 570 s, ends it before the Bash tool's own 10-minute limit.
+which digest.py knows it wherever the session reads it, and says which review's reports to keep from the reviewer.
+--name prints the reviewer's name (the model, or the command's name). The default time limit, 570 s, ends it before the
+Bash tool's own 10-minute limit.
 """
 import argparse, json, os, re, shlex, subprocess, sys, urllib.error, urllib.request
 
@@ -107,9 +108,16 @@ def context_for(prompt):
     return -(-need // 8192) * 8192
 
 
-def without_thinking(text):
-    # reasoning models served this way can put their reasoning before the answer, in <think> tags
-    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+def without_thinking(text, cut=False):
+    """The answer without the reasoning that a model served this way can put before it, in <think> tags. A block that is
+    never closed is reasoning to its end: the model ran out of room (cut), or stopped, while it was still thinking. In
+    an answer that wasn't cut off, only one at its start is: a report can quote the tag. Some models' reasoning comes
+    without the opening tag, which their server puts in the prompt: a text that was cut off before the Verdict, the
+    heading every report starts with, is taken for that."""
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    unclosed = re.search(r"(?m)^[ \t]*<think>" if cut else r"\A<think>", text)
+    text = (text[:unclosed.start()] if unclosed else text).strip()
+    return "" if cut and not re.search(r"(?m)^[ \t]*[#*]+[ \t]*Verdict\b", text) else text
 
 
 def post(url, body, timeout):
@@ -146,7 +154,7 @@ def ask_server(kind, where, model, prompt, timeout):
         raise RuntimeError(f"can't reach the server at {where} ({reason}); is it running?") from None
     except ValueError:
         raise RuntimeError(f"the server at {where} didn't answer in JSON") from None
-    text = without_thinking(text)
+    text = without_thinking(text, cut)
     if cut and not text:
         raise RuntimeError("the model ran out of room before it answered (its reasoning filled the context); "
                            "give it a larger context or a lower thinking level")
@@ -184,7 +192,11 @@ def main():
     if not cmd:
         print("off")
         return 0
-    d = subprocess.run([sys.executable, os.path.join(HERE, "digest.py")], capture_output=True, text=True)
+    # part of its review, also when it starts after the reviewers reported: it gets that review's number, not the next,
+    # and doesn't see their reports
+    review = ["--review", a.review] if a.review else []
+    d = subprocess.run([sys.executable, os.path.join(HERE, "digest.py"), "--outside", *review], capture_output=True,
+                       text=True)
     if d.returncode:
         print("outside opinion: the digest failed: " + d.stderr.strip()[-300:])
         return 1

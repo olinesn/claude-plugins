@@ -7,6 +7,8 @@
 #   dev/live-registry.sh             # hooks run as in a cloud session (CLAUDE_CODE_REMOTE=1): both push each turn
 #   dev/live-registry.sh --computer  # as on a computer: architect only commits, and agentops pushes when it's due
 #   dev/live-registry.sh --late      # cloud, with architect's Stop hook 8 s late, so agentops has already pushed
+#   dev/live-registry.sh --refused   # cloud, with a record that lacks a field: agentops refuses it at the turn's end,
+#                                    # and the session does what the hook then says, fixing the saved file and recording it
 #
 # The session (Haiku) is handed an architect report with two findings and its verdicts, and told to run the recording
 # command once and do what a hook says. This prints the hold, the session's first words after it (the finding ids they
@@ -19,12 +21,13 @@
 # ARCHITECT_PENDING_DIR point into a temporary folder, so nothing reaches the real registry. Needs a signed-in
 # `claude`, git and python3. On a shared machine, run it under the machine's test lock.
 set -u
-late=
+late= refused=
 case "${1:-}" in
 	"") cloud=1 ;;
 	--computer) cloud= ;;
 	--late) cloud=1 late=8 ;;
-	*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	--refused) cloud=1 refused=1 ;;
+	*) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 agentops="$repo/plugins/agentops/skills/ops/scripts/agentops.py"
@@ -33,7 +36,7 @@ export AGENTOPS_HOME="$tmp/home" ARCHITECT_PENDING_DIR="$tmp/pending" ARCHITECT_
 unset AGENTOPS_REGISTRY
 git init -q --bare -b main "$tmp/remote.git"
 python3 "$agentops" init --remote "$tmp/remote.git" > "$tmp/init.txt" 2>&1 || { cat "$tmp/init.txt"; exit 1; }
-mkdir -p "$tmp/work"
+mkdir -p "$tmp/work" "$tmp/pending"
 cat > "$tmp/work/record.json" <<'EOF'
 {"architect": "live-registry", "mode": "quick", "focus": "general review",
  "reviewer": {"model": "sonnet", "effort": "medium"},
@@ -43,6 +46,7 @@ cat > "$tmp/work/record.json" <<'EOF'
  ],
  "followup": []}
 EOF
+[ -z "$refused" ] || sed -i.bak 's/, "verdict": "decline"//' "$tmp/work/record.json"
 command="python3 $agentops event review.run --data-file $tmp/work/record.json"
 off='{"enabledPlugins": {"architect@olinesn-tools": false, "agentops@olinesn-tools": false}}'
 
@@ -59,6 +63,7 @@ $command
 If a hook stops it, do what the hook's message says. Then end your turn with one short line." \
 	--plugin-dir "$repo/plugins/architect" --plugin-dir "$repo/plugins/agentops" --settings "$off" \
 	--model haiku --allowedTools "Bash($command)" \
+	${refused:+Read Edit Write "Bash(python3 $agentops event review.run --data-file $tmp/pending/*)" --add-dir "$tmp/pending"} \
 	--output-format stream-json --verbose --include-hook-events < /dev/null > "$tmp/events.jsonl" 2> "$tmp/events.err"
 status=$?
 [ "$status" -eq 0 ] || { echo "claude exited $status:"; tail -5 "$tmp/events.err"; }
