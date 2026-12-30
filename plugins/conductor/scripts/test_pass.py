@@ -824,7 +824,7 @@ class SkillTest(Case):
             return text[start:text.index("- **The id** of each is", start)]
         here = skill_text("conductor", "pass")
         self.assertEqual(rule(here).replace("<out>/run/", "<out>/"), rule(skill_text("redteam", "attack")))
-        left = re.findall(r"`([^`]*left-out[^`]*/[^`]*)`", here)
+        left = re.findall(r"`(<out>[^`]*left-out[^`]*)`", here)
         self.assertEqual(len(left), 4)  # a file and the scripts' folder, for each of the two attacks
         self.assertEqual([p for p in left if not p.startswith("<out>/run/")], [])  # what the ledger keeps as evidence
 
