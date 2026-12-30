@@ -764,9 +764,10 @@ class OutsideOpinionTest(unittest.TestCase):
         # printed as the report, with exit 0, for an audit's arbiter to grade
         thinking = "<think>\nLet me look at step 12. Maybe the executor skipped the test, or maybe"
         for setting in ("ollama:qwen3.6:35b {url}", "server:{url}/v1"):
-            for answer in (thinking, "\n  " + thinking, "<think>first</think>\n" + thinking):
-                for cut, why in ((True, "the model ran out of room before it answered"), (False, "the server at .* gave an "
-                                                                                       "empty answer")):
+            room, empty = "the model ran out of room before it answered", "the server at .* gave an empty answer"
+            for answer in (thinking, "\n  " + thinking, "<think>first</think>\n" + thinking,
+                           thinking[len("<think>\n"):]):  # the server put the opening tag in the prompt
+                for cut, why in ((True, room), (False, empty)) if answer.lstrip().startswith("<") else ((True, room),):
                     with self.subTest(setting=setting, answer=answer, cut=cut):
                         url, _ = self.stand_in_server(answer, cut=cut)
                         r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": setting.format(url=url)})

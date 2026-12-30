@@ -111,10 +111,13 @@ def context_for(prompt):
 def without_thinking(text, cut=False):
     """The answer without the reasoning that a model served this way can put before it, in <think> tags. A block that is
     never closed is reasoning to its end: the model ran out of room (cut), or stopped, while it was still thinking. In
-    an answer that wasn't cut off, only one at its start is: a report can quote the tag."""
+    an answer that wasn't cut off, only one at its start is: a report can quote the tag. Some models' reasoning comes
+    without the opening tag, which their server puts in the prompt: a text that was cut off before the Verdict, the
+    heading every report starts with, is taken for that."""
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
     unclosed = re.search(r"(?m)^[ \t]*<think>" if cut else r"\A<think>", text)
-    return (text[:unclosed.start()] if unclosed else text).strip()
+    text = (text[:unclosed.start()] if unclosed else text).strip()
+    return "" if cut and not re.search(r"(?m)^[ \t]*[#*]+[ \t]*Verdict\b", text) else text
 
 
 def post(url, body, timeout):
