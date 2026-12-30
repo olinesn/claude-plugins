@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for claims.py, the red team's shared list. Run: python3 test_claims.py (standard library only, no network)"""
-import json, os, subprocess, sys, tempfile, unittest
+import fnmatch, json, os, re, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "claims.py")
@@ -155,6 +155,29 @@ class SkillText(unittest.TestCase):
                  "**If you come back to the run and `<out>` is gone**"]
         where = [skill.index(s) for s in steps]
         self.assertEqual(where, sorted(where))
+
+    def test_what_attackers_left_out_reaches_the_verifier(self):
+        skill, verifier = self.read("skills", "attack", "SKILL.md"), self.read("agents", "verifier.md")
+        steps = ["## 2. Attack", "**First read what each attacker left out.**", "- **The script** of each", "Start one `verifier` agent",
+                 "1. **Save.** Copy `contract.md`, `findings/`, `repro/`", "## 4. Fix",
+                 "is fixed only when the verifier confirms it as S1 or S2", "## 5. Report", "the left-out faults you didn't fix"]
+        where = [skill.index(s) for s in steps]
+        self.assertEqual(where, sorted(where))
+        file = re.search(r"write it to `([^`]+)`", skill).group(1)
+        reads = re.search(r"\*\*Findings:\*\* `([^`]+)`", verifier).group(1)
+        self.assertTrue(fnmatch.fnmatchcase(file, reads), f"the verifier reads {reads}, not {file}")
+        self.assertTrue(re.search(r"\*\*The script\*\* of each goes in [^`]*`([^`]+)`", skill).group(1).startswith("<out>/repro/"))  # what Save keeps
+
+    def test_no_left_out_fault_has_the_id_of_another_finding(self):
+        """Fix branches, the verdicts of a round and the outcome events all go by the id."""
+        shape = re.search(r"\*\*The id\*\* of each is `([^`]+)`", self.read("skills", "attack", "SKILL.md")).group(1)
+        lenses, numbers = ("inputs", "environment", "lifecycle", "contract"), range(1, 6)
+        ids = [f"{lens}-{n}" for lens in lenses for n in numbers]  # the attackers' own
+        for lens in lenses:
+            for r in (1, 2):
+                ids += [shape.replace("<lens>", lens).replace("<round>", str(r)).replace("<n>", str(n)) for n in numbers]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertFalse([i for i in ids if "<" in i or i.split("-")[0] not in lenses])
 
 
 if __name__ == "__main__":

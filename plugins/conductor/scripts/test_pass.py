@@ -22,6 +22,14 @@ import passes  # noqa: E402
 from test_ledger import Case  # noqa: E402
 
 LIST = decide.LIST
+PLUGINS = os.path.dirname(os.path.dirname(HERE))
+
+
+def skill_text(plugin, skill):
+    with open(os.path.join(PLUGINS, plugin, "skills", skill, "SKILL.md"), encoding="utf-8") as f:
+        return f.read()
+
+
 FAULT = {"id": "contract-1", "verdict": "confirmed", "severity": "S2", "root_cause": "copy.py:2 takes the wrong row"}
 
 
@@ -695,6 +703,23 @@ class CoverageTest(Repo):
         for bad in ('[{"id": "contract-1", "verdict": "rejected"}]', '[{"id": "x-1"}]', '{"found": 1}'):
             self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", bad), expect=2)
 
+    def test_faults_that_attackers_left_out(self):
+        """Under the ids that the skill gives them, in a pass where both attacks left some out. Were they all called
+        left-out-1, the ledger would refuse the pass."""
+        skill = skill_text("conductor", "pass")
+        shapes = [re.search(p, skill).group(1) for p in (r"\*\*The id\*\* of each is `([^`]+)`", r"with ids `([^`]+)`")]
+        first = [shapes[0].replace("<lens>", lens).replace("<n>", n) for lens in ("contract", "inputs") for n in "12"]
+        second = [shapes[1].replace("<n>", n) for n in "12"]
+        self.commit({"src/copy.py": "x\n"})
+        name = self.open(findings=[FAULT, dict(FAULT, id="inputs-1", severity="S4")] + [dict(FAULT, id=i, severity="S3") for i in first])
+        fix = self.commit({"src/copy.py": "y\n"})
+        attack = [dict(FAULT, id="fixes-1", verdict="rejected")] + [dict(FAULT, id=i, severity="S3") for i in second]
+        done = self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("fixes.json", json.dumps(attack))).strip()
+        self.assertEqual(sorted(self.own_entries().get(done)["follow_up"]), sorted(["inputs-1", *first, *second]))
+        self.covered("HEAD", True)
+        self.complete(name, "--fix", "contract-1=" + fix, "--fix-attack", self.write("bad.json", json.dumps([dict(FAULT, id=first[0], severity="S3")])), expect=2)
+        self.assertIn(f"two findings are called {first[0]}", self.said)
+
     def test_a_fix_is_a_commit_made_after_the_attack(self):
         """contract-1: an uncommitted fix, with --fix contract-1=HEAD, completed the pass with the fault still in it."""
         earlier = self.commit({"src/copy.py": "w\n"})
@@ -791,6 +816,17 @@ class SkillTest(Case):
             self.assertEqual(said.returncode, 0, rest)
             for option in re.findall(r"(?<!\S)(--[a-z-]+)", rest):
                 self.assertRegex(said.stdout, re.escape(option) + r"\b", f"{script}.py {command}")
+
+    def test_both_skills_say_the_same_about_what_was_left_out(self):
+        """The rule stands in redteam's skill too, with the paths of its own folders."""
+        def rule(text):
+            start = text.index("**First read what each attacker left out.**")
+            return text[start:text.index("- **The id** of each is", start)]
+        here = skill_text("conductor", "pass")
+        self.assertEqual(rule(here).replace("<out>/run/", "<out>/"), rule(skill_text("redteam", "attack")))
+        left = re.findall(r"`(<out>[^`]*left-out[^`]*)`", here)
+        self.assertEqual(len(left), 4)  # a file and the scripts' folder, for each of the two attacks
+        self.assertEqual([p for p in left if not p.startswith("<out>/run/")], [])  # what the ledger keeps as evidence
 
     def tools(self, script, **env):
         return subprocess.run([sys.executable, script], capture_output=True, text=True, encoding="utf-8", env=dict(self.env, **env))

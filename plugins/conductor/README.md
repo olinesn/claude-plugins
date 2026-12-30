@@ -75,7 +75,7 @@ What a run produced: a red team's contract, findings, failing tests and verdicts
 
 ## A pass
 
-An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. It costs up to $20 or $70 at API list prices.
+An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. The session also reads what each attacker saw break and left out of its report, and has the serious ones judged. It costs up to $20 or $70 at API list prices.
 
 ### Does a change need one?
 
