@@ -31,8 +31,11 @@ hook, at the end of the turn, it records each saved review once the session's wo
 answer every id, and asks once (a Stop block) when one is still missing. A session's full Executor response often
 lands only in its closing message, after its last command. When agentops refuses a saved record only because this
 machine has no agent registry, the record is left saved, without a word, for a later turn's end once one is set up.
+A saved copy goes only once the registry holds its review. A command that records it can be let through and still not
+record it (agentops refuses the record, or the person refuses the command), so letting one through deletes nothing: the
+copy becomes what the command was about to write, and the end of the turn asks agentops whether the review is in.
 Run: answer_check.py hook|stop (the event on stdin)."""
-import base64, binascii, glob, hashlib, json, os, re, shlex, subprocess, sys, time
+import base64, binascii, datetime, glob, hashlib, json, os, re, shlex, subprocess, sys, time
 
 REPORT = re.compile(r"<agent-message from=|<task-notification>")
 AGENT_TOOLS = ("Agent", "Task")
@@ -586,17 +589,30 @@ def pending_path(session, ids):
     return found[0] if found else os.path.join(pending_dir(session), f"review-{time.time_ns():020d}-{key}.json")
 
 
+def write_record(path, record):
+    """Write a saved copy whole, or leave the one that is there as it was."""
+    with open(path + ".tmp", "w") as f:
+        json.dump(record, f)
+    os.replace(path + ".tmp", path)
+
+
 def save_pending(session, ids, record):
     os.makedirs(pending_dir(session), exist_ok=True)
-    with open(pending_path(session, ids), "w") as f:
-        json.dump(record, f)
+    write_record(pending_path(session, ids), record)
 
 
-def clear_pending(session, ids):
-    try:
-        os.remove(pending_path(session, ids))
-    except OSError:
-        pass
+def about_to_record(session, ids, record):
+    """A command that records this review was let through. It hasn't run yet, and agentops can still refuse its record
+    (a missing field), so a copy saved when it was held earlier stays: it becomes what the command is about to write.
+    The turn's end drops it once the registry holds the review, recorded since the copy was last written. So a copy
+    that already says the same is left alone: the same command may have run before."""
+    path = pending_path(session, ids)
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        same = json.load(f) == record
+    if not same:
+        write_record(path, record)
 
 
 def agentops_script():
@@ -627,6 +643,19 @@ def agentops_script():
     found = [p for name in ("agentops", "agentops~g*")
              for p in glob.glob(os.path.join(plugins, "synced", "*", name, *tail))]
     return max(found, key=synced_version) if found else None
+
+
+def recorded_reviews(script, session, days):
+    """This session's reviews in the agent registry over the last days: [(when, the record)], from agentops' own list.
+    The registry is what tells whether a command that was let through recorded its review: its output can be cut,
+    redirected or gone. Empty when agentops can't say: a review recorded twice is better than one lost."""
+    try:
+        r = subprocess.run([sys.executable, script, "reviews", "--json", "--days", str(days)], capture_output=True,
+                           text=True, timeout=10)
+        return [(datetime.datetime.fromisoformat(review["at"].replace("Z", "+00:00")).timestamp(), review)
+                for review in json.loads(r.stdout)["reviews"] if review["session"] == session]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def no_registry(said_back):
@@ -716,9 +745,9 @@ def check(event, tries=4, pause=1.0):
         missing = [fid for ids, record in records for fid in (unanswered(ids, transcript, audit=is_audit(record))
                                                                or [])]
         if not missing:
-            if session:  # it is recorded now: a copy saved when it was held earlier must not be recorded again
-                for ids, _ in records:
-                    clear_pending(session, ids)
+            for ids, record in records if session else []:
+                if record is not None:
+                    about_to_record(session, ids, record)
             return None
         if attempt + 1 < tries:
             time.sleep(pause)
@@ -770,12 +799,19 @@ def stop(event, tries=4, pause=1.0):
         return None
     last = event.get("last_assistant_message") or ""
     recorded, missing, refused = [], [], []
+    script = agentops_script()
+    oldest = time.time() - min(map(os.path.getmtime, files))
+    done = recorded_reviews(script, session, int(oldest // 86400) + 2) if script else []
     for path in files:
         try:
             with open(path) as f:
                 record = json.load(f)
             ids = list(dict.fromkeys(ids_of(record)))
+            saved = os.path.getmtime(path)
         except (OSError, ValueError):
+            continue
+        if any(when >= saved and ids_of(r) == ids_of(record) for when, r in done):
+            os.remove(path)  # a command the hook let through recorded it, since this copy was last written
             continue
         left = None
         for attempt in range(tries):  # the closing message can reach the transcript a moment late
@@ -787,7 +823,6 @@ def stop(event, tries=4, pause=1.0):
         if left:
             missing += left
             continue
-        script = agentops_script()
         if not script:  # agentops isn't installed: the review isn't recorded anywhere (step 7 skips it)
             os.remove(path)
             continue
@@ -814,7 +849,7 @@ def stop(event, tries=4, pause=1.0):
         # agentops' own Stop hook runs beside this one and may have pushed the registry already: on 17 December it
         # pushed in the same second, without the records, and they reached the registry only a turn later. Commit
         # them now; in a cloud session, whose container can go at any time, push too, as agentops does each turn
-        cmd = [sys.executable, agentops_script(), "sync", "-m", f"architect: reviews recorded at turn end {session}"]
+        cmd = [sys.executable, script, "sync", "-m", f"architect: reviews recorded at turn end {session}"]
         if not os.environ.get("CLAUDE_CODE_REMOTE"):
             cmd.append("--no-push")
         try:

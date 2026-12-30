@@ -635,6 +635,131 @@ class AnswerCheck(unittest.TestCase):
         self.assertEqual(stop, ['sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/answer_check.py" stop'])
 
 
+@unittest.skipUnless(os.path.exists(AGENTOPS), "agentops isn't in this checkout")
+class SavedCopy(unittest.TestCase):
+    """A held record's saved copy goes only once the review is in the registry, which holds it once. The real
+    agentops answers here, with a registry of its own."""
+    hook, stop, held_then_saved = AnswerCheck.hook, AnswerCheck.stop, AnswerCheck.held_then_saved
+
+    def setUp(self):
+        AnswerCheck.setUp(self)
+        self.registry = os.path.join(self.dir, "registry")
+        subprocess.run(["git", "init", "-q", self.registry], check=True)
+        self.env = dict(AGENTOPS_HOME=os.path.join(self.dir, "agentops-home"), AGENTOPS_REGISTRY=self.registry,
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.entries = started() + [hand_back(REPORT), says("Recording it.")]
+
+    def write(self, record, path=None):
+        with open(path or self.file, "w") as f:
+            json.dump(record, f)
+
+    def record_it(self, path, session="s1"):
+        return subprocess.run([sys.executable, AGENTOPS, "event", "review.run", "--data-file", path], text=True,
+                              capture_output=True, env=dict(os.environ, CLAUDE_CODE_SESSION_ID=session, **self.env))
+
+    def run_command(self, path=None):
+        """The session's recording command: the hook sees it, and it runs only when the hook lets it through.
+        Returns what agentops answered, or None when it was held."""
+        path = path or self.file
+        if self.hook(self.entries, f"python3 agentops.py event review.run --data-file {path}", session="s1"):
+            return None
+        return self.record_it(path)
+
+    def end_turn(self, closing="Done.", active=False):
+        out = self.stop(self.entries, last=closing, active=active, agentops=AGENTOPS, **self.env)
+        self.entries.append(says(closing))
+        return out
+
+    def saved(self):
+        folder = os.path.join(self.pending, "s1")
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+
+    def recorded(self):
+        events = sorted(os.path.join(d, n) for d, _, names in os.walk(os.path.join(self.registry, "events"))
+                        for n in names)
+        out = []
+        for path in events:
+            with open(path) as f:
+                out.append(json.load(f)["data"])
+        return out
+
+    def missing_a_field(self):
+        bad = json.loads(json.dumps(RECORD))
+        del bad["findings"][0]["claim"]
+        return bad
+
+    def test_the_command_the_turn_end_asks_for_finds_the_saved_copy(self):
+        # agentops refused the saved record at the turn's end, and the hook said to fix the file and run a command on
+        # it. Letting that command through deleted the file before it ran: it found nothing, and the record was lost
+        self.write(self.missing_a_field())
+        self.assertIsNone(self.run_command())
+        reason = self.end_turn(ANSWER)["reason"]
+        [saved] = self.saved()
+        self.assertIn(f"Fix the file, then run `python3 {AGENTOPS} event review.run --data-file {saved}`", reason)
+        # the session fixes one field and breaks another: agentops refuses it again, and the copy is still there
+        wrong = json.loads(json.dumps(RECORD))
+        wrong["findings"][0]["verdict"] = "agree"
+        self.write(wrong, saved)
+        self.assertIn("findings[0].verdict", self.run_command(saved).stderr)
+        self.assertEqual(self.saved(), [saved])
+        self.write(RECORD, saved)
+        self.assertEqual(self.run_command(saved).returncode, 0)
+        self.assertIsNone(self.end_turn("Recorded the review.", active=True))
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_record_refused_after_it_was_let_through_is_still_saved(self):
+        # held, then run again on the session's own file with a field missing: agentops refuses it, and the turn's end
+        # says so on the copy, which holds what the session last tried to record
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.write(self.missing_a_field())
+        self.assertIn("Missing: findings[0].claim", self.run_command().stderr)
+        self.assertIn("Missing: findings[0].claim", self.end_turn()["reason"])
+        [saved] = self.saved()
+        with open(saved) as f:
+            self.assertEqual(json.load(f), self.missing_a_field())
+        self.write(RECORD, saved)  # fixed, and left to the turn's end
+        self.assertIn("recorded review R1", self.end_turn(active=True)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_a_command_let_through_that_never_ran_is_recorded_at_the_turns_end(self):
+        # the person, or another hook, can still refuse a command this one lets through
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.assertIsNone(self.hook(self.entries, session="s1"))
+        self.assertIn("recorded review R1", self.end_turn()["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_the_same_command_let_through_again_does_not_record_it_again(self):
+        # it ran the first time; the second time the person refused it. The copy, unchanged, is no newer than the record
+        self.held_then_saved()
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.assertIsNone(self.hook(self.entries, session="s1"))
+        self.assertIsNone(self.end_turn())
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD], []))
+
+    def test_another_sessions_record_does_not_clear_the_copy(self):
+        # a fork of this session recorded the same review as its own
+        self.held_then_saved()
+        self.assertEqual(self.record_it(self.file, "s2").returncode, 0)
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([RECORD, RECORD], []))
+
+    def test_a_review_recorded_before_the_copy_was_saved_does_not_clear_it(self):
+        # the registry holds an earlier review with the same ids: the one saved now is another
+        earlier = json.loads(json.dumps(RECORD))
+        earlier["findings"][0]["claim"] = "an earlier claim"
+        self.write(earlier)
+        self.entries.append(says(ANSWER))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.entries = self.entries[:-1]
+        self.write(RECORD)
+        self.held_then_saved()
+        self.assertIn("recorded review R1", self.end_turn(ANSWER)["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([earlier, RECORD], []))
+
+
 class FindAgentops(unittest.TestCase):
     """answer_check finds agentops.py installed, or synced from the claude.ai account."""
 
