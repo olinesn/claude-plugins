@@ -108,9 +108,13 @@ def context_for(prompt):
     return -(-need // 8192) * 8192
 
 
-def without_thinking(text):
-    # reasoning models served this way can put their reasoning before the answer, in <think> tags
-    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+def without_thinking(text, cut=False):
+    """The answer without the reasoning that a model served this way can put before it, in <think> tags. A block that is
+    never closed is reasoning to its end: the model ran out of room (cut), or stopped, while it was still thinking. In
+    an answer that wasn't cut off, only one at its start is: a report can quote the tag."""
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    unclosed = re.search(r"(?m)^[ \t]*<think>" if cut else r"\A<think>", text)
+    return (text[:unclosed.start()] if unclosed else text).strip()
 
 
 def post(url, body, timeout):
@@ -147,7 +151,7 @@ def ask_server(kind, where, model, prompt, timeout):
         raise RuntimeError(f"can't reach the server at {where} ({reason}); is it running?") from None
     except ValueError:
         raise RuntimeError(f"the server at {where} didn't answer in JSON") from None
-    text = without_thinking(text)
+    text = without_thinking(text, cut)
     if cut and not text:
         raise RuntimeError("the model ran out of room before it answered (its reasoning filled the context); "
                            "give it a larger context or a lower thinking level")

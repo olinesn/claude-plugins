@@ -759,6 +759,35 @@ class OutsideOpinionTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertTrue(r.stdout.startswith("## Verdict\nR1.O1 half a find\n\n(the outside opinion's answer was cut off"))
 
+    def test_reasoning_cut_off_before_it_closed_is_no_report(self):
+        # a model that ran out of room while still thinking never closed its <think> block: its raw reasoning was
+        # printed as the report, with exit 0, for an audit's arbiter to grade
+        thinking = "<think>\nLet me look at step 12. Maybe the executor skipped the test, or maybe"
+        for setting in ("ollama:qwen3.6:35b {url}", "server:{url}/v1"):
+            for answer in (thinking, "\n  " + thinking, "<think>first</think>\n" + thinking):
+                for cut, why in ((True, "the model ran out of room before it answered"), (False, "the server at .* gave an "
+                                                                                       "empty answer")):
+                    with self.subTest(setting=setting, answer=answer, cut=cut):
+                        url, _ = self.stand_in_server(answer, cut=cut)
+                        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": setting.format(url=url)})
+                        self.assertEqual(r.returncode, 1)
+                        self.assertRegex(r.stdout, "^outside opinion: " + why)
+                        self.assertNotIn("step 12", r.stdout)
+
+    def test_a_cut_off_report_keeps_what_came_before_more_reasoning(self):
+        url, _ = self.stand_in_server("## Verdict\nR1.O1 a find\n<think>\nis there a second", cut=True)
+        r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"server:{url}/v1"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(r.stdout.startswith("## Verdict\nR1.O1 a find\n\n(the outside opinion's answer was cut off"))
+
+    def test_a_whole_report_that_quotes_the_tag_is_kept_whole(self):
+        # a review of this very script quotes it
+        for report in ("## Verdict\nR1.O1 an unclosed `<think>` counts as the answer.\nR1.O2 another",
+                       "## Verdict\nR1.O1 it misses this:\n<think>\nR1.O2 another"):
+            url, _ = self.stand_in_server("<think>weighing it up</think>\n" + report)
+            r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": f"server:{url}/v1"})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, report))
+
     def test_ollama_on_another_machine_by_its_host(self):
         url, seen = self.stand_in_server("R1.O1 from the other machine")
         r = self.run_outside({"ARCHITECT_OUTSIDE_REVIEWER": "ollama:qwen3:32b",
