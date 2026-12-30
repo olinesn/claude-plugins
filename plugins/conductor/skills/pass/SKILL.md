@@ -73,11 +73,17 @@ The contract doesn't exist yet. Before anything else, read the target, its docst
 
 ## 4. Verify, save, and open the entry: at once
 
-Results that wait in a scratch folder get lost. Do these three before anything else, also when nothing was found:
+**First read what each attacker left out.** Most attackers fill their budget. Go through each summary and the claims list for every break an attacker saw happen and did not report. Send on to the verifier each one that would be S1 or S2 if true and that no finding covers: write it to `<out>/run/findings/left-out.json` in the findings' format, with the script that showed it. The attacker may have kept it, or left it in its temp folder; if there is none, write the test from its account, and if you can't make it fail, list it as not reproduced. "Over budget", "another promise allows it" and "something else should catch it" are not reasons to hold it back: the verifier decides. List the others in the final report, one line each.
+
+- **Read the whole closing summary.** It isn't always the attacker's last message: one that a command of its own wakes once more ends on a few lines about that. If those are all you got, ask that attacker for its summary again (SendMessage).
+- **The id** of each is `<lens>-left-out-<n>`, with the lens it was found with. The ledger refuses two findings with one id.
+- **The script** of each goes in a folder of its own, `<out>/run/repro/left-out/<n>/`. Temp folders aren't kept.
+
+Results that wait in a scratch folder get lost. So do these three next, before anything else, also when nothing was found:
 
 1. **Verdicts,** in `<out>/run/verified.json`, one entry for each finding (`id`, `title`, `verdict`, `severity`, `root_cause`, `reason`, `repro`, `run`), or `[]`.
    - **Full:** one `redteam:verifier`, `opus`, effort `xhigh`, on a fresh worktree: `Clean worktree:`, `Contract:`, `Findings:`, `Test command:`, and `Write: <out>/run/verified.json`.
-   - **Small:** the same agent, only for the findings rated S1 or S2 and any you don't believe. Run the others' tests yourself on a clean worktree: it fails as described, `confirmed`; else `rejected`. Never reject a serious one yourself.
+   - **Small:** the same agent, only for the findings rated S1 or S2, every one in `left-out.json` and any you don't believe. Run the others' tests yourself on a clean worktree: it fails as described, `confirmed`; else `rejected`. Never reject a serious one yourself.
 2. **Which attacker tried each promise,** from their summaries, in `<out>/run/promises.md`. "None" for a promise nobody tried: try it now, or say so in the report.
 3. **The entry:**
    ```bash
@@ -101,7 +107,7 @@ Target: the commits that fixed what an attack found: <commits>. Their diff is <o
 Known: <out>/run/verified.json
 ```
 
-Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing). Handle them as in step 5. **One round:** what these last fixes need is a test each, not another attack.
+Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Read what it left out, as in step 4, but into `<out>/run/findings/fixes-left-out.json`, with ids `fixes-left-out-<n>` and scripts in `<out>/run/repro/fixes-left-out/<n>/`. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing). Handle them as in step 5. **One round:** what these last fixes need is a test each, not another attack.
 
 ## 7. Plant bugs
 
@@ -147,7 +153,7 @@ Push. The pass is done; whatever else the repository asks for before a pull requ
 
 ## 9. Report, and clean up
 
-- Tell the user: what was found and fixed here; what is listed for a follow-up, and the pull request that will carry it; promises nobody tried; the two scores; the cost.
+- Tell the user: what was found and fixed here; what is listed for a follow-up, and the pull request that will carry it; the left-out faults that you didn't send on, one line each; promises nobody tried; the two scores; the cost.
 - `python3 <agentops.py> budget stop`, only if step 2 opened the limit.
 - If agentops has a registry on this computer (`~/.agentops/config.json`), record one `redteam.finding` for each finding and one `mutation.run`, as those plugins' skills say under "Record the outcome".
 - Remove the worktrees: `git worktree remove --force <out>/wt/<name>`, each by its path.

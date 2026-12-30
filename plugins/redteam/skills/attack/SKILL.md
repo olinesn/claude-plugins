@@ -63,7 +63,16 @@ Don't add your own guesses about where the bugs are. Each agent's independent se
 
 ## 3. Verify
 
-When all four are done, make a clean worktree, `<out>/wt/verify`, at the base commit. Start one `verifier` agent in the foreground with:
+When all four are done:
+
+**First read what each attacker left out.** Most attackers fill their budget. Go through each summary and the claims list for every break an attacker saw happen and did not report. Send on to the verifier each one that would be S1 or S2 if true and that no finding covers: write it to `<out>/findings/left-out.json` in the findings' format, with the script that showed it. The attacker may have kept it, or left it in its temp folder; if there is none, write the test from its account, and if you can't make it fail, list it as not reproduced. "Over budget", "another promise allows it" and "something else should catch it" are not reasons to hold it back: the verifier decides. List the others in the final report, one line each.
+
+- **Read the whole closing summary.** It isn't always the attacker's last message: one that a command of its own wakes once more ends on a few lines about that. If those are all you got, ask that attacker for its summary again (SendMessage).
+- **The id** of each is `<lens>-r<round>-left-out-<n>`, with the lens of the attacker that saw it: no other finding of the run has that id, and its outcome event needs the lens.
+- **The script** of each goes in a folder of its own, `<out>/repro/left-out-r<round>/<n>/`. Temp folders aren't kept.
+- **Write `left-out.json` anew in every round,** `[]` when nothing goes into it: the verifier reads the whole folder, and would judge the last round's again.
+
+Then make a clean worktree, `<out>/wt/verify`, at the base commit. Start one `verifier` agent in the foreground with:
 
 ```
 Clean worktree: <out>/wt/verify
@@ -84,7 +93,7 @@ Show the user its verdict table: what was confirmed, rejected or duplicated, and
 
 ## 4. Fix (one PR per confirmed finding)
 
-Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the user, and list them in the final report. Whenever you ask about one, say what the last round found and cost (below).
+Fix confirmed findings rated S1–S3. Leave S4 and `needs-human` items to the user, and list them in the final report. **A fault that an attacker had left out (step 3) is fixed only when the verifier confirms it as S1 or S2;** a confirmed S3 is listed there too. Whenever you ask about one, say what the last round found and cost (below).
 
 **How many at once.** Fixers share this machine, so tie their number to its CPUs. Give each fixer a number of test workers (1 is usually right: CI runs the full suite), then run at most `nproc` ÷ that number of fixers at once, and never more than 5. With 4 CPUs and 1 worker each, that's 4. If there are more findings than that, tell the user and fix the most severe first.
 
@@ -157,7 +166,7 @@ Give the user:
 - a table of findings, with id, severity, promise, verdict, and PR link (with its `ready-check` verdict) or reason;
 - the doc PR for any shared paragraph left out of the fixes, or, if the series isn't all merged yet, that it comes after;
 - the ideas that held up, meaning where the code is strong;
-- what is left: S4 findings, `needs-human` items and anything out of scope;
+- what is left: S4 findings, `needs-human` items, the left-out faults you didn't fix or didn't send on (step 3), and anything out of scope;
 - the lasting folder that holds the findings and their reproducers (step 3), by its full path, with a `round-<round>/` for every round. In a cloud session the disk goes away with the session, so also give each unfixed finding in full in the report.
 - what the run cost, against its limit: run `budget stop` (step 1) and give its first line.
 
