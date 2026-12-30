@@ -736,9 +736,9 @@ NUMBER = (1, 1, 2)  # three reviews of one session, two of which it gave the sam
 
 def version(review, how):
     """The review's record as the session writes it: whole, or with something still to put right."""
-    out = record_of([f"R{NUMBER[review]}.{k}1" for k in "CST"], "quick", None)
-    for k, f in enumerate(out["findings"]):
-        f["claim"] = f"claim {review}.{k}"
+    out = dict(record_of([f"R{NUMBER[review]}.{k}1" for k in "CST"], "quick", None), focus=f"review {review}")
+    for k, f in enumerate(out["findings"]):  # the third review raises what the first did, in the same words
+        f["claim"] = f"claim {k} of {review % 2}"
     first, last = out["findings"][0], out["findings"][-1]
     if how == "a finding left out":  # agentops takes this one: it can't know
         out["findings"].pop()
@@ -756,7 +756,7 @@ def version(review, how):
 
 
 def review_of(record):
-    return int(next(f["claim"] for f in record["findings"] if "claim" in f)[6])
+    return int(record["focus"].split()[1])
 
 
 HOW = st.sampled_from(["whole", "a finding left out", "another claim", "another id", "no id", "no claim",

@@ -581,28 +581,25 @@ def pending_dir(session):
 
 
 def claims_of(record):
-    """(id, claim) of each finding that has a claim; its id is None where it has none."""
-    return [(f["id"] if isinstance(f.get("id"), str) else None, f["claim"]) for f in record.get("findings") or []
-            if isinstance(f, dict) and isinstance(f.get("claim"), str) and f["claim"].strip()]
+    return {f["claim"].strip() for f in record.get("findings") or []
+            if isinstance(f, dict) and isinstance(f.get("claim"), str) and f["claim"].strip()}
 
 
 def same_review(a, b):
     """Whether two records are of one review, one of them corrected since: a finding added, an id or a field put
-    right. The claims tell. On 30 December 2026 the owner's registry held 835 pairs of reviews that shared a session,
-    and only the one review recorded twice had a claim in common. The review's number alone doesn't: 10 of the pairs
-    were different reviews with one number, two of them recorded within the same minute, and taking one for the other
-    loses a record."""
+    right. They share a review number and a claim. On 30 December 2026 the owner's registry held 835 pairs of reviews
+    that shared a session: 10 of them were different reviews with one number, two of those recorded within the same
+    minute, and none of these had a claim in common. Where one record has no claims yet, the rest of it tells. In doubt
+    they are two: taking one review for another loses a record, and a review recorded twice only shows twice."""
     mine, theirs = claims_of(a), claims_of(b)
-    if mine and [c for _, c in mine] == [c for _, c in theirs]:
-        return True  # only ids or other fields differ, the review's number perhaps
-    ids = set(ids_of(a)), set(ids_of(b))
-    if not {i.split(".")[0] for i in ids[0]} & {i.split(".")[0] for i in ids[1]}:
+    numbers = [{i.split(".")[0] for i in ids_of(r)} for r in (a, b)]
+    if mine & theirs:
+        return bool(numbers[0] & numbers[1])
+    if mine and theirs:
         return False
-    if {c for _, c in mine} & {c for _, c in theirs}:
-        return True
-    # no claim in common, with ids that are: another review of that number, unless the claims are what was missing
-    shared = ids[0] & ids[1]
-    return bool(shared) and not shared & {i for i, _ in mine} & {i for i, _ in theirs}
+    bare = [dict(r, findings=[{k: v for k, v in f.items() if k != "claim"} if isinstance(f, dict) else f
+                              for f in r.get("findings") or []]) for r in (a, b)]
+    return bare[0] == bare[1]
 
 
 def saved_copy(session, record):

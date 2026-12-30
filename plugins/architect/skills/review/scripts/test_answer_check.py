@@ -762,15 +762,15 @@ class SavedCopy(unittest.TestCase):
     def test_a_corrected_record_let_through_clears_the_copy_saved_before_it(self):
         # the record was held with a finding left out; the session put it right in its own file, answered, and ran the
         # command. The copy, found by its exact ids, was no longer this review's, and was recorded as well
-        short = dict(RECORD, findings=RECORD["findings"][:2])
-        renumbered = json.loads(json.dumps(RECORD).replace("R1.", "R2."))
-        for held, answer in ((short, ANSWER), (renumbered, ANSWER.replace("R1.", "R2.") + ANSWER)):
-            with self.subTest(held["findings"][0]["id"]):
+        no_claims = json.loads(json.dumps(RECORD))
+        for f in no_claims["findings"]:
+            del f["claim"]
+        for what, held in (("a finding", dict(RECORD, findings=RECORD["findings"][:2])), ("its claims", no_claims)):
+            with self.subTest(left_out=what):
                 self.setUp()
-                self.entries[3:4] = [hand_back(REPORT + REPORT.replace("R1.", "R2."))]
                 self.write(held)
                 self.assertIsNone(self.run_command())
-                self.entries.append(says(answer))
+                self.entries.append(says(ANSWER))
                 self.write(RECORD)
                 self.assertEqual(self.run_command().returncode, 0)
                 self.assertIsNone(self.end_turn("Recorded the review."))
@@ -811,6 +811,20 @@ class SavedCopy(unittest.TestCase):
         self.assertIn("recorded review R1", self.end_turn()["systemMessage"])
         self.assertEqual((self.recorded(), self.saved()), ([other, RECORD], []))
 
+    def test_two_reviews_with_one_claim_are_both_kept(self):
+        # the same thing is still wrong at the next review, in the same words (the pull request's own review, R1.C1)
+        first = dict(RECORD, findings=RECORD["findings"][:1])
+        second = json.loads(json.dumps(first).replace("R1.C1", "R2.C1"))
+        self.entries.append(hand_back("## Findings\n**R2.C1** one"))
+        for record in (first, second):
+            self.write(record)
+            self.assertIsNone(self.run_command())
+        self.assertEqual(len(self.saved()), 2)
+        self.entries.append(says("- **R2.C1**: adopt."))
+        self.assertEqual(self.run_command().returncode, 0)
+        self.assertIn("recorded review R1", self.end_turn("- **R1.C1**: adopt.")["systemMessage"])
+        self.assertEqual((self.recorded(), self.saved()), ([second, first], []))
+
     def test_a_damaged_copy_does_not_stop_another_review_from_being_held(self):
         os.makedirs(os.path.join(self.pending, "s1"))
         for i, damaged in enumerate(('{"findings": [{"id": "R1.C1"', "[]", '{"findings": 3}', '{"findings": [3]}')):
@@ -820,18 +834,21 @@ class SavedCopy(unittest.TestCase):
         self.assertEqual(len(self.saved()), 5)
 
     def test_which_records_are_of_one_review(self):
-        def record(**findings):
-            return {"findings": [{"id": i.replace("_", "."), "claim": c} if c else {"id": i.replace("_", ".")}
-                                 for i, c in findings.items()]}
+        def record(focus="the plan", **findings):
+            return {"focus": focus, "findings": [{"id": i.replace("_", "."), "claim": c} if c else
+                                                 {"id": i.replace("_", ".")} for i, c in findings.items()]}
         one = record(R1_C1="slow", R1_S1="cache it")
         for other, same in ((record(R1_C1="slow", R1_S1="cache it", R1_T1="more"), True),
                             (record(R1_C1="slow", R1_S2="cache it"), True),       # an id put right
-                            (record(R2_C1="slow", R2_S1="cache it"), True),       # the number put right
                             (record(R1_C1="slow", R1_S1="cache the file"), True),  # a claim put right
                             (record(R1_C1=None, R1_S1=None), True),               # its claims left out
+                            (record(R1_C1=None, R1_S1="cache it"), True),
+                            (record(focus="the tests", R1_C1=None, R1_S1=None), False),  # another's claims left out
+                            (record(R1_C1=None), False),
                             (record(R1_C1="wrong unit", R1_S1="two loops"), False),  # another review, same number
                             (record(R1_T1="wrong unit"), False),
                             (record(R2_C1="slow", R2_S1="two loops"), False),      # the next one, raising one again
+                            (record(R2_C1="slow", R2_S1="cache it"), False),       # and raising all of them again
                             ({"findings": []}, False), ({}, False)):
             with self.subTest(other=other):
                 self.assertEqual(answer_check.same_review(one, other), same)
