@@ -23,8 +23,9 @@ two architects': the prompt asks for the architects' own finding ids and section
 Usage: outside_opinion.py [--mode deep|audit] [--review ID] [--focus TEXT] [--timeout SECONDS] [--name]
 Prints "off" when not turned on (exit 0); otherwise the outside reviewer's report (exit 0), or why it failed, as a
 line starting "outside opinion:" (exit 1). --review, the review's id, puts a line before and after the report, by
-which digest.py knows it wherever the session reads it. --name prints the reviewer's name (the model, or the command's name).
-The default time limit, 570 s, ends it before the Bash tool's own 10-minute limit.
+which digest.py knows it wherever the session reads it, and says which review's reports to keep from the reviewer.
+--name prints the reviewer's name (the model, or the command's name). The default time limit, 570 s, ends it before the
+Bash tool's own 10-minute limit.
 """
 import argparse, json, os, re, shlex, subprocess, sys, urllib.error, urllib.request
 
@@ -184,7 +185,11 @@ def main():
     if not cmd:
         print("off")
         return 0
-    d = subprocess.run([sys.executable, os.path.join(HERE, "digest.py")], capture_output=True, text=True)
+    # part of its review, also when it starts after the reviewers reported: it gets that review's number, not the next,
+    # and doesn't see their reports
+    review = ["--review", a.review] if a.review else []
+    d = subprocess.run([sys.executable, os.path.join(HERE, "digest.py"), "--outside", *review], capture_output=True,
+                       text=True)
     if d.returncode:
         print("outside opinion: the digest failed: " + d.stderr.strip()[-300:])
         return 1

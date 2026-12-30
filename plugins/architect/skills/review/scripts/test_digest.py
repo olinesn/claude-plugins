@@ -1348,6 +1348,104 @@ def reinvoked(t, args=None, split=False):
     return entry("user", [{"type": "text", "text": b} for b in blocks], t, isMeta=True)
 
 
+class LateOutsideOpinionTest(unittest.TestCase):
+    """An outside opinion that starts once the reviewers beside it have reported (its Bash call waited for a permission
+    answer, or the app ran it after them) was told it was the next review, and was shown both their reports."""
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+
+    def prompt(self, entries, mode, *args):
+        """What the outside reviewer is given: outside_opinion.py run with one that answers with its prompt."""
+        write(os.path.join(self.home, ".claude", "projects", "-w", f"{SID}.jsonl"),
+              [json.dumps(e) for e in entries], time.time())
+        echo = shlex.join([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"])
+        env = dict(os.environ, HOME=self.home, CLAUDE_CODE_SESSION_ID=SID, ARCHITECT_OUTSIDE_REVIEWER=echo)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "outside_opinion.py"), "--mode", mode, *args], env=env,
+                           cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    @staticmethod
+    def review(mode, rid, n, minute, message=False, outside=True):
+        """A review's two reviewers and its outside opinion, started in one reply, and the reviewers' reports, in
+        their results or (message) handed back as messages."""
+        def t(second):
+            return f"2026-01-01T00:{minute:02d}:{second:02d}Z"
+        brief = "Mode: deep\n" + (f"Review id: {rid}\n" if rid else "")
+        blocks = [{"type": "tool_use", "id": f"r{n}{who}", "name": "Agent", "input": {
+            "subagent_type": "architect:architect", "model": model, "effort": "high", "description": "Reviewer",
+            "prompt": brief}} for who, model in (("a", "fable"), ("b", "opus"))]
+        if outside:
+            blocks.append({"type": "tool_use", "id": f"o{n}", "name": "Bash", "input": {
+                "command": f"python3 /p/scripts/outside_opinion.py --mode {mode}"
+                           + (f" --review {rid}" if rid else "") + ' --focus "general review"', "timeout": 600000}})
+        out = [entry("user", f"/architect:review {mode}", t(0)), entry("assistant", blocks, t(1), f"m{n}")]
+        for i, who in enumerate("ab"):
+            tid, aid, report = f"r{n}{who}", f"a{n}{who}" + "0" * 13, f"## Verdict\nREPORT {n}{who}\n**R{n}.C1** one"
+            if message:
+                out += [entry("user", [{"type": "tool_result", "tool_use_id": tid, "content": f"This agent's report was "
+                                        f'delivered to you as a message from "{aid}". Read it there.'}], t(20 + i),
+                              toolUseResult={"agentId": aid}), app_handed_back(aid, report, t(22 + i))]
+            else:
+                out.append(app_finished(tid, aid, report, t(20 + i)))
+        return out
+
+    def test_it_has_its_reviews_number_and_not_the_reviewers_reports(self):
+        for mode in ("audit", "deep"):
+            for rid in ("1766500001", None):  # None: an older session, whose calls carry no id
+                for message in (False, True):
+                    with self.subTest(mode=mode, rid=rid, message=message):
+                        out = self.prompt(self.review(mode, rid, 1, 1, message), mode, *(["--review", rid] if rid else []))
+                        self.assertIn("this review is number 1 in this session", out)
+                        self.assertNotIn("REPORT 1", out)
+                        self.assertEqual(out.count("another reviewer's report in this same review (hidden"), 2)
+
+    def test_one_sent_to_the_background_is_told_the_same(self):
+        launched = entry("user", [{"type": "tool_result", "tool_use_id": "o1", "content":
+                                   "Command running in background with ID: bo1. Output is being written to: /t/bo1.output."}],
+                         "2026-01-01T00:01:02Z", toolUseResult={"backgroundTaskId": "bo1"})
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                entries = self.review(mode, "1766500001", 1, 1)
+                out = self.prompt(entries[:2] + [launched] + entries[2:], mode, "--review", "1766500001")
+                self.assertIn("this review is number 1 in this session", out)
+                self.assertNotIn("REPORT 1", out)
+
+    def test_one_run_again_in_a_later_reply_is_told_the_same(self):
+        # it failed beside the reviewers, and the session ran it again once they had reported: only its id tells
+        rid = "1766500001"
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                failed = entry("user", [{"type": "tool_result", "tool_use_id": "o1", "is_error": True,
+                                         "content": "outside opinion: can't reach the server"}], "2026-01-01T00:01:09Z")
+                again = entry("assistant", [{"type": "tool_use", "id": "o2", "name": "Bash", "input": {
+                    "command": f"python3 /p/scripts/outside_opinion.py --mode {mode} --review {rid}"}}],
+                    "2026-01-01T00:02:00Z", "m2")
+                out = self.prompt(self.review(mode, rid, 1, 1) + [failed, again], mode, "--review", rid)
+                self.assertIn("this review is number 1 in this session", out)
+                self.assertNotIn("REPORT 1", out)
+
+    def test_an_earlier_reviews_reports_are_still_shown(self):
+        for mode in ("audit", "deep"):
+            with self.subTest(mode):
+                entries = self.review("deep", "1766500001", 1, 1, outside=False) + self.review(mode, "1766500002", 2, 5)
+                out = self.prompt(entries, mode, "--review", "1766500002")
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertEqual((out.count("REPORT 1a"), out.count("REPORT 1b"), out.count("REPORT 2")), (1, 1, 0))
+
+    def test_one_run_by_itself_after_a_review_is_the_next_review(self):
+        # nobody's second opinion: it follows up on the review before it, whose reports it reads
+        for mode, args in (("deep", []), ("audit", []), ("audit", ["--review", "1766500009"])):
+            with self.subTest(mode=mode, args=args):
+                alone = entry("assistant", [{"type": "tool_use", "id": "o9", "name": "Bash", "input": {
+                    "command": " ".join(["python3 /p/scripts/outside_opinion.py --mode", mode, *args])}}],
+                    "2026-01-01T00:09:00Z", "m9")
+                out = self.prompt(self.review("deep", "1766500001", 1, 1, outside=False) + [alone], mode, *args)
+                self.assertIn("this review is number 2 in this session", out)
+                self.assertIn("REPORT 1a", out)
+
+
 class BlindDigest(unittest.TestCase):
     """The red team's breaks of digest.py --arbiter (21 December)."""
 
