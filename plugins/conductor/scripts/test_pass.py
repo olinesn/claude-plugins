@@ -692,7 +692,7 @@ class CoverageTest(Repo):
         again = self.commit({"src/copy.py": "z\n"})
         done = self.complete(name, "--fix", "contract-1=" + fix, "--fix", "fixes-1=" + again, *attack).strip()
         entry = self.own_entries().get(done)
-        self.assertEqual((entry["counts"], entry["follow_up"]), ({"fix attack findings": 3, "fix attack confirmed": 2}, ["fixes-2"]))
+        self.assertEqual((entry["counts"], entry["follow_up"]), ({"fix attacks": 1, "fix attack findings": 3, "fix attack confirmed": 2, "reviews": 0}, ["fixes-2"]))
         self.covered("HEAD", True)
         self.covered(fix, False)
         self.assertIn(f"1 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: 2 confirmed, 1 fixed here ({again[:7]}). 1 listed for a follow-up.",
@@ -789,7 +789,8 @@ class CoverageTest(Repo):
         final = self.commit({"tests/test_copy.py": "assert 1\n"})[:7]
         self.complete(name, "--fix", "contract-1=" + fix, "--after", "10/10", *self.none())
         self.assertEqual(self.run_ledger("pass-lines", name).splitlines(), [
-            f"Red team ({attacked}): 2 attackers, 2 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: none confirmed. 1 listed for a follow-up.",
+            f"Red team ({attacked}): 2 attackers, 2 confirmed, 1 fixed here ({fix[:7]}). One attack on the fixes: none confirmed. 1 listed for a follow-up. "
+            "No architect review of the final version.",
             f"Planted bugs ({final}): 7 of 10 caught at first, 10 of 10 after new tests; fresh batch 6 of 10."])
         asks = self.open(findings=[{"id": "contract-2", "verdict": "needs-human", "severity": "S3"}])
         self.complete(asks)
@@ -797,7 +798,305 @@ class CoverageTest(Repo):
         clean = self.open(findings=[])
         self.complete(clean)
         self.assertEqual(self.run_ledger("pass-lines", clean).splitlines(), [
-            f"Red team ({final}): 1 attacker, none confirmed.", f"Planted bugs ({final}): 7 of 10 caught at first; fresh batch 6 of 10."])
+            f"Red team ({final}): 1 attacker, none confirmed. No architect review of the final version.", f"Planted bugs ({final}): 7 of 10 caught at first; fresh batch 6 of 10."])
+
+
+STAGED = """# what needs an attack
+# at once: new program files in src/
+# at once: more than 10 changed lines
+src/show.py
+# area: the clock
+src/clock/*
+# Area:  the  Copy
+src/copy.py   # moves recordings
+# area: the clock
+tools/*
+"""
+
+
+class Staged(Repo):
+    """A repository whose list leaves small changes for the release."""
+
+    def setUp(self):
+        super().setUp()
+        self.list(STAGED)
+
+    def list(self, text):
+        self.git("checkout", "-q", "main")
+        self.start = self.commit({LIST: text})
+        self.git("checkout", "-q", "-B", "work")
+
+
+class StagesTest(Staged):
+    def test_a_small_change_waits_and_a_large_one_does_not(self):
+        for lines, answer in ((10, "at the release"), (11, "needed")):
+            self.commit({"src/copy.py": "one\ntwo\nthree\n" + "new\n" * lines, "docs/how.md": "x\n" * 99})
+            d = self.decide(expect=answer)
+            self.assertEqual((d["lines"], d["size"], d["held"]), (lines, "small" if answer == "needed" else None, True))
+
+    def test_what_the_pull_request_has_to_say(self):
+        self.commit({"src/copy.py": "x\n", "src/clock/tick.py": "y\n", "src/show.py": "z\n"})
+        d = self.decide(expect="at the release")
+        self.assertEqual(d["areas"], ["other listed files", "the clock", "the Copy"])
+        self.assertIn("\nAttack left for the release: other listed files; the clock; the Copy\n", "\n".join(decide.told(d)) + "\n")
+
+    def test_a_new_program_file(self):
+        """In the folder it is attacked at once, on the list or not; outside, only a listed one counts, by its lines."""
+        for name, lines, answer in (("src/new.py", 1, "needed"), ("src/clock/new.py", 1, "needed"), ("dev/new.py", 999, "not needed"),
+                                    ("src2/new.py", 999, "not needed"), ("tools/new.py", 10, "at the release"), ("tools/new.py", 11, "needed")):
+            with self.subTest(name=name, lines=lines):
+                self.git("reset", "-q", "--hard", self.start)
+                self.commit({name: "x\n" * lines})
+                self.decide(expect=answer)
+
+    def test_lines_that_git_cannot_count_do_not_wait(self):
+        self.commit({"src/clock/tick.py": b"\x00\x01"})
+        self.decide(expect="needed")
+
+    def test_every_pass_is_small_when_the_list_says_so(self):
+        self.list("# size: small\nsrc/copy.py\n")
+        self.commit({"src/copy.py": "x\n" * 400, "tool.py": "x\n"})
+        d = self.decide(expect="needed")
+        self.assertEqual((d["size"], d["by_new_file"], d["if_asked"]["size"]), ("small", ["tool.py"], "small"))
+
+    def test_each_setting_loosens_its_own_rule_only(self):
+        changes = ({"src/copy.py": "x\n"}, {"dev/new.py": "x\n"})
+        for text, answers in (("src/copy.py\n# area: a\n", ("needed", "needed")), ("# at once: more than 10 changed lines\nsrc/copy.py\n", ("at the release", "needed")),
+                              ("# at once: new program files in src/\nsrc/copy.py\n", ("needed", "not needed"))):
+            self.list(text)
+            for files, answer in zip(changes, answers):
+                with self.subTest(text=text, files=files):
+                    self.git("reset", "-q", "--hard", self.start)
+                    self.commit(files)
+                    self.decide(expect=answer)
+
+    def test_a_line_that_cannot_be_read_means_more_attacks_not_fewer(self):
+        for line in ("# at once: new files in src/", "# at once: new program files in src", "# at once: more than ten changed lines",
+                     "# at once: more than 150 lines", "# at once:", "# size: tiny", "# at once: new program files in scr/"):
+            with self.subTest(line=line):
+                self.list(line + "\nsrc/copy.py\n")
+                self.commit({"src/copy.py": "x\n", "dev/new.py": "x\n"})
+                d = self.decide(expect="needed")
+                self.assertEqual((d["by_list"], d["by_new_file"], d["size"]), (["src/copy.py"], ["dev/new.py"], "full"))
+                self.assertEqual(len([n for n in d["notes"] if "can't be read" in n or "spelled right" in n]), 1, d["notes"])
+
+    def test_a_new_file_that_changes_after_its_pass_does_not_wait(self):
+        """The release looks at the list alone, so nobody would attack that change."""
+        was = self.commit({"src/new.py": "x\n", "src/copy.py": "x\n"})
+        self.commit({"src/new.py": "y\n", "src/copy.py": "y\n"})
+        self.assertEqual(self.decide("--since", was, expect="needed")["by_list"], ["src/copy.py", "src/new.py"])
+        self.git("reset", "-q", "--hard", was)
+        self.commit({"src/copy.py": "y\n"})
+        self.assertEqual(self.decide("--since", was, expect="at the release")["areas"], ["the Copy"])
+
+    def test_a_reason_takes_its_file_out_of_the_count(self):
+        self.commit({"src/copy.py": "# x\n" * 50, "src/clock/tick.py": "x\n"})
+        self.decide(expect="needed")
+        body = self.write("body.md", "## Checks run\n- No pass (src/copy.py): comments only\n")
+        d = self.decide("--description", body, expect="at the release")
+        self.assertEqual((d["areas"], d["lines"]), (["the clock"], 2))
+
+
+class ReleaseTest(Staged):
+    """What a release still has to have attacked, from entries that the real commands wrote."""
+    COPY, CLOCK = {"src/copy.py": "one\n2\nthree\n"}, {"src/clock/tick.py": "u\n"}
+
+    def setUp(self):
+        super().setUp()
+        self.git("tag", "v1")
+
+    def merged(self, files, attacked=False, pr="7"):
+        """A pull request's branch with these files, perhaps with a pass, merged into main as GitHub's squash does."""
+        self.git("checkout", "-q", "-B", "work", "main")
+        self.commit(files)
+        if attacked:
+            self.a_pass("--pr", pr, "--base", "main")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.git("commit", "-q", "-m", "squashed")
+
+    def a_pass(self, *more, final=None, expect=0):
+        found = self.write("found.json", "[]")
+        name = self.run_ledger("pass-open", "--commit", "HEAD", "--size", "small", "--attacker", "all:opus", "--findings", found, "--offline", *more,
+                               expect=expect).strip()
+        if final:
+            self.commit(final)
+        if not expect:
+            self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline")
+        return name
+
+    def release(self, *more, expect, base="main", head="main"):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = decide.main(["--base", base, "--head", head, "--release", "v1", *more])
+        self.assertEqual(code, expect, out.getvalue() + err.getvalue())
+        return out.getvalue() + err.getvalue()
+
+    def test_each_area_that_changed(self):
+        self.merged({"docs/how.md": "x\n"})
+        self.assertIn("no listed file changed since v1", self.release(expect=0))
+        self.merged(self.COPY)
+        self.merged({**self.CLOCK, "tools/new.py": "x\n", "dev/new.py": "x\n"})
+        said = self.release(expect=1)
+        self.assertIn("2 of the 2 areas", said)
+        self.assertIn("needed: the clock, 3 changed lines: src/clock/tick.py, tools/new.py\n", said)
+        self.assertIn("needed: the Copy, 2 changed lines: src/copy.py\n", said)
+
+    def test_a_pass_on_a_pull_request_covers_what_it_attacked(self):
+        self.merged(self.COPY, attacked=True)
+        self.merged(self.CLOCK)
+        said = self.release(expect=1)
+        self.assertIn("covered: the Copy", said)
+        self.assertIn("needed: the clock", said)
+        self.assertIn("covered: the Copy", self.release("--repo", "Someone/Thing", expect=1))
+        self.assertNotIn("covered: the Copy", self.release("--repo", "someone/else", expect=1))
+
+    def test_a_small_change_before_or_after_the_pass_is_a_gap(self):
+        """The pass attacked its own pull request's change, not what was there already."""
+        for first in (True, False):
+            with self.subTest(first=first):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", "v1")
+                self.merged({"src/copy.py": "zero\none\ntwo\nthree\n"}, attacked=first)
+                self.merged({"src/copy.py": "zero\none\ntwo\n3\n"}, attacked=not first)
+                self.assertIn("not attacked, or not all of it: src/copy.py", self.release(expect=1))
+
+    def test_passes_that_follow_each_other_lead_all_the_way(self):
+        for n, text in enumerate(("a\n", "b\n", "c\n"), 1):
+            self.merged({"src/copy.py": text}, attacked=True, pr=str(n))
+        self.release(expect=0)
+        self.run_ledger("correct", next(e["id"] for e in self.own_entries().entries() if e.get("pr") == 2), "--void", "--note", "x", "--offline")
+        self.release(expect=1)
+
+    def test_two_changes_merged_side_by_side_are_a_gap(self):
+        """Each had its pass; what they became together had none."""
+        self.git("checkout", "-q", "-b", "other", "main")
+        self.commit({"src/copy.py": "one\ntwo\nthree\nlast\n"})
+        self.a_pass("--pr", "8", "--base", "main")
+        self.merged({"src/copy.py": "first\none\ntwo\nthree\n"}, attacked=True)
+        self.git("merge", "-q", "other", "-m", "m")
+        self.release(expect=1)
+
+    def test_a_pass_on_an_area_before_the_release(self):
+        self.merged(self.COPY)
+        self.merged(self.CLOCK)
+        self.git("checkout", "-q", "-B", "work", "main")
+        self.commit({"VERSION": "2\n"})
+        self.a_pass("--pr", "9", "--base", "main", "--release", "v1", expect=2)
+        self.a_pass("--pr", "9", "--base", "main", "--release", "v1", "--area", "the cloak", expect=2)
+        self.assertIn('in an area called "the cloak" changed since', self.said)
+        name = self.a_pass("--pr", "9", "--base", "main", "--release", "v1", "--area", "The copy", final={"src/copy.py": "one\n2\n3\n"})
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("covered: the Copy", said)
+        self.assertIn("needed: the clock", said)
+        held = self.own_entries().get(name)["held"]
+        self.assertEqual((held["scope"], held["area"], held["base"], list(held["files"])), ("area", "the Copy", self.start, ["src/copy.py"]))
+        self.assertIn(", the Copy, changed since v1): 1 attacker, none confirmed.", self.run_ledger("pass-lines", name))
+        # it says nothing of the pull request's own change
+        self.assertIn("is about one area before a release", self.run_ledger("check", "--pr", "9", "--commit", "HEAD", expect=1))
+        self.a_pass("--pr", "9", "--base", "main", "--release", "v1", "--area", "the clock")
+        self.release(expect=0, head="HEAD")
+        # one more small change, attacked from where the last pass ended
+        at = self.git("rev-parse", "HEAD")
+        self.commit({"src/copy.py": "one\n2\n3\n4\n"})
+        self.release(expect=1, head="HEAD")
+        self.a_pass("--pr", "9", "--base", "main", "--release", at, "--area", "the Copy")
+        self.release(expect=0, head="HEAD")
+
+    def test_what_the_base_has_by_now_and_the_head_lacks(self):
+        self.merged(self.COPY)
+        self.git("checkout", "-q", "-B", "work", "main")
+        self.commit({"VERSION": "2\n"})
+        self.merged({"docs/how.md": "x\n"})
+        self.git("checkout", "-q", "-B", "release", "main~1")
+        self.release(expect=1, head="release")
+        self.merged(self.CLOCK)
+        self.assertIn("main has changed src/clock/tick.py since release left it", self.release(expect=2, head="release"))
+
+    def test_when_it_cannot_tell(self):
+        self.assertIn("is that the last release?", self.release(expect=2))
+        self.merged(self.COPY, attacked=True)
+        self.release(expect=0)
+        self.write("conductor/ledger/entries/w-cut.jsonl", '{"id": "20')
+        self.assertIn("one could be a correction", self.release(expect=2))
+        os.remove(self.at("conductor", "ledger", "entries", "w-cut.jsonl"))
+        self.list("# at once: more than 10 changed lines\nsrc/copy.py\n")
+        self.git("checkout", "-q", "main")
+        self.commit({LIST: None})
+        self.assertIn("has no list", self.release(expect=2))
+
+    def test_a_file_taken_away_or_moved(self):
+        self.merged({"src/copy.py": None, "src/clock/tock.py": "one\ntwo\nthree\n"})
+        said = self.release(expect=1)
+        self.assertIn("the clock, 3 changed lines: src/clock/tock.py\n", said)
+        self.assertIn("the Copy, 3 changed lines: src/copy.py\n", said)
+
+    def test_as_a_script(self):
+        """Run by its path, it is a module of its own beside the one that ledger.py imports."""
+        self.merged(self.COPY)
+        for args, code in ((["v1"], 1), (["nowhere"], 2)):
+            r = subprocess.run([sys.executable, os.path.join(HERE, "decide.py"), "--base", "main", "--head", "main", "--release", *args],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
+
+class RecordTest(Repo):
+    """What the record, read from the ledger's own files, says of the attacks on the fixes and of the reviews."""
+
+    def finished(self, *more, expect=0):
+        self.commit({"src/copy.py": "x\n"})
+        name = self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--base", "main", "--size", "small", "--attacker", "all:opus",
+                               "--findings", self.write("found.json", json.dumps([FAULT])), "--offline").strip()
+        fix = self.commit({"src/copy.py": "y\n"})
+        self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", "--fix", "contract-1=" + fix,
+                        *more, expect=expect)
+        return name, next((e for e in self.own_entries().entries() if e["kind"] == passes.COMPLETED), None)
+
+    def attack(self, *ids):
+        return ("--fix-attack", self.write(f"fixes{len(ids)}.json", json.dumps([dict(FAULT, id=i, severity="S3") for i in ids])))
+
+    def ledger_md(self):
+        with open(self.at("conductor", "ledger", "LEDGER.md"), encoding="utf-8") as f:
+            return next(line for line in f if "| pass.completed |" in line and line.startswith("| 2"))
+
+    def test_two_attacks_on_the_fixes_and_both_reviews(self):
+        name, done = self.finished(*self.attack("fixes-1", "fixes-2"), *self.attack("fixes-second-1"), "--review", "fixes=3", "--review", "final=0")
+        self.assertEqual((done["fix_attack"]["attacks"], [f["id"] for f in done["fix_attack"]["findings"]]), (2, ["fixes-1", "fixes-2", "fixes-second-1"]))
+        self.assertEqual(done["reviews"], {"fixes": 3, "final": 0})
+        self.assertEqual(done["counts"], {"fix attacks": 2, "fix attack findings": 3, "fix attack confirmed": 3, "reviews": 2})
+        said = self.run_ledger("pass-lines", name)
+        self.assertIn(". 2 attacks on the fixes: 3 confirmed. 3 listed for a follow-up. Quick architect review of the fixes (3 findings) and of the "
+                      "final version (no findings).\n", said)
+        self.assertIn("fix attacks 2; reviews 2;", self.ledger_md())
+
+    def test_one_attack_and_no_review(self):
+        name, done = self.finished(*self.attack())
+        self.assertEqual((done["fix_attack"]["attacks"], done["reviews"]), (1, {"fixes": None, "final": None}))
+        self.assertIn(" One attack on the fixes: none confirmed. No architect review of the final version.\n", self.run_ledger("pass-lines", name))
+
+    def test_an_entry_from_before_says_nothing_of_either(self):
+        """One that 0.1.3 wrote: it stays valid, and the lines claim no more than it does."""
+        name, done = self.finished(*self.attack("fixes-1"))
+        self.run_ledger("correct", done["id"], "--void", "--note", "x", "--offline")
+        old = {k: v for k, v in done.items() if k not in ("sum", "reviews", "counts")}
+        old.update(id="20261230T000000000000-aaaaaaaaaaaa", fix_attack={"findings": done["fix_attack"]["findings"]},
+                   counts={"fix attack findings": 1, "fix attack confirmed": 1})
+        self.write("conductor/ledger/entries/w-old.jsonl", en.line_of(en.sealed(old)))
+        self.run_ledger("check", "--pr", "7", "--commit", "HEAD")
+        said = self.run_ledger("pass-lines", name)
+        self.assertIn(" One attack on the fixes: 1 confirmed. 1 listed for a follow-up.\n", said)
+        self.assertNotIn("review", said)
+
+    def test_what_is_refused(self):
+        for wrong in ("final", "final=x", "last=1", "fixes=-1"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.finished(*self.attack(), "--review", wrong)
+        _, done = self.finished(*self.attack())
+        for change in ({"reviews": {"final": 1}}, {"reviews": {"fixes": 1, "final": "no"}}, {"fix_attack": {"findings": [], "attacks": 0}}):
+            self.run_ledger("correct", done["id"], "--set-file", self.write("c.json", json.dumps(change)), "--note", "n", "--offline", expect=2)
+        self.finished(*self.attack("fixes-1"), *self.attack("fixes-1"), expect=2)
+        self.assertIn("two findings are called fixes-1", self.said)
 
 
 class SkillTest(Case):
