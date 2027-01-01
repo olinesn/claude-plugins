@@ -474,7 +474,7 @@ def decide(folder, base, head, list_file=None, description=None, since=None):
         answer = "not needed"
     else:
         answer = "needed" if left else "excused"
-    size, lines = size_of(files, left, listing) if left else (None, None)
+    size, lines = size_of(files, left, listing) if answer == "needed" else (None, None)
     # the release looks at what the list names and at nothing else, so only that can be left for it
     can_wait = listing.most is not None and not {*left} & {*new_files} and all(listed(patterns, f) for f in left)
     if answer == "needed" and can_wait and lines is not None and lines <= listing.most:

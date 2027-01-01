@@ -970,6 +970,38 @@ class ReleaseTest(Staged):
         self.run_ledger("correct", next(e["id"] for e in self.own_entries().entries() if e.get("pr") == 2), "--void", "--note", "x", "--offline")
         self.release(expect=1)
 
+    def test_a_pass_on_a_later_change_counts_with_the_one_it_rests_on(self):
+        self.commit(self.COPY)
+        first = self.a_pass("--pr", "7", "--base", "main")
+        at = self.git("rev-parse", "HEAD")
+        self.commit({"src/copy.py": "one\n2\n3\n"})
+        self.a_pass("--pr", "7", "--base", "main", "--since", at)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.git("commit", "-q", "-m", "squashed")
+        self.release(expect=0)
+        self.run_ledger("correct", first, "--void", "--note", "x", "--offline")
+        self.assertIn("isn't counted: it attacked only what changed since " + at[:12], self.release(expect=1))
+
+    def test_a_pass_that_was_never_completed_covers_nothing(self):
+        self.git("checkout", "-q", "-B", "work", "main")
+        self.commit(self.COPY)
+        self.run_ledger("pass-open", "--pr", "7", "--commit", "HEAD", "--base", "main", "--size", "small", "--attacker", "all:opus", "--findings",
+                        self.write("found.json", "[]"), "--offline")
+        self.git("branch", "-f", "main", "HEAD")
+        self.release(expect=1)
+
+    def test_a_pass_whose_base_is_not_here_is_named(self):
+        """In a shallow clone, such as a cloud session's."""
+        self.merged({"docs/how.md": "x\n"})
+        self.merged(self.COPY, attacked=True)
+        self.release(expect=0)
+        other = self.at("other")
+        self.git("clone", "-q", "--depth", "1", "--branch", "v1", "file://" + self.repo, other, folder=self.tmp)
+        self.git("fetch", "-q", "--depth", "1", "origin", "main:main", folder=other)
+        said = self.release("--repo-dir", other, "--repo", "someone/thing", expect=1)
+        self.assertIn("on #7 isn't counted: what its files were where its change began can't be looked up here", said)
+
     def test_two_changes_merged_side_by_side_are_a_gap(self):
         """Each had its pass; what they became together had none."""
         self.git("checkout", "-q", "-b", "other", "main")
