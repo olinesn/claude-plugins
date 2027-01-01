@@ -1101,6 +1101,20 @@ class ReleaseTest(Staged):
         self.commit({LIST: "src/copy.py\nsrc/clokc/*\n"})
         self.assertIn("note: the list's src/clokc/* matches no file", self.release(expect=0))
 
+    def test_an_option_that_came_out_empty(self):
+        """inputs-2: $(git describe --tags) is empty in a clone without tags. Taken for no --release at all, the answer was "no
+        pass is needed", and pass-open recorded an ordinary pass."""
+        self.merged(self.COPY)
+        self.release(expect=1)
+        for args in (("--release", ""), ("--release", "  "), ("--since", ""), ("--head", ""), ("--release", "v1", "--repo", "")):
+            with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as said:
+                decide.main(["--base", "main", "--head", "main", *args])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("it is empty", said.getvalue())
+        for args in (("--release", ""), ("--since", ""), ("--base", "")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.a_pass("--pr", "9", "--base", "main", "--area", "the Copy", *args)
+
     def test_a_file_taken_away_or_moved(self):
         self.merged({"src/copy.py": None, "src/clock/tock.py": "one\ntwo\nthree\n"})
         said = self.release(expect=1)

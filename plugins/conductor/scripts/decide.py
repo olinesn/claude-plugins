@@ -563,19 +563,27 @@ def told_release(d):
     return out + [f"note: {n}" for n in d["notes"]]
 
 
+def given(text):
+    """An option's value that must not be empty, as $(git describe --tags) is where there is no tag: taken for an option that
+    wasn't given, it would change what is asked."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError("it is empty, so what it should name can't be told")
+    return text
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):  # a Windows console's code page can't hold every character
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo-dir", default=".", help="a folder in the repository (default: this one)")
-    p.add_argument("--base", required=True, help="what the pull request goes into, such as origin/main: fetch it first")
-    p.add_argument("--head", default="HEAD", help="the change's last commit (default: HEAD)")
-    p.add_argument("--since", metavar="COMMIT", help="a commit that an earlier pass covers: only what changed after it counts")
-    p.add_argument("--description", metavar="FILE", help="the pull request's description, for the reasons in \"Checks run\"; - reads it from stdin")
-    p.add_argument("--list-file", metavar="FILE", help="for a replay of a past change: this list, instead of the one at the base")
-    p.add_argument("--release", metavar="TAG", help="the last release: which areas changed since then, and which of them no completed pass covers")
-    p.add_argument("--repo", help="with --release: owner/name, whose passes count; this folder's unless given")
+    p.add_argument("--base", type=given, required=True, help="what the pull request goes into, such as origin/main: fetch it first")
+    p.add_argument("--head", type=given, default="HEAD", help="the change's last commit (default: HEAD)")
+    p.add_argument("--since", type=given, metavar="COMMIT", help="a commit that an earlier pass covers: only what changed after it counts")
+    p.add_argument("--description", type=given, metavar="FILE", help="the pull request's description, for the reasons in \"Checks run\"; - reads it from stdin")
+    p.add_argument("--list-file", type=given, metavar="FILE", help="for a replay of a past change: this list, instead of the one at the base")
+    p.add_argument("--release", type=given, metavar="TAG", help="the last release: which areas changed since then, and which of them no completed pass covers")
+    p.add_argument("--repo", type=given, help="with --release: owner/name, whose passes count; this folder's unless given")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     if a.release and (a.since or a.description or a.list_file) or a.repo and not a.release:

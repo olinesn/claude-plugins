@@ -940,8 +940,8 @@ def parser():
     command("verify", cmd_verify, "say which copy lacks which entries or files", network=False).add_argument("--json", action="store_true")
     c = command("check", cmd_check, "whether a completed pass covers a commit", network=False)
     pr_options(c, True)
-    c.add_argument("--commit", required=True)
-    c.add_argument("--base", help="what the pull request goes into now, such as origin/main, when that has changed since the pass")
+    c.add_argument("--commit", type=decide.given, required=True)
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into now, such as origin/main, when that has changed since the pass")
     c = command("find", cmd_find, "look entries up", network=False)
     pr_options(c, False)
     c.add_argument("--plugin", action="append", choices=importer.PLUGINS)
@@ -953,21 +953,21 @@ def parser():
     c.add_argument("--json", action="store_true", help="the whole entries, one a line")
     c = command("pass-open", cmd_pass_open, "record a pass whose attack is back")
     pr_options(c, True)
-    c.add_argument("--commit", required=True, help="the commit that was attacked")
+    c.add_argument("--commit", type=decide.given, required=True, help="the commit that was attacked")
     c.add_argument("--size", required=True, choices=passes.SIZES)
     c.add_argument("--attacker", action="append", required=True, metavar="LENS[:MODEL]")
     c.add_argument("--findings", required=True, help="redteam's verified.json, or a list like it: id, severity, verdict")
     c.add_argument("--area", help="what was attacked, in words")
-    c.add_argument("--base", help="what the pull request goes into, such as origin/main: with it, the entry keeps which files the "
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into, such as origin/main: with it, the entry keeps which files the "
                    "pass answers for, and later commits at which they are the same are covered. Run it in the checkout")
-    c.add_argument("--since", metavar="COMMIT", help="for a change made after a pass: a commit that pass covers. This one attacked only "
+    c.add_argument("--since", type=decide.given, metavar="COMMIT", help="for a change made after a pass: a commit that pass covers. This one attacked only "
                    "what came after it")
-    c.add_argument("--release", metavar="TAG", help="for a pass on one area before a release, which --area names: the last release. It "
+    c.add_argument("--release", type=decide.given, metavar="TAG", help="for a pass on one area before a release, which --area names: the last release. It "
                    "attacked what changed in the area's listed files since then")
     cost(c)
     c = command("pass-complete", cmd_pass_complete, "record that a pass is done")
     c.add_argument("id", help="the pass's id, from pass-open")
-    c.add_argument("--final", required=True, help="the commit the pass ends at")
+    c.add_argument("--final", type=decide.given, required=True, help="the commit the pass ends at")
     c.add_argument("--fix", action="append", type=fix, metavar="FINDING=COMMIT")
     c.add_argument("--first", type=score, required=True, metavar="CAUGHT/PLANTED", help="the first batch's score")
     c.add_argument("--after", type=score, metavar="CAUGHT/PLANTED", help="the same batch, after new tests")
@@ -976,7 +976,7 @@ def parser():
                    "pass-open's --findings (repeat it when there were two)")
     c.add_argument("--review", action="append", type=review, metavar="fixes|final=FINDINGS", help="an architect's quick review that ran, of the "
                    "fixes or of the final version, and how many findings it had")
-    c.add_argument("--base", help="what the pull request goes into, when that has changed since pass-open")
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into, when that has changed since pass-open")
     cost(c)
     command("pass-lines", cmd_pass_lines, "a completed pass's two lines for the pull request's \"Checks run\"", network=False).add_argument(
         "id", help="the pass's id, from pass-open")
