@@ -401,17 +401,18 @@ def test_a_file_is_covered_when_passes_lead_from_the_last_release_to_now(then, n
 
 SETTINGS = {"# at once: new program files in src/": ("folder", "src/"), "#  At Once:  new program files in  ./lib/": ("folder", "lib/"), "# at once: more than 7 changed lines": ("most", 7),
             "# AT ONCE: more than 30 changed lines": ("most", 30), "# size: small": ("size", "small"), "# area: Lab  time": ("area", "Lab time"), "#area: lab time": ("area", "Lab time"),
-            "# area: x": ("area", "x"), "# at once: new files in src/": ("bad", 1), "# at once: more than 7 lines": ("bad", 1), "# size: full": ("bad", 1),
+            "# area: x": ("area", "x"), "# at once: new files in src/": ("bad", 1), "# at once: more than 7 lines": ("bad", 1), "# size: full": ("size?", 1),
+            "# at-once: new program files in src/": ("bad", 1), "# new program files in src/": ("bad", 1),
             "# what is attacked at once: all": None, "# the area: of it": None, "a.py": ("file", "a.py"), "b/*  # area: no": ("file", "b/*"), "": None}
 
 
 @given(st.lists(st.sampled_from(sorted(SETTINGS)), max_size=8), st.sampled_from(["\n", "\r\n"]))
 def test_the_settings_in_a_list(lines, end):
     found, said = decide.list_in(end.join(lines).encode(), "x"), [SETTINGS[x] for x in lines if SETTINGS[x]]
-    by_kind = {kind: [v for k, v in said if k == kind] for kind in ("folder", "most", "size", "file", "bad")}
-    assert (found.patterns, found.folders, found.most, found.size) == (
-        by_kind["file"], by_kind["folder"] or None, min(by_kind["most"], default=None), "small" if by_kind["size"] else None)
-    assert len(found.notes) == len(by_kind["bad"])
+    by_kind = {kind: [v for k, v in said if k == kind] for kind in ("folder", "most", "size", "file", "bad", "size?")}
+    at_once = (None, None) if by_kind["bad"] else (by_kind["folder"] or None, min(by_kind["most"], default=None))
+    assert (found.patterns, (found.folders, found.most), found.size) == (by_kind["file"], at_once, "small" if by_kind["size"] else None)
+    assert len(found.notes) == len(by_kind["bad"]) + len(by_kind["size?"])
     area, areas = decide.OTHER, []
     for kind, value in said:
         area = value if kind == "area" else area

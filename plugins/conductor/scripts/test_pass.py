@@ -880,6 +880,33 @@ class StagesTest(Staged):
                 self.assertEqual((d["by_list"], d["by_new_file"], d["size"]), (["src/copy.py"], ["dev/new.py"], "full"))
                 self.assertEqual(len([n for n in d["notes"] if "can't be read" in n or "spelled right" in n]), 1, d["notes"])
 
+    def test_a_line_that_cannot_be_read_beside_good_ones(self):
+        """inputs-1: the good ones were kept, so what the bad one named got no attack. contract-2: most ways to mistype one
+        made it a plain comment, without a note."""
+        good = "# at once: new program files in src/\n# at once: more than 10 changed lines\n"
+        for line in ("# at once: new program file in tools/", "# at once: new program files in tools", "# at once: new program files in tools/ # ours",
+                     "# at once new program files in tools/", "# at-once: new program files in tools/", "#at_once: new program files in tools/",
+                     "# At once, new program files in tools/", "# atonce: new program files in tools/", "# new program files in tools/",
+                     "# at once: new program files in ../tools/", "# at once: more than 5 lines", "# at once; more than 5 changed lines"):
+            with self.subTest(line=line):
+                self.list(good + line + "\nsrc/copy.py\n")
+                self.commit({"src/copy.py": "x\n", "tools/new.py": "x\n"})
+                d = self.decide(expect="needed")
+                self.assertEqual((d["by_list"], d["by_new_file"]), (["src/copy.py"], ["tools/new.py"]))
+                self.assertEqual(sum("can't be read, so no \"at once\" line counts" in n for n in d["notes"]), 1, d["notes"])
+
+    def test_a_setting_however_it_is_spaced_and_its_folder_however_it_is_written(self):
+        """inputs-3: with a slash too many, git found the folder and no path ever started with it."""
+        for folder in ("src/", "./src/", "/src/", "src//", "src/./", "src/clock/../"):
+            with self.subTest(folder=folder):
+                self.list(f"#at  once :  new  program files in {folder}\nsrc/copy.py\n")
+                self.commit({"src/new.py": "x\n", "dev/new.py": "x\n"})
+                d = self.decide(expect="needed")
+                self.assertEqual((d["by_new_file"], [n for n in d["notes"] if "once" in n or "folder" in n]), (["src/new.py"], []))
+        self.list("# at once: new program files in ./\nsrc/copy.py\n")
+        self.commit({"dev/new.py": "x\n"})
+        self.decide(expect="needed")
+
     def test_a_new_file_that_changes_after_its_pass_does_not_wait(self):
         """The release looks at the list alone, so nobody would attack that change."""
         was = self.commit({"src/new.py": "x\n", "src/copy.py": "x\n"})

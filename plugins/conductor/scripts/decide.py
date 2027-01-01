@@ -21,7 +21,8 @@ Tests and docs are what is in a folder called test, tests, e2e, testdata, doc or
 Size: small up to 50 changed lines in the listed files and no new program file, else full.
 
 Two stages: a list can leave small changes for the release, with comment lines of exactly these forms. Each loosens one
-rule, and without it that rule stays as it is above. One that can't be read counts for nothing, and a note says so.
+rule, and without it that rule stays as it is above. While an "at once" line can't be read, none of
+them counts, and a note names it.
   # at once: new program files in src/        a new program file outside src/ needs a pass only when a pattern names it
   # at once: more than 150 changed lines      up to so many in files that the list names wait for the release
   # size: small                               every pass is a small one
@@ -51,6 +52,7 @@ import contextlib
 import functools
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -180,9 +182,16 @@ def states(top, commit, paths):
 
 # ---------------------------------------------------------------- the list
 
-SETTING = re.compile(r"#\s*(at once|size|area)\s*:\s*(.*)\Z", re.I)
+SETTING = re.compile(r"# ?(at once|size|area) ?: ?(.*)\Z", re.I)
+MEANT = re.compile(r"#\W*at[\W_]*once\b|#.*\b(?:new program files?|changed lines?)\b", re.I)  # an "at once" line, written in any other way
 FOLDER = re.compile(r"new program files in (\S.*)/\Z", re.I)
 LINES = re.compile(r"more than (\d{1,9}) changed lines\Z", re.I)
+
+
+def folder_in(text):
+    """A folder as git writes its files' paths, "src/"; "" is the whole repository. None when it isn't one inside it."""
+    path = posixpath.normpath(re.sub(r"\A\.?/(?!/)", "", text + "/") or ".")
+    return None if path.startswith(("/", "../")) or path == ".." else "" if path == "." else path + "/"
 
 
 def list_in(data, name):
@@ -191,28 +200,33 @@ def list_in(data, name):
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise CantTell(f"{name} isn't UTF-8 text, so what it lists can't be read") from None
-    patterns, areas, folders, most, size, notes, area = [], [], [], [], None, [], OTHER
+    patterns, areas, folders, most, size, notes, area, unread = [], [], [], [], None, [], OTHER, False
     for line in re.split(r"\r\n|\r|\n", text):
-        said = SETTING.match(line.strip())
-        if said:
-            what, value = said.group(1).lower(), " ".join(said.group(2).split())
+        comment = " ".join(line.split())
+        said = SETTING.match(comment)
+        if said or MEANT.match(comment):
+            what, value = (said.group(1).lower(), said.group(2)) if said else ("at once", "")
             folder, lines = FOLDER.match(value), LINES.match(value)
+            folder = folder_in(folder.group(1)) if folder else None
             if what == "area":  # with no name, what follows is in none
                 area = next((a for a in areas if a.casefold() == value.casefold()), value) or OTHER
             elif what == "size" and value.lower() == "small":
                 size = "small"
-            elif what == "at once" and folder:
-                folders.append(re.sub(r"\A\.?/", "", folder.group(1) + "/"))
+            elif what == "at once" and folder is not None:
+                folders.append(folder)
             elif what == "at once" and lines:
                 most.append(int(lines.group(1)))
-            else:
-                notes.append(f"the list's line \"{line.strip()}\" can't be read, so it counts for nothing")
+            elif what == "size":
+                notes.append(f"the list's line \"{comment}\" can't be read, so it counts for nothing")
+            else:  # the others may loosen more than they would beside this one
+                unread = True
+                notes.append(f"the list's line \"{comment}\" can't be read, so no \"at once\" line counts until it can")
             continue
         line = re.sub(r"(^|\s)#.*", "", line).strip()
         if line:
             patterns.append(re.sub(r"\A\.?/", "", line))
             areas.append(area)
-    return List(patterns, areas, folders or None, min(most, default=None), size, notes)
+    return List(patterns, areas, None if unread else folders or None, None if unread else min(most, default=None), size, notes)
 
 
 def usable(listing, top, commit):
@@ -220,8 +234,8 @@ def usable(listing, top, commit):
     gone = [f for f in listing.folders or [] if f and not git(top, "ls-tree", "-z", "--full-tree", commit, "--", f)]
     if not gone:
         return listing
-    return listing._replace(folders=None, notes=[*listing.notes, f"the list's folder {gone[0]} holds no file at the base: is it spelled "
-                                                 "right? Until then a new program file anywhere counts"])
+    return listing._replace(folders=None, notes=[*listing.notes, *(f"the list's folder {f} holds no file at the base: is it spelled "
+                                                                         "right? Until then a new program file anywhere counts" for f in gone)])
 
 
 def list_at(top, commit):

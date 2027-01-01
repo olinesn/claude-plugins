@@ -117,7 +117,7 @@ src/timing/*
 | `# size: small` | every pass is a small one | small or full, as above |
 | `# area: <name>` | what the patterns below it are about, up to the next such line | they are in "other listed files" |
 
-- **Nothing of this changes a list without these lines.** One that can't be read counts for nothing, and a note says so; so does one with a folder that holds no file. A mistake in them means more passes, never fewer.
+- **Nothing of this changes a list without these lines.** While an `at once` line can't be read, or a folder in one holds no file, those lines don't count, and a note names it. A comment that starts with "at once", or speaks of "new program files" or "changed lines", is taken for such a line. A mistake in them means more passes, never fewer.
 - **A change that waits** gets a line for its "Checks run", which the command prints: `Attack left for the release: copies`.
 - **Before the release:** `decide.py --base origin/main --release v1.2.0`, with the last release's tag, gives each area with a listed file that changed since then, and which of them still need an attack (exit code 1). An area is covered when completed passes lead, one from where another ended, from what each of its files was at that release to what it is now. So a small change merged before or after a large one that had its pass is still a gap. So is what two changes merged side by side became together.
 - **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`.
