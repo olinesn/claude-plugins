@@ -1,6 +1,6 @@
 ---
 name: pass
-description: The check a pull request gets before it is marked ready when its code can be wrong without saying so - it judges, it times, or it moves or removes recorded data. Attackers try to break what the change promises, bugs are planted to see whether its tests notice, the serious faults are fixed in the same pull request, and the ledger keeps the result. A session starts it by itself, with nothing for the user to type - before marking any pull request ready, in a repository that has a list in .claude/pass-files.txt, when the change touches a listed file or adds a new program file. Its first step says whether one is needed and how large. In a repository with no list, only when somebody asks for a pass.
+description: The check a pull request gets before it is marked ready when its code can be wrong without saying so - it judges, it times, or it moves or removes recorded data. Attackers try to break what the change promises, bugs are planted to see whether its tests notice, the serious faults are fixed in the same pull request, and the ledger keeps the result. A session starts it by itself, with nothing for the user to type - before marking any pull request ready, in a repository that has a list in .claude/pass-files.txt, when the change touches a listed file, adds a new program file or makes a release. Its first step says whether one is needed and how large. In a repository with no list, only when somebody asks for a pass.
 ---
 
 # A pass
@@ -9,7 +9,7 @@ You run this on your own pull request once its code is written, its tests pass a
 
 `<decide.py>` below is `${CLAUDE_SKILL_DIR}/../../scripts/decide.py`, and `<ledger.py>` is `${CLAUDE_SKILL_DIR}/../../scripts/ledger.py`: write the paths out in every command. On Windows, `python` for `python3`.
 
-**The order matters:** attack, record, fix, attack the fixes, then plant bugs. Bugs planted before the last fix would test code that is gone.
+**The order matters:** attack, record, fix, review and attack the fixes, plant bugs, review the whole. Bugs planted before the last fix would test code that is gone.
 
 ## 1. Is one needed, and how large
 
@@ -20,6 +20,8 @@ python3 <decide.py> --base origin/<the branch it goes into> --description <out>/
 ```
 
 - **Exit 0:** no pass. Say in one line what it said, and stop here. That includes a repository with no list, unless somebody asked for a pass: then take the files and the size it gives for "if one is asked for".
+  - **When it says that the change waits for the release,** put the line it prints in "Checks run", as it is.
+  - **When this pull request makes a release,** go on with "Before a release" below all the same.
 - **Exit 1:** it gives the size, small or full, and the files it is about: the **held files** below.
 - **Exit 2:** it can't tell. Fix what it names. Never take it for "not needed".
 
@@ -57,6 +59,7 @@ Budget: 5 findings
 The contract doesn't exist yet. Before anything else, read the target, its docstrings, and the docs and CLAUDE.md where they speak of it, and write it: the promises the change makes, numbered C1, C2 and so on, each with its source (file:line, or a doc); the entry points real use goes through; and what is out of scope. Take most care with promises about data: what is written, kept, deleted, timed, graded and reported.
 - A test you hand over must run by itself from a clean checkout, placed in <test folder>. It finds the code from its own place in the repository, never by this worktree's path.
 - Other work is running on this computer: take free ports, and stop only processes you started. <the computer's rules>
+- Report as findings only what could plausibly happen in real use. List every other break you saw in your summary, one line each, with how serious it would be.
 - In a finding's id, use the lens you found it with. Write all of them to <out>/run/findings/all.json.
 - End your summary with the list of promises and which lens tried each, or "none".
 ```
@@ -78,6 +81,7 @@ The contract doesn't exist yet. Before anything else, read the target, its docst
 - **Read the whole closing summary.** It isn't always the attacker's last message: one that a command of its own wakes once more ends on a few lines about that. If those are all you got, ask that attacker for its summary again (SendMessage).
 - **The id** of each is `<lens>-left-out-<n>`, with the lens it was found with. The ledger refuses two findings with one id.
 - **The script** of each goes in a folder of its own, `<out>/run/repro/left-out/<n>/`. Temp folders aren't kept.
+- **A break that the attacker calls unlikely** is one of these too: if it would be S1 or S2, the verifier says whether it can happen.
 
 Results that wait in a scratch folder get lost. So do these three next, before anything else, also when nothing was found:
 
@@ -98,16 +102,21 @@ Results that wait in a scratch folder get lost. So do these three next, before a
 - **S3 and S4, confirmed:** don't fix them here. List them in the pull request, for a follow-up. On a public repository, say what they are about, not how to trigger them.
 - **`needs-human`:** ask the user once, and put the question at the top of the pull request's description too. While a serious one waits, the pull request stays a draft and the entry open. With the answer, `python3 <ledger.py> correct <id> --set-file <json with the whole "findings" list> --note "<the answer>"`.
 
-## 6. Attack the fixes, once
+## 6. Review the fixes, then attack them, once
 
-**Only when step 5 fixed something.** One `redteam:red-team`, `opus`, `high`, with step 3's small brief, except:
+**Only when step 5 fixed something.**
 
-```
-Target: the commits that fixed what an attack found: <commits>. Their diff is <out>/run/fixes.patch. Attack those fixes and nothing else: whether each mends its fault for every input, and what each one broke.
-Known: <out>/run/verified.json
-```
+1. **Review them:** `/architect:review quick` with this focus: "the commits <commits>, which fix what an attack found (<out>/run/verified.json). Only this: can the same fault still happen by another route, or did a fix move it somewhere else?" Fix what is clearly right, with a test. Write its other points to `<out>/run/review.md`, one line each.
+2. **Attack them.** One `redteam:red-team`, `opus`, `high`, with step 3's small brief, except:
 
-Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Read what it left out, as in step 4, but into `<out>/run/findings/fixes-left-out.json`, with ids `fixes-left-out-<n>` and scripts in `<out>/run/repro/fixes-left-out/<n>/`. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing). Handle them as in step 5. **One round:** what these last fixes need is a test each, not another attack.
+   ```
+   Target: the commits that fixed what an attack found: <commits>. Their diff is <out>/run/fixes.patch. Attack those fixes and nothing else: whether each mends its fault for every input, and what each one broke.
+   Known: <out>/run/verified.json
+   - When your own search is done, and not before, read <out>/run/review.md: a reviewer's doubts about these fixes. Look there too.
+   ```
+
+   Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Read what it left out, as in step 4, but into `<out>/run/findings/fixes-left-out.json`, with ids `fixes-left-out-<n>` and scripts in `<out>/run/repro/fixes-left-out/<n>/`. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing).
+3. **Handle what it found as in step 5. One round:** what these last fixes need is a test each, not another attack.
 
 ## 7. Plant bugs
 
@@ -136,16 +145,19 @@ Keep each batch's `results.json` and `report.md` in `<out>/planted/`, not its co
 
 ## 8. Complete it
 
-Commit, run the project's tests, then:
+1. **Commit, run the project's tests, and bring the pull request's description up to date.**
+2. **Review the whole:** `/architect:review quick` with this focus: "pull request <n> as it is now. Only this: does its description match the code, and did anything change after the last attack, at <commit>, that nobody looked at?" Answer every finding. What you change in a held file now is under "When a held file changes" in step 7.
+3. **Record it:**
 
 ```bash
 python3 <ledger.py> pass-complete <id> --final HEAD --fix <finding>=<commit> … --fix-attack <out>/run/fixes-verified.json \
-  --first <c>/<n> --after <c>/<n> --fresh <c>/<n> --cost <dollars, from budget> --evidence <out>/planted
+  --review fixes=<how many findings it had> --review final=<how many> \
+  --first <c>/<n> --after <c>/<n> --fresh <c>/<n> --cost <dollars, from budget> --evidence <out>/planted --evidence <out>/run
 python3 <ledger.py> check --pr <n> --commit HEAD
 python3 <ledger.py> pass-lines <id>
 ```
 
-- `--fix` and `--fix-attack` only when something was fixed; `--after` only when the first batch missed something.
+- `--fix` and `--fix-attack` only when something was fixed (`--fix-attack` once for each attack on the fixes, should somebody have asked for another); `--after` only when the first batch missed something; `--review` only for one that ran.
 - **`check` has to say "covered".** If it doesn't, it says why: the pull request isn't ready.
 - **`pass-lines` prints the two lines for "Checks run",** `Red team (…)` and `Planted bugs (…)`. Put them there as they are. Add after the second what became of the bugs the fresh batch missed.
 
@@ -159,3 +171,20 @@ Push. The pass is done; whatever else the repository asks for before a pull requ
 - Remove the worktrees: `git worktree remove --force <out>/wt/<name>`, each by its path.
 
 **If you come back to a pass that stopped,** `python3 <ledger.py> find --pr <n> --kind pass.opened` names it, and its folder in the ledger holds everything `<out>/run` did. Go on from the first step that isn't done.
+
+## Before a release
+
+Where the list leaves small changes for the release, they are attacked before the version's own pull request is ready:
+
+```bash
+python3 <decide.py> --base origin/<the branch it goes into> --release <the last release's tag>
+```
+
+Exit 0: nothing is left. Exit 1: each area it calls "needed" gets a small pass of its own, steps 2 to 9, on this pull request. Their attackers work side by side. What differs:
+
+- **The change** is `git diff <tag> HEAD -- <the area's files>`, and the target "what changed in <area> since <tag>".
+- **`pass-open`** also gets `--release <tag> --area "<the area's name>"`.
+- **Fixes go into this pull request,** and every area's pass is completed at the same last commit. When step 1 asks for a pass because of them, `No pass: fixes red-team finding <id>` is true: their area's pass attacked them.
+- **In step 8,** the command above has to say that no attack is left, instead of `check`.
+
+When more is merged after that, run it again. To attack only what came since an area's pass, give `pass-open` that pass's final commit as `--release`.

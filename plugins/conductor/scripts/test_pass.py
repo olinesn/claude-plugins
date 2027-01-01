@@ -949,6 +949,8 @@ class ReleaseTest(Staged):
         self.assertIn("covered: the Copy", said)
         self.assertIn("needed: the clock", said)
         self.assertIn("covered: the Copy", self.release("--repo", "Someone/Thing", expect=1))
+        self.merged({"tools/new.py": "x\n"}, attacked=True)
+        self.assertIn("the rest is covered; not attacked, or not all of it: src/clock/tick.py\n", self.release(expect=1))
         self.assertNotIn("covered: the Copy", self.release("--repo", "someone/else", expect=1))
 
     def test_a_small_change_before_or_after_the_pass_is_a_gap(self):
@@ -957,9 +959,9 @@ class ReleaseTest(Staged):
             with self.subTest(first=first):
                 self.git("checkout", "-q", "main")
                 self.git("reset", "-q", "--hard", "v1")
-                self.merged({"src/copy.py": "zero\none\ntwo\nthree\n"}, attacked=first)
-                self.merged({"src/copy.py": "zero\none\ntwo\n3\n"}, attacked=not first)
-                self.assertIn("not attacked, or not all of it: src/copy.py", self.release(expect=1))
+                self.merged({"src/copy.py": f"{first}\none\ntwo\nthree\n"}, attacked=first)
+                self.merged({"src/copy.py": f"{first}\none\ntwo\n3\n"}, attacked=not first)
+                self.assertIn("needed: the Copy", self.release(expect=1))
 
     def test_passes_that_follow_each_other_lead_all_the_way(self):
         for n, text in enumerate(("a\n", "b\n", "c\n"), 1):
@@ -1024,6 +1026,8 @@ class ReleaseTest(Staged):
         self.git("checkout", "-q", "main")
         self.commit({LIST: None})
         self.assertIn("has no list", self.release(expect=2))
+        self.commit({LIST: "src/copy.py\nsrc/clokc/*\n"})
+        self.assertIn("note: the list's src/clokc/* matches no file", self.release(expect=0))
 
     def test_a_file_taken_away_or_moved(self):
         self.merged({"src/copy.py": None, "src/clock/tock.py": "one\ntwo\nthree\n"})
@@ -1134,7 +1138,7 @@ class SkillTest(Case):
         r = self.tools(os.path.join(self.PASS, "scripts", "find_tools.py"))
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         found = dict(line.split(": ", 1) for line in r.stdout.splitlines())
-        self.assertEqual(sorted(found), ["agentops.py", "claims.py", "fuzz.py", "mutants.md", "mutate.py"])
+        self.assertEqual(sorted(found), ["/architect:review", "agentops.py", "claims.py", "fuzz.py", "mutants.md", "mutate.py"])
         self.assertTrue(all(os.path.isfile(p) for p in found.values()))
 
     def test_the_newest_of_several_versions_is_found(self):

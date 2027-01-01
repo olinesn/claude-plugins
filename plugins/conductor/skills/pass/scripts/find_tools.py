@@ -12,7 +12,7 @@ import sys
 
 TOOLS = (("claims.py", "redteam", "skills/attack/scripts/claims.py", True), ("mutate.py", "mutation", "skills/run/scripts/mutate.py", True),
          ("mutants.md", "mutation", "skills/run/mutants.md", True), ("fuzz.py", "fuzz", "skills/run/scripts/fuzz.py", False),
-         ("agentops.py", "agentops", "skills/ops/scripts/agentops.py", False))
+         ("agentops.py", "agentops", "skills/ops/scripts/agentops.py", False), ("/architect:review", "architect", "skills/review/SKILL.md", False))
 OWN = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 

@@ -253,6 +253,13 @@ def listed(patterns, path):
     return any(matcher(p).match(path) and not (wide(p) and TEST_OR_DOC.search(path)) for p in patterns)
 
 
+def idle(top, commit, patterns):
+    """A note for each pattern that matches no file at a commit."""
+    there = fields(git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit))
+    return [f"the list's {p} matches no file at the base: is it spelled right?" for p in patterns
+            if not any(listed([p], path) for path in there)] or ([] if patterns else ["the list names no file"])
+
+
 def area_of(listing, path):
     """The area of a listed file: that of the line that names it in full, else of the first pattern that matches it."""
     return listing.areas[min((wide(p), n) for n, p in enumerate(listing.patterns) if listed([p], path))[1]]
@@ -314,7 +321,7 @@ def held_since(folder, base, head, start, area):
     found = by_area(top, start, head, listing)
     name = next((a for a in found if a.casefold() == " ".join(area.split()).casefold()), None)
     if not name:
-        raise CantTell(f"no listed file in an area called \"{area}\" changed since {start[:12]}: " + (", ".join(found) or "none did") )
+        raise CantTell(f"no listed file in an area called \"{area}\" changed since {start[:12]}: " + (", ".join(found) or "none did"))
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
@@ -453,10 +460,9 @@ def decide(folder, base, head, list_file=None, description=None, since=None):
         pool = {*asked, *by_asking(was, listing)}
         asked = sorted(f.path for f in files if f.path in pool)
     if patterns is not None:
-        there = fields(git(c.top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", c.base))
-        idle = [p for p in patterns if not any(listed([p], path) for path in there)]
-        notes += [f"the list's {p} matches no file at the base: is it spelled right?" for p in idle]
-        notes += [] if patterns else ["the list names no file"]
+        notes += idle(c.top, c.base, patterns)
+    if listing.most is not None:
+        notes.append("if this pull request makes a release, run this again with --release <the last one's tag>: small changes waited for it")
     ruled = on_list + new_files
     taken, refused = reasons(description, on_list, new_files) if description is not None else ([], [])
     excused = {f for t in taken for f in t["files"]}
@@ -528,7 +534,7 @@ def release(folder, base, head, last, repo=None):
     areas = [{"area": a, "files": [f.path for f in changed], "lines": size_of(changed, [f.path for f in changed])[1],
               "not_attacked": [f.path for f in changed if f.path in missing]} for a, changed in found.items()]
     return {"pass": "needed" if missing else "covered" if files else "not needed", "areas": areas, "release": last, "base": start, "head": head_id,
-            "notes": [*listing.notes, *notes]}
+            "notes": [*listing.notes, *idle(top, tip, listing.patterns), *notes]}
 
 
 def told_release(d):
@@ -539,7 +545,7 @@ def told_release(d):
     for a in d["areas"]:
         lines = "an unknown number of" if a["lines"] is None else a["lines"]
         out.append(f"{'needed' if a['not_attacked'] else 'covered'}: {a['area']}, {lines} changed lines: {', '.join(a['files'])}")
-        out += [f"  not attacked, or not all of it: {', '.join(a['not_attacked'])}"] if a["not_attacked"] else []
+        out += [f"  the rest is covered; not attacked, or not all of it: {', '.join(a['not_attacked'])}"] if 0 < len(a["not_attacked"]) < len(a["files"]) else []
     return out + [f"note: {n}" for n in d["notes"]]
 
 

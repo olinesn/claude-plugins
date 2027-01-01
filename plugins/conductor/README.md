@@ -13,7 +13,7 @@ Back-end infrastructure for the other plugins. There is nothing to type: it is s
 /plugin install conductor@olinesn-tools
 ```
 
-It needs Python 3.9 and git. A pass also needs the redteam and mutation plugins, and fuzz for some changes. Where the agentops plugin has a registry, it imports what every plugin records there.
+It needs Python 3.9 and git. A pass also needs the redteam and mutation plugins, architect for its two quick reviews, and fuzz for some changes. Where the agentops plugin has a registry, it imports what every plugin records there.
 
 ## Commands
 
@@ -75,7 +75,7 @@ What a run produced: a red team's contract, findings, failing tests and verdicts
 
 ## A pass
 
-An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. The session also reads what each attacker saw break and left out of its report, and has the serious ones judged. It costs up to $20 or $70 at API list prices.
+An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. The session also reads what each attacker saw break and left out of its report, and has the serious ones judged. The fixes get a quick architect review and an attack of their own. A last quick review looks at the whole. It costs up to $20 or $70 at API list prices.
 
 ### Does a change need one?
 
@@ -94,7 +94,33 @@ It needs one when, since it left the base, it touches a file on the repository's
 - **A repository with no list** gets no pass from this: it says so, and one runs there only when somebody asks.
 - **Small** is up to 50 changed lines in listed files and no new program file. Anything else is full.
 - **A reason instead of a pass** is a line in "Checks run": `No pass: a revert of #12`, `No pass: comments only` or `No pass: fixes red-team finding contract-1` for listed files, and `No pass (tools/new.py): can't be silently wrong: it prints a table that a person reads` for a new file, which it has to name. Only the form is checked.
-- **Exit code:** 0 when nothing asks for a pass, 1 when one is needed, 2 when it can't tell, which is never "not needed".
+- **Exit code:** 0 when nothing asks for a pass now, 1 when one is needed, 2 when it can't tell, which is never "not needed".
+
+### Small changes can wait for the release
+
+Where users only get what is in a release, many small changes to one area can share one attack before it. The list says so, in comment lines of exactly these forms:
+
+```
+# at once: new program files in src/
+# at once: more than 150 changed lines
+# size: small
+# area: copies
+src/copy.py
+# area: timing
+src/timing/*
+```
+
+| Line | With it | Without it |
+|---|---|---|
+| `# at once: new program files in <folder>/` (one for each folder) | a new program file elsewhere needs a pass only when a pattern names it | a new program file anywhere needs one |
+| `# at once: more than <n> changed lines` | up to so many in files that the list names wait for the release | every change to a listed file needs one |
+| `# size: small` | every pass is a small one | small or full, as above |
+| `# area: <name>` | what the patterns below it are about, up to the next such line | they are in "other listed files" |
+
+- **Nothing of this changes a list without these lines.** One that can't be read counts for nothing, and a note says so; so does one with a folder that holds no file. A mistake in them means more passes, never fewer.
+- **A change that waits** gets a line for its "Checks run", which the command prints: `Attack left for the release: copies`.
+- **Before the release:** `decide.py --base origin/main --release v1.2.0`, with the last release's tag, gives each area with a listed file that changed since then, and which of them still need an attack (exit code 1). An area is covered when completed passes lead, one from where another ended, from what each of its files was at that release to what it is now. So a small change merged before or after a large one that had its pass is still a gap. So is what two changes merged side by side became together.
+- **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`.
 
 ### What is recorded
 
@@ -104,9 +130,9 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --fix-attack
 ```
 
 - **`pass-open`** when the attack is back, before anything else: the commit attacked, who attacked what, each finding with its severity and verdict (redteam's `verified.json` as it is).
-- **`pass-complete`** when it is done: the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. A fix is a commit that the final one holds and the attacked one doesn't. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
-- **`--base`** is what the pull request goes into. With it, both entries keep which files the pass answers for (`held`: the listed files the change touches and the program files it adds; every program file it changes, where neither rule holds any), and what each one is. A pass opened with it that fixed something also has to say what one attack on its fixes found (`--fix-attack`), which counts like the first one's findings.
-- **`check`** says yes for the final commit, and for any other commit of that pull request at which those files are the same and it holds no others. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did. A merge from the base that leaves them alone changes nothing. A pass opened without `--base`, or one that answers for no file (the change has none that is listed or a program), covers its final commit alone.
+- **`pass-complete`** when it is done: how many attacks the fixes got (`--fix-attack`, once for each), which of the two reviews ran and how many findings each had (`--review fixes=3 --review final=0`), the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. A fix is a commit that the final one holds and the attacked one doesn't. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
+- **`--base`** is what the pull request goes into. With it, both entries keep which files the pass answers for (`held`: the listed files the change touches and the program files it adds; every program file it changes, where neither rule holds any), and what each one is. A pass opened with it that fixed something also has to say what an attack on its fixes found (`--fix-attack`), which counts like the first one's findings.
+- **`check`** says yes for the final commit, and for any other commit of that pull request at which those files are the same and it holds no others. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did. A merge from the base that leaves them alone changes nothing. A pass on an area before a release says nothing of its pull request's own change, so `check` passes it over. A pass opened without `--base`, or one that answers for no file (the change has none that is listed or a program), covers its final commit alone.
 - **A change made after a pass** needs one of its own, on that change: `decide.py --since <a commit the earlier pass covers>` says how large, and `pass-open --since` records it. It counts as long as the earlier one does. Where the pull request had changed a file by then that the later one holds and the earlier one doesn't answer for (the list grew, or the pull request goes into another branch now), `pass-open` refuses it and `check` says no: the whole change needs a pass then.
 - **It answers from what this computer knows:** a pass, or a correction, recorded elsewhere counts once `update` has brought it in. A doubt is a no: an opening that isn't in this copy, two versions of one entry, a voided or corrected entry, a later correction that makes a finding real.
 
