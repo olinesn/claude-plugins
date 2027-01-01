@@ -369,8 +369,8 @@ def check(ledger, repo, pr, commit, seen=None, without=(), holding=()):
 
 
 def not_attacked(ledger, repo, then, now, was, seen=None):
-    """(path -> True for each of these files that completed passes didn't attack all the way from what it was then to what it
-    is now; why some passes don't count, one line each). then, now: path -> what it is there. A pass takes a file from what
+    """(those of these files that completed passes didn't attack all the way from what they were then to what they are now;
+    why some passes don't count, one line each). then, now: path -> what it is there. A pass takes a file from what
     it was where the pass's change began to what it is at the final commit, and the passes have to lead from one to the
     other: what somebody else changed in between is a gap. was(done) gives the first of the two for the files that a pass
     answers for, or None when that can't be looked up; seen: as in check()."""
@@ -388,12 +388,13 @@ def not_attacked(ledger, repo, then, now, was, seen=None):
             continue
         for path in steps.keys() & files.keys():
             steps[path].setdefault(began.get(path), set()).add(files[path])
-    gaps = {}
+    gaps = set()
     for path, leads in steps.items():
         reached, todo = {then[path]}, [then[path]]
         while todo:
             more = leads.get(todo.pop(), set()) - reached
             reached |= more
             todo += more
-        gaps.update({} if now[path] in reached else {path: True})
+        if now[path] not in reached:
+            gaps.add(path)
     return gaps, said

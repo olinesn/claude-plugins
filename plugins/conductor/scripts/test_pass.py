@@ -942,6 +942,19 @@ class ReleaseTest(Staged):
         self.assertIn("needed: the clock, 3 changed lines: src/clock/tick.py, tools/new.py\n", said)
         self.assertIn("needed: the Copy, 2 changed lines: src/copy.py\n", said)
 
+    def test_the_last_release_may_be_from_before_the_list(self):
+        """campy 2.14.0 is: the list is read where the release goes into, never at the last one's tag."""
+        self.git("checkout", "-q", "main")
+        self.commit({LIST: None})
+        self.git("tag", "-f", "v1")
+        self.merged(self.COPY)
+        self.assertIn("has no list", self.release(expect=2))
+        self.list(STAGED)
+        self.assertIn("1 of the 1 areas that changed since v1 need an attack, one small pass each\nneeded: the Copy, 2 changed lines: src/copy.py\n",
+                      self.release(expect=1))
+        self.merged(self.CLOCK, attacked=True)
+        self.assertIn("covered: the clock", self.release(expect=1))
+
     def test_a_pass_on_a_pull_request_covers_what_it_attacked(self):
         self.merged(self.COPY, attacked=True)
         self.merged(self.CLOCK)
