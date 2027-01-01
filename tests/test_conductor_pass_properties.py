@@ -366,3 +366,55 @@ def test_what_is_held_and_covered_agrees_with_a_simple_model(base, main, work, a
     finally:
         os.chdir(was)
         shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- a release: what completed passes attacked, all the way
+
+WHERE = ("a.py", "b.py")
+AT = st.fixed_dictionaries({f: st.integers(0, 3) for f in WHERE})
+STEPS = st.lists(st.tuples(AT, AT, st.sampled_from(["done", "done", "done", "open", "void", "another repository"])), max_size=7)
+
+
+@given(AT, AT, STEPS)
+def test_a_file_is_covered_when_passes_lead_from_the_last_release_to_now(then, now, steps):
+    """Each step is a pass: what the files were where its change began, what they were at its end, and what became of it."""
+    score, entries, began = {"caught": 1, "planted": 1}, [], {}
+    for n, (start, end, what) in enumerate(steps):
+        base, commit = f"{2 * n:040x}", f"{2 * n + 1:040x}"
+        common = {"at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "pr": n + 1, "repo": "c/d" if what == "another repository" else "A/b"}
+        held = {"base": base, "ref": "refs/heads/main", "scope": "rules", "files": {f: f"100644 {end[f]}" for f in WHERE if start[f] != end[f]}}
+        began[base] = {f: f"100644 {start[f]}" for f in WHERE}
+        entries.append(dict(common, id=f"p{n}", kind=passes.OPENED, commit=commit, size="small", attackers=[{"lens": "all"}], held=held))
+        if what != "open":
+            entries.append(dict(common, id=f"q{n}", kind=passes.COMPLETED, commit=commit, attacked=commit, held=held, planted={"first": score, "fresh": score},
+                                **{"pass": f"p{n}"}))
+        if what == "void":
+            entries.append(dict(common, id=f"r{n}", kind="correction", corrects=f"q{n}", void=True, note="x"))
+    gaps, _ = passes.not_attacked(en.Ledger([en.sealed(e) for e in entries]), "a/b", {f: f"100644 {then[f]}" for f in WHERE},
+                                  {f: f"100644 {now[f]}" for f in WHERE}, lambda done: began[done["held"]["base"]])
+    for f in WHERE:
+        leads = {(a, a) for a in range(4)} | {(start[f], end[f]) for start, end, what in steps if what == "done"}
+        for _ in range(4):
+            leads |= {(a, d) for a, b in leads for c, d in leads if b == c}
+        assert (f in gaps) == ((then[f], now[f]) not in leads)
+
+
+SETTINGS = {"# at once: new program files in src/": ("folder", "src/"), "#  At Once:  new program files in  ./lib/": ("folder", "lib/"), "# at once: more than 7 changed lines": ("most", 7),
+            "# AT ONCE: more than 30 changed lines": ("most", 30), "# size: small": ("size", "small"), "# area: Lab  time": ("area", "Lab time"), "#area: lab time": ("area", "Lab time"),
+            "# area: x": ("area", "x"), "# at once: new files in src/": ("bad", 1), "# at once: more than 7 lines": ("bad", 1), "# size: full": ("bad", 1),
+            "# what is attacked at once: all": None, "# the area: of it": None, "a.py": ("file", "a.py"), "b/*  # area: no": ("file", "b/*"), "": None}
+
+
+@given(st.lists(st.sampled_from(sorted(SETTINGS)), max_size=8), st.sampled_from(["\n", "\r\n"]))
+def test_the_settings_in_a_list(lines, end):
+    found, said = decide.list_in(end.join(lines).encode(), "x"), [SETTINGS[x] for x in lines if SETTINGS[x]]
+    by_kind = {kind: [v for k, v in said if k == kind] for kind in ("folder", "most", "size", "file", "bad")}
+    assert (found.patterns, found.folders, found.most, found.size) == (
+        by_kind["file"], by_kind["folder"] or None, min(by_kind["most"], default=None), "small" if by_kind["size"] else None)
+    assert len(found.notes) == len(by_kind["bad"])
+    area, areas = decide.OTHER, []
+    for kind, value in said:
+        area = value if kind == "area" else area
+        areas += [area.casefold()] if kind == "file" else []
+    assert [a.casefold() for a in found.areas] == areas
+    assert len(set(found.areas)) == len(set(areas))  # one area however its name was written
