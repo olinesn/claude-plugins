@@ -1551,6 +1551,36 @@ class ReleaseTest(Staged):
         self.assertIn("covered: the clock", said)
         self.assertIn("needed: the Copy", said)
 
+    def test_an_area_pass_whose_release_0_1_4_corrected(self):
+        """The architect's review: 0.1.4 changed the name and left the files as they were since the first release, so what came
+        before the one that it names now was covered, though nothing had looked at it."""
+        self.merged(self.COPY)
+        self.git("tag", "v2", "main")
+        self.merged({"src/copy.py": "one\n2\n3\n"})
+        for kept in (True, False):  # the first opening written by this version, with the release that its files are for, or by 0.1.4
+            with self.subTest(kept=kept):
+                shutil.rmtree(self.at("conductor"), ignore_errors=True)
+                name = self.area_opened("the Copy")
+                done = self.completed(name)
+                path, rows = self.at("conductor", "ledger", "entries", self.writer() + ".jsonl"), self.own_entries().entries()
+                if not kept:
+                    for e in rows:
+                        del e["held"]["release"]
+                    with open(path, "w", encoding="ascii", newline="\n") as f:
+                        f.writelines(en.line_of(en.sealed({k: v for k, v in e.items() if k != "sum"})) + "\n" for e in rows)
+                self.release(expect=0, head="HEAD")
+                opening = next(e for e in rows if e["id"] == name)
+                wrong = {**{k: v for k, v in opening.items() if k != "sum"}, "id": "29990101T000000000000-aaaaaaaaaaaa", "corrects": name, "release": "v2", "note": "n"}
+                self.write("conductor/ledger/entries/w-old.jsonl", en.line_of(en.sealed(wrong)) + "\n")
+                self.assertIn("isn't counted: it names the release v2, and its files were looked up for v1", self.release(expect=1, head="HEAD"))
+                # as the note says; and then the completed entry, which was for the first one too
+                self.run_ledger("correct", wrong["id"], "--void", "--note", "n", "--offline")
+                self.correct(name, {"release": "v2"})
+                self.assertIn("isn't counted: it answers for the Copy, changed since", self.release(expect=1, head="HEAD"))
+                self.correct(done, {"release": "v2"})
+                self.release(expect=1, head="HEAD")
+                self.release("--release", "v2", expect=0, head="HEAD")
+
     def test_an_area_pass_with_a_corrected_attacked_commit(self):
         """fixes-lifecycle-1: recorded only after another change had come in, with the commit as it was by then."""
         self.merged(self.CLOCK)

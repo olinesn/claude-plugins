@@ -687,6 +687,8 @@ def cmd_pass_open(a):
         raise Trouble("--release needs --base and --area, one that `decide.py --release` names, and doesn't go with --since: to attack "
                       "only what came after an earlier pass on the area, give that pass's final commit as --release")
     held = held_files(a.base, commit, since=since, release=(a.release, a.area) if a.release else None) if a.base else None
+    if a.release:
+        held["release"] = a.release
     if not held:
         say("no --base given, so this pass will cover its final commit and no other")
     elif not held["files"]:
@@ -855,6 +857,7 @@ def cmd_correct(a):
                            ["a pass on an area before a release names both: the area, and the last release"])
                     said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
                                               (last, name) if area else None)
+                    said["held"].update({"release": said["release"]} if area else {})
             entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))

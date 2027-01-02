@@ -17,7 +17,7 @@ it ("left", in "held", with that commit): each held file that the pull request h
 what it was there. Of those, this one attacked nothing, or only what was done to them later.
 
 A pass can also be about one area of the repository's list before a release: every listed file in it that changed since the
-last one, whoever changed it ("held" has the scope "area", the area, and the last release's commit as its base). It says
+last one, whoever changed it ("held" has the scope "area", the area, the last release, and its commit as the base). It says
 nothing of its own pull request's change, so check() passes it over; not_attacked() is what counts it, with every other
 pass in the repository.
 """
@@ -84,6 +84,14 @@ def area_problems(entry):
     return [] if said == holds else [f"it says that it is about {entry.get('area')}, and it answers for the files of {entry['held'].get('area')}"]
 
 
+def other_release(opening, first):
+    """What is wrong when a pass on an area names another release than the one that its files were looked up for. Up to 0.1.4
+    that one wasn't kept, and a correction changed the name alone: there, it is the one that the pass's first opening names."""
+    kept = opening["held"].get("release", first.get("release")) if for_release(opening) else opening.get("release")
+    return [] if kept == opening.get("release") else [f"it names the release {opening.get('release')}, and its files were looked up for {kept}: "
+                                                      "void that correction, and make it again"]
+
+
 def left_alone(entry, since):
     """The held files that a pass left to an earlier one, having attacked only what came after since; or None when the entry
     doesn't say."""
@@ -128,7 +136,7 @@ def opening_problems(entry):
         out.append("held doesn't say which files the pass left to an earlier one")
     if entry.get("held") is not None and held_files(entry) is None:
         out.append("held doesn't say which files the pass answers for")
-    return out + area_problems(entry) + finding_problems(findings, set())
+    return out + area_problems(entry) + other_release(entry, entry) + finding_problems(findings, set())
 
 
 def second_attack(done):
@@ -321,7 +329,7 @@ def why_not(ledger, done):
         return ["its opening entry " + fallen(ledger, name) if ledger.get(name).get("kind") == OPENED else "it names no pass"]
     out = []
     for opening in openings:  # it has to agree with each
-        wrong = opening_problems(opening)
+        wrong = opening_problems(opening) or other_release(opening, ledger.get(root) or opening)
         out += wrong if wrong else completion_problems(done, opening)
     return out
 
