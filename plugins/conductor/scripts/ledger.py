@@ -395,15 +395,16 @@ def held_files(base, commit, scope=None, since=None, release=None):
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
 
 
-def held_at_end(opening, commit, base=None):
-    """What the pass that this entry opened answers for at its final commit. base: what the pull request goes into by now."""
+def held_at_end(opening, commit, fixes, base=None):
+    """What the pass that this entry opened answers for at its final commit. fixes: as its completed entry has them; base: what
+    the pull request goes into by now."""
     was = opening["held"]
     base = base or was["ref"]
     if was["scope"] != "area":
         return held_files(base, commit, was["scope"], opening.get("since"))
     try:
         top = decide.top_of(os.getcwd())
-        held = decide.held_after(top, base, commit, was, opening["commit"])
+        held = decide.held_after(top, base, commit, was, opening["commit"], [f["commit"] for f in fixes])
         return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
     except decide.CantTell as e:
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
@@ -745,7 +746,7 @@ def cmd_pass_complete(a):
             "pass": everything.root(a.id), "repo": opening["repo"], "pr": opening["pr"], "area": opening.get("area"),
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
-            "held": held_at_end(opening, final, a.base) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
+            "held": held_at_end(opening, final, fixes, a.base) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
             "fix_attack": None if second is None else {"findings": second, "attacks": len(a.fix_attack)}})
         refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
@@ -825,14 +826,17 @@ def cmd_correct(a):
             # it keeps the day of what it describes; "recorded" is when it was put right
             said.update(at=said.get("at") or stamp(now()), recorded=stamp(now()), corrects=a.id, note=a.note,
                         evidence={"none": f"see the entry it corrects, {a.id}"})
-            moved = said.get("commit") != wrong.get("commit") or said.get("since") != wrong.get("since")
+            moved = any(said.get(k) != wrong.get(k) for k in ("commit", "since", *(("fixes",) if passes.for_release(wrong) else ())))
             if passes.held_files(wrong) is not None and "held" not in change and moved:
                 held = wrong["held"]  # they were looked up at the commit that was wrong
                 at, since = full_commit(str(said.get("commit")), os.getcwd()), said.get("since")
                 if wrong.get("kind") == passes.COMPLETED:
                     openings = passes.standing_openings(everything, said["pass"]) if said.get("pass") in everything else []
                     refuse([] if openings else ["its pass isn't on record"])
-                    said["held"] = held_at_end(openings[-1], at, held["ref"])
+                    fixes = said.get("fixes") or []
+                    refuse([] if isinstance(fixes, list) and all(isinstance(f, dict) and isinstance(f.get("commit"), str) for f in fixes)
+                           else ["fixes should be a list, each with its finding and the full id of the commit that fixed it"])
+                    said["held"] = held_at_end(openings[-1], at, fixes, held["ref"])
                 else:
                     said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
                                               (held["base"], held["area"]) if held["scope"] == "area" else None)

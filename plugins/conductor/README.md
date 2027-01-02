@@ -117,10 +117,10 @@ src/timing/*
 | `# size: small` | every pass is a small one | small or full, as above |
 | `# area: <name>` | what the patterns below it are about, up to the next such line | they are in "other listed files" |
 
-- **Nothing of this changes a list without these lines.** While an `at once` line can't be read, or a folder in one holds no file, those lines don't count, and a note names it. A comment that starts with "at once", or speaks of "new program files" or "changed lines", is taken for such a line. A mistake in them means more passes, never fewer.
+- **Nothing of this changes a list without these lines.** While an `at once` line can't be read, none of them counts; while the folder in one holds no file, a new program file anywhere does. A note names the line or the folder. A comment that starts with "at once", or speaks of "new program files" or "changed lines", is taken for such a line. A mistake in them means more passes, never fewer.
 - **A change that waits** gets a line for its "Checks run", which the command prints: `Attack left for the release: copies`.
 - **Before the release:** `decide.py --base origin/main --release v1.2.0`, with the last release's tag, gives each area with a listed file that changed since then, and which of them still need an attack (exit code 1). An area is covered when completed passes lead, one from where another ended, from what each of its files was at that release to what it is now. So a small change merged before or after a large one that had its pass is still a gap. So is what one file became when two changes to it were merged side by side; two changes to different files are judged each by itself.
-- **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`. What a merge brings in after that attack isn't covered by it, and the command names the area again. To attack only what came since, give the commit that was attacked as `--release`.
+- **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`. It covers what was attacked and what its own fixes made of it (the commits given with `--fix`). A file that anything else changed after the attack, a merge or another commit, isn't covered, and the command names its area again. To attack only what came since, give the commit that was attacked as `--release`.
 
 ### What is recorded
 
@@ -159,7 +159,7 @@ A file that would pass 150,000 characters is split by year, then month, and `LED
 python3 plugins/conductor/scripts/test_ledger.py
 python3 plugins/conductor/scripts/test_ledger_faults.py   # the faults its red team found before the first release
 python3 plugins/conductor/scripts/test_pass.py            # deciding, coverage and the skill's commands
-python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py tests/test_conductor_pass_properties.py   # needs pytest and hypothesis
+python3 -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py tests/test_conductor_pass_properties.py tests/test_conductor_release_properties.py   # needs pytest and hypothesis
 ```
 
 The first two run this repository's agentops and pr-standards for real, against a throwaway registry with a local remote. If you change how an event is read (`event_entry` in `importer.py`), raise `MAPPING`: a test holds the lines the present version gives.

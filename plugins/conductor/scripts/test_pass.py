@@ -887,13 +887,13 @@ class StagesTest(Staged):
         for line in ("# at once: new program file in tools/", "# at once: new program files in tools", "# at once: new program files in tools/ # ours",
                      "# at once new program files in tools/", "# at-once: new program files in tools/", "#at_once: new program files in tools/",
                      "# At once, new program files in tools/", "# atonce: new program files in tools/", "# new program files in tools/",
-                     "# at once: new program files in ../tools/", "# at once: more than 5 lines", "# at once; more than 5 changed lines"):
+                     "src/clock/*  # at once: new program files in tools/", "# at once: new program files in ../tools/", "# at once: more than 5 lines", "# at once; more than 5 changed lines"):
             with self.subTest(line=line):
                 self.list(good + line + "\nsrc/copy.py\n")
                 self.commit({"src/copy.py": "x\n", "tools/new.py": "x\n"})
                 d = self.decide(expect="needed")
                 self.assertEqual((d["by_list"], d["by_new_file"]), (["src/copy.py"], ["tools/new.py"]))
-                self.assertEqual(sum("can't be read, so no \"at once\" line counts" in n for n in d["notes"]), 1, d["notes"])
+                self.assertEqual(sum("line counts until it" in n for n in d["notes"]), 1, d["notes"])
 
     def test_a_setting_however_it_is_spaced_and_its_folder_however_it_is_written(self):
         """inputs-3: with a slash too many, git found the folder and no path ever started with it."""
@@ -944,17 +944,21 @@ class ReleaseTest(Staged):
 
     def a_pass(self, *more, final=None, expect=0):
         name = self.opened(*more, expect=expect)
-        if final:
-            self.commit(final)
+        fixes = [self.commit(final)] if final else []
         if not expect:
-            self.completed(name)
+            self.completed(name, fixes=fixes)
         return name
 
     def opened(self, *more, expect=0):
         return self.run_ledger("pass-open", "--commit", "HEAD", "--size", "small", "--attacker", "all:opus", "--findings", self.write("found.json", "[]"),
                                "--offline", *more, expect=expect).strip()
 
-    def completed(self, name, *more):
+    def completed(self, name, *more, fixes=()):
+        """fixes: the commits that mended a fault, each given to the one it mended."""
+        if fixes:
+            found = [dict(FAULT, id=f"all-{n}") for n in range(len(fixes))]
+            name = self.run_ledger("correct", name, "--set-file", self.write("c.json", json.dumps({"findings": found})), "--note", "n", "--offline").strip()
+            more = (*more, "--fix-attack", self.write("none.json", "[]"), *(x for n, c in enumerate(fixes) for x in ("--fix", f"all-{n}={c}")))
         return self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", *more).strip()
 
     def area_opened(self, area, last="v1"):
@@ -1082,7 +1086,7 @@ class ReleaseTest(Staged):
         self.assertIn("needed: the clock", said)
         held = self.own_entries().get(name)["held"]
         self.assertEqual((held["scope"], held["area"], held["base"], list(held["files"])), ("area", "the Copy", self.start, ["src/copy.py"]))
-        self.assertIn(", the Copy, changed since v1): 1 attacker, none confirmed.", self.run_ledger("pass-lines", name))
+        self.assertIn(", the Copy, changed since v1): 1 attacker, 1 confirmed, 1 fixed here (", self.run_ledger("pass-lines", name))
         # it says nothing of the pull request's own change
         self.assertIn("is about one area before a release", self.run_ledger("check", "--pr", "9", "--commit", "HEAD", expect=1))
         self.a_pass("--pr", "9", "--base", "main", "--release", "v1", "--area", "the clock")
@@ -1120,8 +1124,8 @@ class ReleaseTest(Staged):
         self.merged({**self.CLOCK, "tools/a.py": "x\n"})
         name = self.area_opened("the clock")
         self.main_moves_on({"docs/how.md": "x\n", "src/show.py": "y\n"})
-        self.commit({"src/clock/tick.py": "fixed\n", "tools/b.py": "a fix's own new file\n", "src/copy.py": "a fix in another area\n"})
-        self.completed(name)
+        self.completed(name, fixes=[self.commit({"src/clock/tick.py": "fixed\n"}),
+                                    self.commit({"tools/b.py": "a fix's own new file\n", "src/copy.py": "a fix in another area\n"})])
         said = self.release(expect=1, head="HEAD")
         self.assertIn("covered: the clock, 4 changed lines: src/clock/tick.py, tools/a.py, tools/b.py\n", said)
         self.assertIn("needed: the Copy", said)
@@ -1129,8 +1133,7 @@ class ReleaseTest(Staged):
     def test_what_was_attacked_and_then_mended_is_not_covered_once_the_fix_is_taken_back(self):
         self.merged(self.COPY)
         name = self.area_opened("the Copy")
-        self.commit({"src/copy.py": "one\n2\n3\n"})
-        self.completed(name)
+        self.completed(name, fixes=[self.commit({"src/copy.py": "one\n2\n3\n"})])
         self.release(expect=0, head="HEAD")
         self.commit(self.COPY)
         self.release(expect=1, head="HEAD")
@@ -1139,8 +1142,7 @@ class ReleaseTest(Staged):
         """inputs-5: the area had no changed file by then, and its pass couldn't be completed."""
         self.merged(self.COPY)
         name = self.area_opened("the Copy")
-        self.commit({"src/copy.py": "one\ntwo\nthree\n"})
-        self.completed(name)
+        self.completed(name, fixes=[self.commit({"src/copy.py": "one\ntwo\nthree\n"})])
         self.assertIn("no listed file changed since v1", self.release(expect=0, head="HEAD"))
 
     def test_an_area_that_gets_another_name_while_its_pass_runs(self):
@@ -1174,14 +1176,43 @@ class ReleaseTest(Staged):
                 self.git("commit", "-q", "-m", "squashed")
                 self.release(expect=0 if first_attacked else 1)
 
-    def test_an_area_pass_with_a_corrected_final_commit(self):
+    def test_what_came_in_after_the_attack_in_another_way_than_a_merge_of_the_base(self):
+        """The architect's review of lifecycle-1's fix: that looked only at what the pass's own base brought."""
+        def another_branch():
+            self.git("checkout", "-q", "-b", "other", "v1")
+            self.commit({"src/copy.py": "zero\none\ntwo\nthree\n"})
+            self.git("checkout", "-q", "version")
+            self.git("merge", "-q", "other", "-m", "m")
+
+        def a_commit_that_is_no_fix():
+            self.commit({"src/copy.py": "one\n2\nthree\nmore\n"})
+
+        def main_where_the_pass_named_a_commit():
+            self.main_moves_on({"src/copy.py": "zero\none\n2\nthree\n"})
+        for how in (another_branch, a_commit_that_is_no_fix, main_where_the_pass_named_a_commit):
+            with self.subTest(how=how.__name__):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", "v1")
+                self.merged({"src/copy.py": "one\n2\nthree\n", "src/clock/tick.py": how.__name__ + "\n"})
+                self.git("checkout", "-q", "-B", "version", "main")
+                self.commit({"VERSION": "2\n"})
+                base = self.git("rev-parse", "main")  # as somebody might who has no branch of that name here
+                name = self.opened("--pr", "9", "--base", base, "--release", "v1", "--area", "the Copy")
+                how()
+                self.completed(name)
+                self.assertIn("needed: the Copy", self.release(expect=1, head="HEAD"))
+
+    def test_an_area_pass_with_a_corrected_end(self):
         self.merged(self.COPY)
         name = self.area_opened("the Copy")
         wrong = self.git("rev-parse", "HEAD")
-        done = self.completed(name)
-        final = self.commit({"src/copy.py": "one\n2\n3\n"})
-        self.release(expect=1, head="HEAD")
-        self.run_ledger("correct", done, "--set-file", self.write("c.json", json.dumps({"commit": final})), "--note", "n", "--offline")
+        fix = self.commit({"src/copy.py": "one\n2\n3\n"})
+        found = self.write("c.json", json.dumps({"findings": [dict(FAULT, severity="S3")]}))
+        self.run_ledger("correct", name, "--set-file", found, "--note", "n", "--offline")
+        done = self.completed(name, "--fix-attack", self.write("none.json", "[]"))
+        self.release(expect=1, head="HEAD")  # it doesn't say that this commit is a fix
+        fixes = self.write("c.json", json.dumps({"fixes": [{"finding": "contract-1", "commit": fix}]}))
+        self.run_ledger("correct", done, "--set-file", fixes, "--note", "n", "--offline")
         self.release(expect=0, head="HEAD")
         self.release(expect=1, head=wrong)
 

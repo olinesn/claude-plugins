@@ -222,7 +222,10 @@ def list_in(data, name):
                 unread = True
                 notes.append(f"the list's line \"{comment}\" can't be read, so no \"at once\" line counts until it can")
             continue
-        line = re.sub(r"(^|\s)#.*", "", line).strip()
+        line, note = re.sub(r"(^|\s)#.*", "", line).strip(), re.search(r"\s(#.*)", comment)
+        if note and MEANT.match(note.group(1)):
+            unread = True
+            notes.append(f"the list's line \"{comment}\" has an \"at once\" line behind a pattern: no such line counts until it has a line of its own")
         if line:
             patterns.append(re.sub(r"\A\.?/", "", line))
             areas.append(area)
@@ -339,17 +342,18 @@ def held_since(folder, base, head, start, area):
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
-def held_after(folder, base, head, held, attacked):
+def held_after(folder, base, head, held, attacked, fixes):
     """The files that a pass on one area (held, its opening's) answers for once it ends at head: those it attacked and those
-    that its fixes changed, each as it is there. Not those that the base brought another version of since the attack: what
-    they are now, nobody attacked. The area may have another name by then, and a fix may have taken its whole change back."""
+    that its fixes, these commits, changed, each as it is there. Not one that any other commit since the attack touched, a merge
+    included: what that file is now, nobody attacked. The area may have another name by then, and a fix may have taken its
+    whole change back."""
     top = top_of(folder)
-    tip, head, attacked = commit_of(top, base), commit_of(top, head), commit_of(top, attacked)
-    listing = list_at(top, tip) or NO_LIST
-    theirs = {f.path for f in changed_files(top, parted(top, tip, attacked), parted(top, tip, head))}
-    fixed = {f.path for f in changed_files(top, attacked, head) if listed(listing.patterns, f.path)
-             and area_of(listing, f.path).casefold() == held["area"].casefold()}
-    return dict(held, files=dict(sorted(states(top, head, ({*held["files"]} | fixed) - theirs).items())))
+    head, attacked, listing = commit_of(top, head), commit_of(top, attacked), list_at(top, commit_of(top, base)) or NO_LIST
+    fixes, fixed, others = {commit_of(top, c) for c in fixes}, set(), set()
+    for commit in git(top, "rev-list", "--first-parent", head, "^" + attacked).decode("ascii").split():
+        (fixed if commit in fixes else others).update(f.path for f in changed_files(top, commit_of(top, commit + "^1"), commit))
+    fixed = {p for p in fixed if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
+    return dict(held, files=dict(sorted(states(top, head, ({*held["files"]} | fixed) - others).items())))
 
 
 # ---------------------------------------------------------------- the reasons instead of a pass
