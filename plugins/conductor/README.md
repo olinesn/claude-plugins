@@ -119,8 +119,8 @@ src/timing/*
 
 - **Nothing of this changes a list without these lines.** While an `at once` line can't be read, or a folder in one holds no file, those lines don't count, and a note names it. A comment that starts with "at once", or speaks of "new program files" or "changed lines", is taken for such a line. A mistake in them means more passes, never fewer.
 - **A change that waits** gets a line for its "Checks run", which the command prints: `Attack left for the release: copies`.
-- **Before the release:** `decide.py --base origin/main --release v1.2.0`, with the last release's tag, gives each area with a listed file that changed since then, and which of them still need an attack (exit code 1). An area is covered when completed passes lead, one from where another ended, from what each of its files was at that release to what it is now. So a small change merged before or after a large one that had its pass is still a gap. So is what two changes merged side by side became together.
-- **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`.
+- **Before the release:** `decide.py --base origin/main --release v1.2.0`, with the last release's tag, gives each area with a listed file that changed since then, and which of them still need an attack (exit code 1). An area is covered when completed passes lead, one from where another ended, from what each of its files was at that release to what it is now. So a small change merged before or after a large one that had its pass is still a gap. So is what one file became when two changes to it were merged side by side; two changes to different files are judged each by itself.
+- **Each such area gets a small pass,** on the pull request that makes the release: `pass-open --release v1.2.0 --area copies`. What a merge brings in after that attack isn't covered by it, and the command names the area again. To attack only what came since, give the commit that was attacked as `--release`.
 
 ### What is recorded
 

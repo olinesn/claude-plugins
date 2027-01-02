@@ -391,7 +391,7 @@ def test_a_file_is_covered_when_passes_lead_from_the_last_release_to_now(then, n
         if what == "void":
             entries.append(dict(common, id=f"r{n}", kind="correction", corrects=f"q{n}", void=True, note="x"))
     gaps, _ = passes.not_attacked(en.Ledger([en.sealed(e) for e in entries]), "a/b", {f: f"100644 {then[f]}" for f in WHERE},
-                                  {f: f"100644 {now[f]}" for f in WHERE}, lambda done: began[done["held"]["base"]])
+                                  {f: f"100644 {now[f]}" for f in WHERE}, lambda base, files: began[base], lambda newer, older: False)
     for f in WHERE:
         leads = {(a, a) for a in range(4)} | {(start[f], end[f]) for start, end, what in steps if what == "done"}
         for _ in range(4):

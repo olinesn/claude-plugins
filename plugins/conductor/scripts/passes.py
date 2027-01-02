@@ -368,33 +368,60 @@ def check(ledger, repo, pr, commit, seen=None, without=(), holding=()):
     return False, said or ["no other pass covers it" if without else f"every pass on record for {repo} #{pr} was voided"]
 
 
-def not_attacked(ledger, repo, then, now, was, seen=None):
+def attacked_steps(opening, done, was, holds):
+    """What one completed pass attacked: (path, what it was, what it became, whether that is good to end at), or None when
+    what its files were can't be looked up. was(commit, files) looks that up; holds(newer, older) says whether one commit
+    has another in its past."""
+    first, last = opening["held"], done["held"]
+    began = was(first["base"], first["files"])
+    if began is None:
+        return None
+    # the attack itself. Where the pass changed the file afterwards, what was attacked had a fault, or isn't there any more
+    out = [(p, began.get(p), what, last["files"].get(p) == what) for p, what in first["files"].items()]
+    # up to its final commit. Its change can begin later by then, where the base was merged in. But not anywhere else: in a
+    # branch built on another's, which goes into main by now, the other's change isn't this pass's
+    if last["base"] == first["base"] or holds(last["base"], first["base"]):
+        began = was(last["base"], last["files"])
+        if began is None:
+            return None
+        out += [(p, began.get(p), what, True) for p, what in last["files"].items()]
+    return out
+
+
+def not_attacked(ledger, repo, then, now, was, holds, seen=None):
     """(those of these files that completed passes didn't attack all the way from what they were then to what they are now;
     why some passes don't count, one line each). then, now: path -> what it is there. A pass takes a file from what
-    it was where the pass's change began to what it is at the final commit, and the passes have to lead from one to the
-    other: what somebody else changed in between is a gap. was(done) gives the first of the two for the files that a pass
-    answers for, or None when that can't be looked up; seen: as in check()."""
-    steps, said = {path: {} for path in now}, []
+    it was where the pass's change began to what it was when it was attacked, and to what it is at the final commit, and the
+    passes have to lead from one to the other: what somebody else changed in between is a gap. was and holds: see
+    attacked_steps(); seen: as in check()."""
+    steps, said = {path: [] for path in now}, []
     for e in ledger.entries():
-        files = held_files(e)
-        if e.get("kind") != COMPLETED or e.get("void") or not same_repo(e.get("repo"), repo) or not files or not steps.keys() & files.keys():
+        if e.get("kind") != COMPLETED or e.get("void") or not same_repo(e.get("repo"), repo) or held_files(e) is None:
+            continue
+        openings = standing_openings(ledger, e["pass"]) if isinstance(e.get("pass"), str) and e["pass"] in ledger else []
+        about = {*held_files(e), *(p for o in openings for p in held_files(o) or ())}
+        if not about & steps.keys():
             continue
         wrong = why_not(ledger, e)
         rest = None if wrong else rests_on(ledger, e, lambda c, left, e=e: check(ledger, e["repo"], e["pr"], c, seen, (ledger.root(e["pass"]),), left))
-        began = None if wrong or rest else was(e)
-        if began is None:
+        each = [] if wrong or rest else [attacked_steps(o, e, was, holds) if held_files(o) is not None else None for o in openings]
+        if not each or None in each:
             why = [*wrong, rest or "what its files were where its change began can't be looked up here: `git fetch` first?"][0]
             said += [f"the pass {e.get('pass')} on #{e.get('pr')} isn't counted: {why}"] if e["id"] in ledger.standing() else []
             continue
-        for path in steps.keys() & files.keys():
-            steps[path].setdefault(began.get(path), set()).add(files[path])
+        for step in set(each[0]).intersection(*each[1:]):  # two corrections of one opening can both stand
+            if step[0] in steps:
+                steps[step[0]].append(step[1:])
     gaps = set()
     for path, leads in steps.items():
-        reached, todo = {then[path]}, [then[path]]
+        reached, todo, good = {then[path]}, [then[path]], now[path] == then[path]
         while todo:
-            more = leads.get(todo.pop(), set()) - reached
-            reached |= more
-            todo += more
-        if now[path] not in reached:
+            at = todo.pop()
+            for start, end, sound in leads:
+                good |= start == at and end == now[path] and sound
+                if start == at and end not in reached:
+                    reached.add(end)
+                    todo.append(end)
+        if not good:
             gaps.add(path)
     return gaps, said

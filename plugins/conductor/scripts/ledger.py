@@ -395,9 +395,18 @@ def held_files(base, commit, scope=None, since=None, release=None):
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
 
 
-def held_again(held, commit, base=None, since=None):
-    """held_files() for a pass that has an entry already, at another commit."""
-    return held_files(base or held["ref"], commit, held["scope"], since, (held["base"], held["area"]) if held["scope"] == "area" else None)
+def held_at_end(opening, commit, base=None):
+    """What the pass that this entry opened answers for at its final commit. base: what the pull request goes into by now."""
+    was = opening["held"]
+    base = base or was["ref"]
+    if was["scope"] != "area":
+        return held_files(base, commit, was["scope"], opening.get("since"))
+    try:
+        top = decide.top_of(os.getcwd())
+        held = decide.held_after(top, base, commit, was, opening["commit"])
+        return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
+    except decide.CantTell as e:
+        raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
 
 
 def fix_problems(done):
@@ -448,16 +457,16 @@ def own_entries():
 
 def not_attacked(repo, top, then, now):
     """passes.not_attacked() from what this computer knows, for decide.py's --release. CantTell when it can't say."""
-    def was(done):
+    def was(base, files):
         try:
-            return decide.states(top, decide.commit_of(top, done["held"]["base"]), done["held"]["files"])
+            return decide.states(top, decide.commit_of(top, base), files)
         except decide.CantTell:
             return None
     try:
         known, lost = own_entries()
     except Trouble as e:
         raise decide.CantTell(str(e)) from None
-    gaps, said = passes.not_attacked(known, repo, then, now, was, seen_here(None, top))
+    gaps, said = passes.not_attacked(known, repo, then, now, was, lambda newer, older: decide.holds(top, newer, older), seen_here(None, top))
     if lost and now and not gaps:
         raise decide.CantTell("passes cover it, but there are damaged lines, and one could be a correction of them: " + "; ".join(lost))
     return gaps, said
@@ -736,7 +745,7 @@ def cmd_pass_complete(a):
             "pass": everything.root(a.id), "repo": opening["repo"], "pr": opening["pr"], "area": opening.get("area"),
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
-            "held": held_again(was, final, a.base, opening.get("since")) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
+            "held": held_at_end(opening, final, a.base) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
             "fix_attack": None if second is None else {"findings": second, "attacks": len(a.fix_attack)}})
         refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
@@ -819,9 +828,14 @@ def cmd_correct(a):
             moved = said.get("commit") != wrong.get("commit") or said.get("since") != wrong.get("since")
             if passes.held_files(wrong) is not None and "held" not in change and moved:
                 held = wrong["held"]  # they were looked up at the commit that was wrong
-                since = said.get("since") if wrong.get("kind") == passes.OPENED else (held.get("left") or {}).get("since")
-                said["held"] = held_again(held, full_commit(str(said.get("commit")), os.getcwd()),
-                                          since=full_commit(str(since), os.getcwd()) if since else None)
+                at, since = full_commit(str(said.get("commit")), os.getcwd()), said.get("since")
+                if wrong.get("kind") == passes.COMPLETED:
+                    openings = passes.standing_openings(everything, said["pass"]) if said.get("pass") in everything else []
+                    refuse([] if openings else ["its pass isn't on record"])
+                    said["held"] = held_at_end(openings[-1], at, held["ref"])
+                else:
+                    said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
+                                              (held["base"], held["area"]) if held["scope"] == "area" else None)
             entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))

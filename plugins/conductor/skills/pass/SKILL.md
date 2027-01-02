@@ -187,4 +187,4 @@ Exit 0: nothing is left. Exit 1: each area it calls "needed" gets a small pass o
 - **Fixes go into this pull request,** and every area's pass is completed at the same last commit. When step 1 asks for a pass because of them, `No pass: fixes red-team finding <id>` is true: their area's pass attacked them.
 - **In step 8,** the command above has to say that no attack is left, instead of `check`.
 
-When more is merged after that, run it again. To attack only what came since an area's pass, give `pass-open` that pass's final commit as `--release`.
+Merge the base in before you attack. What a merge brings in later was attacked by nobody, so the command names its area again: give that area one more pass, on what came since the commit that was attacked (`git diff <that commit> HEAD -- …`, and `pass-open --release <that commit>`).

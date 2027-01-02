@@ -943,14 +943,31 @@ class ReleaseTest(Staged):
         self.git("commit", "-q", "-m", "squashed")
 
     def a_pass(self, *more, final=None, expect=0):
-        found = self.write("found.json", "[]")
-        name = self.run_ledger("pass-open", "--commit", "HEAD", "--size", "small", "--attacker", "all:opus", "--findings", found, "--offline", *more,
-                               expect=expect).strip()
+        name = self.opened(*more, expect=expect)
         if final:
             self.commit(final)
         if not expect:
-            self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline")
+            self.completed(name)
         return name
+
+    def opened(self, *more, expect=0):
+        return self.run_ledger("pass-open", "--commit", "HEAD", "--size", "small", "--attacker", "all:opus", "--findings", self.write("found.json", "[]"),
+                               "--offline", *more, expect=expect).strip()
+
+    def completed(self, name, *more):
+        return self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", *more).strip()
+
+    def area_opened(self, area, last="v1"):
+        """A pass opened on an area, on the pull request that makes the release."""
+        self.git("checkout", "-q", "-B", "version", "main")
+        self.commit({"VERSION": "2\n"})
+        return self.opened("--pr", "9", "--base", "main", "--release", last, "--area", area)
+
+    def main_moves_on(self, files):
+        """Another pull request is merged, and then main into the one that makes the release, as --release asks for."""
+        self.merged(files)
+        self.git("checkout", "-q", "version")
+        self.git("merge", "-q", "main", "-m", "m")
 
     def release(self, *more, expect, base="main", head="main"):
         out, err = io.StringIO(), io.StringIO()
@@ -1076,6 +1093,97 @@ class ReleaseTest(Staged):
         self.release(expect=1, head="HEAD")
         self.a_pass("--pr", "9", "--base", "main", "--release", at, "--area", "the Copy")
         self.release(expect=0, head="HEAD")
+
+    def test_what_a_merge_brought_in_after_the_attack_is_a_gap(self):
+        """lifecycle-1: completing the pass took the files as they were by then, so that change was called attacked."""
+        self.merged({"src/copy.py": "one\ntwo\nthree\nfour\n", **self.CLOCK})
+        name = self.area_opened("the Copy")
+        attacked = self.git("rev-parse", "HEAD")
+        self.main_moves_on({"src/copy.py": "zero\none\ntwo\nthree\nfour\n"})
+        self.completed(name)
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("needed: the Copy", said)
+        # one more pass, on what came since the attack, covers the rest
+        self.a_pass("--pr", "9", "--base", "main", "--release", attacked, "--area", "the Copy")
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("covered: the Copy", said)
+        self.assertIn("needed: the clock", said)
+
+    def test_a_file_that_a_merge_brought_in_after_the_attack_is_a_gap(self):
+        self.merged(self.CLOCK)
+        name = self.area_opened("the clock")
+        self.main_moves_on({"tools/new.py": "x\n"})
+        self.completed(name)
+        self.assertIn("the rest is covered; not attacked, or not all of it: tools/new.py\n", self.release(expect=1, head="HEAD"))
+
+    def test_a_merge_that_leaves_the_area_alone_and_fixes_that_do_not(self):
+        self.merged({**self.CLOCK, "tools/a.py": "x\n"})
+        name = self.area_opened("the clock")
+        self.main_moves_on({"docs/how.md": "x\n", "src/show.py": "y\n"})
+        self.commit({"src/clock/tick.py": "fixed\n", "tools/b.py": "a fix's own new file\n", "src/copy.py": "a fix in another area\n"})
+        self.completed(name)
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("covered: the clock, 4 changed lines: src/clock/tick.py, tools/a.py, tools/b.py\n", said)
+        self.assertIn("needed: the Copy", said)
+
+    def test_what_was_attacked_and_then_mended_is_not_covered_once_the_fix_is_taken_back(self):
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        self.commit({"src/copy.py": "one\n2\n3\n"})
+        self.completed(name)
+        self.release(expect=0, head="HEAD")
+        self.commit(self.COPY)
+        self.release(expect=1, head="HEAD")
+
+    def test_a_fix_that_takes_the_whole_change_back(self):
+        """inputs-5: the area had no changed file by then, and its pass couldn't be completed."""
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        self.commit({"src/copy.py": "one\ntwo\nthree\n"})
+        self.completed(name)
+        self.assertIn("no listed file changed since v1", self.release(expect=0, head="HEAD"))
+
+    def test_an_area_that_gets_another_name_while_its_pass_runs(self):
+        """lifecycle-5: completing it was refused, since the list had no area of that name by then."""
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        self.main_moves_on({LIST: STAGED.replace("# Area:  the  Copy", "# area: copies")})
+        self.completed(name)
+        self.assertIn("covered: copies, 2 changed lines: src/copy.py\n", self.release(expect=0, head="HEAD"))
+
+    def test_a_pass_on_a_branch_built_on_another_answers_for_its_own_change(self):
+        """lifecycle-2: once the first pull request was squashed into main, the second one's pass covered the first one's change."""
+        for first_attacked in (False, True):
+            with self.subTest(first_attacked=first_attacked):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", "v1")
+                self.git("checkout", "-q", "-B", "first", "main")
+                self.commit({"src/copy.py": f"{first_attacked}\none\ntwo\nthree\n"})
+                if first_attacked:
+                    self.a_pass("--pr", "7", "--base", "main")
+                self.git("checkout", "-q", "-B", "second")
+                self.commit({"src/copy.py": f"{first_attacked}\none\ntwo\nthree\nfour\n"})
+                name = self.opened("--pr", "8", "--base", "first")
+                self.git("checkout", "-q", "main")
+                self.git("merge", "-q", "--squash", "first")
+                self.git("commit", "-q", "-m", "squashed")
+                self.git("checkout", "-q", "second")
+                self.completed(name, "--base", "main")
+                self.git("checkout", "-q", "main")
+                self.git("checkout", "-q", "second", "--", "src/copy.py")
+                self.git("commit", "-q", "-m", "squashed")
+                self.release(expect=0 if first_attacked else 1)
+
+    def test_an_area_pass_with_a_corrected_final_commit(self):
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        wrong = self.git("rev-parse", "HEAD")
+        done = self.completed(name)
+        final = self.commit({"src/copy.py": "one\n2\n3\n"})
+        self.release(expect=1, head="HEAD")
+        self.run_ledger("correct", done, "--set-file", self.write("c.json", json.dumps({"commit": final})), "--note", "n", "--offline")
+        self.release(expect=0, head="HEAD")
+        self.release(expect=1, head=wrong)
 
     def test_what_the_base_has_by_now_and_the_head_lacks(self):
         self.merged(self.COPY)

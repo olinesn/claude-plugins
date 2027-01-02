@@ -339,6 +339,19 @@ def held_since(folder, base, head, start, area):
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
+def held_after(folder, base, head, held, attacked):
+    """The files that a pass on one area (held, its opening's) answers for once it ends at head: those it attacked and those
+    that its fixes changed, each as it is there. Not those that the base brought another version of since the attack: what
+    they are now, nobody attacked. The area may have another name by then, and a fix may have taken its whole change back."""
+    top = top_of(folder)
+    tip, head, attacked = commit_of(top, base), commit_of(top, head), commit_of(top, attacked)
+    listing = list_at(top, tip) or NO_LIST
+    theirs = {f.path for f in changed_files(top, parted(top, tip, attacked), parted(top, tip, head))}
+    fixed = {f.path for f in changed_files(top, attacked, head) if listed(listing.patterns, f.path)
+             and area_of(listing, f.path).casefold() == held["area"].casefold()}
+    return dict(held, files=dict(sorted(states(top, head, ({*held["files"]} | fixed) - theirs).items())))
+
+
 # ---------------------------------------------------------------- the reasons instead of a pass
 
 ITEM = re.compile(r"\s{0,3}(?:\s*(?:[-*+]|\d+[.)])\s+(?:\[[xX]\]\s+)?)?(?=\S)")
