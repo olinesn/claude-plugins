@@ -431,11 +431,13 @@ def fix_problems(done):
 def seen_here(base, folder=None):
     """passes.check's way to look files up: in this folder's checkout, or another's. base is what the pull request goes into now, when
     that isn't what it was at the pass."""
-    def seen(done, commit):
+    def seen(done, commit, others):
         held, from_ = done["held"], base or done["held"]["ref"]
         try:
             top = decide.top_of(folder or os.getcwd())
             commit = decide.commit_of(top, commit)
+            if not others:
+                return decide.states(top, commit, held["files"]), ""
             left = decide.parted(top, decide.commit_of(top, from_), commit)
             if left == commit or decide.holds(top, left, done["attacked"]):
                 from_ = held["base"]  # that branch has the attacked change by now: tell what it changed from where it began
@@ -470,7 +472,8 @@ def not_attacked(repo, top, then, now):
     gaps, said = passes.not_attacked(known, repo, then, now, was, lambda newer, older: decide.holds(top, newer, older), seen_here(None, top))
     if lost and now and not gaps:
         raise decide.CantTell("passes cover it, but there are damaged lines, and one could be a correction of them: " + "; ".join(lost))
-    return gaps, said
+    return gaps, said + (["there are damaged lines, and one could be a correction of a pass that is counted here, so what is covered by it "
+                          "isn't certain: " + "; ".join(lost)] if lost and now else [])
 
 
 def refuse(wrong):
@@ -684,6 +687,8 @@ def cmd_pass_open(a):
         raise Trouble("--release needs --base and --area, one that `decide.py --release` names, and doesn't go with --since: to attack "
                       "only what came after an earlier pass on the area, give that pass's final commit as --release")
     held = held_files(a.base, commit, since=since, release=(a.release, a.area) if a.release else None) if a.base else None
+    if a.release:
+        held["release"] = a.release
     if not held:
         say("no --base given, so this pass will cover its final commit and no other")
     elif not held["files"]:
@@ -722,6 +727,11 @@ def cmd_pass_complete(a):
     final = full_commit(a.final, os.getcwd())
     fixes = [{"finding": f, "commit": full_commit(c, os.getcwd())} for f, c in a.fix or []]
     planted = {k: v for k, v in (("first", a.first), ("after", a.after), ("fresh", a.fresh)) if v}
+    reviews = dict.fromkeys(passes.REVIEWS)
+    for what, n in a.review or []:
+        refuse([] if reviews[what] is None else [f"--review {what} is given twice, with {reviews[what]} and with {n}: give it once, with the "
+                                                 "findings of all such reviews together"])
+        reviews[what] = n
     second = []
     for path in a.fix_attack or []:
         given = read_json(path)
@@ -746,7 +756,7 @@ def cmd_pass_complete(a):
             "pass": everything.root(a.id), "repo": opening["repo"], "pr": opening["pr"], "area": opening.get("area"),
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
-            "held": held_at_end(opening, final, fixes, a.base) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
+            "held": held_at_end(opening, final, fixes, a.base) if was else None, "reviews": reviews,
             "fix_attack": None if second is None else {"findings": second, "attacks": len(a.fix_attack)}})
         refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
@@ -826,27 +836,33 @@ def cmd_correct(a):
             # it keeps the day of what it describes; "recorded" is when it was put right
             said.update(at=said.get("at") or stamp(now()), recorded=stamp(now()), corrects=a.id, note=a.note,
                         evidence={"none": f"see the entry it corrects, {a.id}"})
-            moved = any(said.get(k) != wrong.get(k) for k in ("commit", "since", *(("fixes",) if passes.for_release(wrong) else ())))
+            area = passes.for_release(wrong)
+            refuse(["it isn't a pass on an area before a release: void it, and record that one with pass-open --release"]
+                   if said.get("release") and wrong.get("kind") == passes.OPENED and not area else [])
+            openings = passes.standing_openings(everything, said["pass"]) if isinstance(said.get("pass"), str) and said["pass"] in everything else []
+            moved = any(said.get(k) != wrong.get(k) for k in ("commit", "since", *(("area", "release", "attacked", "fixes") if area else ())))
+            moved = moved or bool(openings) and passes.area_since(openings[-1]) != passes.area_since(wrong)  # the opening was corrected since
             if passes.held_files(wrong) is not None and "held" not in change and moved:
-                held = wrong["held"]  # they were looked up at the commit that was wrong
+                held = wrong["held"]  # they were looked up by what was wrong
                 at, since = full_commit(str(said.get("commit")), os.getcwd()), said.get("since")
                 if wrong.get("kind") == passes.COMPLETED:
-                    openings = passes.standing_openings(everything, said["pass"]) if said.get("pass") in everything else []
                     refuse([] if openings else ["its pass isn't on record"])
                     fixes = said.get("fixes") or []
                     refuse([] if isinstance(fixes, list) and all(isinstance(f, dict) and isinstance(f.get("commit"), str) for f in fixes)
                            else ["fixes should be a list, each with its finding and the full id of the commit that fixed it"])
                     said["held"] = held_at_end(openings[-1], at, fixes, held["ref"])
                 else:
+                    last, name = (said.get(k) if said.get(k) != wrong.get(k) else held.get(was) for k, was in (("release", "base"), ("area", "area")))
+                    refuse([] if not area or all(isinstance(x, str) and x.strip() for x in (last, name)) else
+                           ["a pass on an area before a release names both: the area, and the last release"])
                     said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
-                                              (held["base"], held["area"]) if held["scope"] == "area" else None)
+                                              (last, name) if area else None)
+                    said["held"].update({"release": said["release"]} if area else {})
             entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))
             entry = sealed(dict(entry, counts=passes.opening_counts(dict(entry, findings=entry.get("findings", [])))))
         elif wrong.get("kind") == passes.COMPLETED and not a.void:
-            name = entry.get("pass")
-            openings = passes.standing_openings(everything, name) if name in everything else []
             refuse(["its pass isn't on record"] if not openings else
                    [w for o in openings for w in passes.completion_problems(entry, o)]
                    or (fix_problems(entry) if {"fixes", "commit", "attacked"} & set(change) else []))

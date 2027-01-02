@@ -175,6 +175,8 @@ Where the list leaves small changes for the release, they are attacked before th
 python3 <decide.py> --base origin/<the branch it goes into> --release <the last release's tag>
 ```
 
+When a note names a pass that was never completed, go on with that one first, as step 9 says, rather than attack the same again.
+
 Exit 0: nothing is left. Exit 1: each area it calls "needed" gets a small pass of its own, steps 2 to 9, on this pull request. Their attackers work side by side. What differs:
 
 - **The change** is `git diff <tag> HEAD -- <the area's files>`, and the target "what changed in <area> since <tag>".

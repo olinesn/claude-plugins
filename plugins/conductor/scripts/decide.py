@@ -18,7 +18,8 @@ only when somebody asks for one.
 Tests and docs are what is in a folder called test, tests, e2e, testdata, doc or docs, files named like a test
 (test_x.py, x_test.py, x.test.js, conftest.py), and .md and .rst files.
 
-Size: small up to 50 changed lines in the listed files and no new program file, else full.
+Size: small up to 50 changed lines in the listed files and no new program file, else full. In a file that isn't text, and in
+a submodule that moves to another commit, how many lines change isn't known: full.
 
 Two stages: a list can leave small changes for the release, with comment lines of exactly these forms. Each loosens one
 rule, and without it that rule stays as it is above. While an "at once" line can't be read, none of
@@ -27,6 +28,8 @@ them counts, and a note names it.
   # at once: more than 150 changed lines      up to so many in files that the list names wait for the release
   # size: small                               every pass is a small one
   # area: lab time                            what the patterns below it are about, up to the next such line
+With a line on changed lines, a new settings or data file that a pattern names counts like a changed one, since the
+release looks at every listed file; without it, a new file counts only when it is a program.
 A change that waits has its "Checks run" say so, in the line that this prints. It is attacked before the next release:
 --release names the last one's tag, and this then gives each area with a listed file that changed since then, whoever
 changed it, and whether completed passes attacked all of that. They did when they lead, one from where another ended,
@@ -67,13 +70,15 @@ PROGRAM = (".py", ".ino", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".bat", "
 TEST_OR_DOC = re.compile(r"(^|/)(tests?|e2e|docs?|testdata)/|(^|/)(test[_-][^/]*|conftest\.py)$|[._-]test\.[a-z]+$|\.(md|rst)$")
 OTHER = "other listed files"  # the area of a pattern that is under none
 GONE = "gone"  # what a file is at a commit that doesn't have it
+SUBMODULE = "160000"  # its mode
 
 Changed = namedtuple("Changed", "path existed state lines")  # state: its mode and blob at the head, or GONE; lines: None when git can't count them
 Change = namedtuple("Change", "top base tip head files")     # base: where the change left the base; tip: the base itself
 # areas: each pattern's; folders: where a new program file counts, None for anywhere; most: how many changed lines can wait
-# for the release, None when none can; size: "small" when every pass is; notes: what in it can't be used
-List = namedtuple("List", "patterns areas folders most size notes")
-NO_LIST = List([], [], None, None, None, [])
+# for the release, None when none can; waits: whether the list means some to, also when that line can't be read; size: "small"
+# when every pass is; notes: what in it can't be used
+List = namedtuple("List", "patterns areas folders most waits size notes")
+NO_LIST = List([], [], None, None, False, None, [])
 
 
 class CantTell(Exception):
@@ -84,8 +89,9 @@ class CantTell(Exception):
 
 def git(top, *args):
     env = dict(git_env(), GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    # on a Mac, git would compose the accents in the names it is given, and then not find a file whose name has them apart
     try:
-        r = subprocess.run(["git", "-C", top, *args], capture_output=True, timeout=120, env=env)
+        r = subprocess.run(["git", "-C", top, "-c", "core.precomposeunicode=false", *args], capture_output=True, timeout=120, env=env)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         raise CantTell(f"git {args[0]}: {type(e).__name__}: {e}") from None
     if r.returncode:
@@ -136,14 +142,22 @@ def holds(top, newer, older):
         return False
 
 
+def cut_off(top, newer, older):
+    """Whether holds()'s "no" may only mean that this clone is shallow: on the way back from newer, other than through older,
+    there is a commit whose parents aren't here."""
+    ends = git(top, "rev-list", "--max-parents=0", newer, "^" + older).decode("ascii").split()
+    return any(b"\nparent " in git(top, "cat-file", "commit", c).split(b"\n\n", 1)[0] for c in ends)
+
+
 def fields(data):
     return [os.fsdecode(f) for f in data.split(b"\0")[:-1]]
 
 
 def changed_files(top, base, head):
-    """Every file that differs between two commits. A renamed file is its old path gone and its new path added."""
-    said = fields(git(top, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev",
-                      "--numstat", base, head))
+    """Every file that differs between two commits. A renamed file is its old path gone and its new path added. A submodule is
+    one too, whatever this computer's settings say of it; how many lines its other commit changes, git doesn't count."""
+    said = fields(git(top, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--raw",
+                      "--no-abbrev", "--numstat", base, head))
     n = 0  # first two fields for each file, then one line of counts for each
     while n < len(said) and said[n].startswith(":"):
         n += 2
@@ -152,8 +166,9 @@ def changed_files(top, base, head):
         added, deleted, path = row.split("\t", 2)
         lines[path] = None if "-" in (added, deleted) else int(added) + int(deleted)
     for what, path in zip(said[:n:2], said[1:n:2]):
-        _, mode, _, blob, status = what.split(" ")
-        out.append(Changed(path, status != "A", GONE if status == "D" else f"{mode} {blob}", lines.get(path)))
+        was, mode, _, blob, status = what.split(" ")
+        count = None if SUBMODULE in (was.lstrip(":"), mode) else lines.get(path)
+        out.append(Changed(path, status != "A", GONE if status == "D" else f"{mode} {blob}", count))
     return out
 
 
@@ -231,7 +246,7 @@ def list_in(data, name):
         if line:
             patterns.append(re.sub(r"\A\.?/", "", line))
             areas.append(area)
-    return List(patterns, areas, None if unread else folders or None, None if unread else min(most, default=None), size, notes)
+    return List(patterns, areas, None if unread else folders or None, None if unread else min(most, default=None), unread or bool(most), size, notes)
 
 
 def usable(listing, top, commit):
@@ -291,8 +306,14 @@ def is_new(f, listing):
     return not f.existed and is_program(f.path) and (listing.folders is None or f.path.startswith(tuple(listing.folders)))
 
 
+def is_changed(f, listing):
+    """Whether this counts when a pattern names it: a new file that is no program only where changes wait for the release, which
+    looks at every listed file."""
+    return f.existed or (listing.waits or is_program(f.path)) and not is_new(f, listing)
+
+
 def by_list(change, listing):
-    return sorted(f.path for f in change.files if (f.existed or is_program(f.path) and not is_new(f, listing)) and listed(listing.patterns, f.path))
+    return sorted(f.path for f in change.files if is_changed(f, listing) and listed(listing.patterns, f.path))
 
 
 def by_new_file(change, listing):
@@ -302,7 +323,7 @@ def by_new_file(change, listing):
 def by_asking(change, listing):
     """What a pass that somebody asked for holds, where the two rules hold nothing: every program file the change adds,
     changes or removes, and what the list names, if there is one by now."""
-    return sorted(f.path for f in change.files if is_program(f.path) or f.existed and listed(listing.patterns, f.path))
+    return sorted(f.path for f in change.files if is_program(f.path) or is_changed(f, listing) and listed(listing.patterns, f.path))
 
 
 def size_of(files, paths, listing=NO_LIST):
@@ -514,7 +535,7 @@ def decide(folder, base, head, list_file=None, description=None, since=None):
         was = change(c.top, base, since)
         files = changed_files(c.top, was.head, c.head)
         pool = {*on_list, *new_files, *by_list(was, listing), *by_new_file(was, listing)}
-        old = {f.path for f in files if f.existed or is_program(f.path) and not is_new(f, listing)}
+        old = {f.path for f in files if is_changed(f, listing)}
         on_list = sorted(f.path for f in files if f.path in pool and f.path in old)
         new_files = sorted(f.path for f in files if f.path in pool and f.path not in old)
         pool = {*asked, *by_asking(was, listing)}
@@ -582,6 +603,7 @@ def release(folder, base, head, last, repo=None):
         raise CantTell(f"this repository has no list ({LIST}) at {base}, so it has no areas")
     if holds(top, start, head_id):
         raise CantTell(f"{last} holds {head_id[:12]} already, so there is nothing since then to look at: is that the last release?")
+    unsure = f"this clone is shallow, so whether {last} came before {head}, and not after it, can't be told" if cut_off(top, start, head_id) else None
     lacks = [f.path for f in changed_files(top, parted(top, tip, head_id), tip) if listed(listing.patterns, f.path)]
     if lacks:
         raise CantTell(f"{base} has changed {', '.join(lacks[:8])} since {head} left it: merge it in first, or the release holds what nobody looked at")
@@ -591,10 +613,12 @@ def release(folder, base, head, last, repo=None):
     found = by_area(top, start, head_id, listing)
     files = [f for area in found.values() for f in area]
     missing, notes = ledger.not_attacked(repo, top, states(top, start, [f.path for f in files]), {f.path: f.state for f in files})
+    if unsure and not missing:
+        raise CantTell(f"{unsure}: no attack seems left, but that means nothing if it came after. `git fetch --unshallow` first")
     areas = [{"area": a, "files": [f.path for f in changed], "lines": size_of(changed, [f.path for f in changed])[1],
               "not_attacked": [f.path for f in changed if f.path in missing]} for a, changed in found.items()]
     return {"pass": "needed" if missing else "covered" if files else "not needed", "areas": areas, "release": last, "base": start, "head": head_id,
-            "notes": [*listing.notes, *idle(top, tip, listing.patterns), *notes]}
+            "notes": [*listing.notes, *idle(top, tip, listing.patterns), *([unsure] if unsure else []), *notes]}
 
 
 def told_release(d):

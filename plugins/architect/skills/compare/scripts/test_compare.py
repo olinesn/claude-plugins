@@ -227,7 +227,7 @@ class Branches(Case):
         out, entry, text = self.copied("o/r")
         self.assertEqual(text, "main")
         self.assertIn("copied: its branch main. Others, changed last: av1-playback (2026-12-22), pose_proofread_client (2026-10-05)", out)
-        self.assertNotIn("rm", out)
+        self.assertNotIn("Agents", out)  # not "rm": the folder's random name is printed too, and can hold that
         self.assertEqual(entry["branch"], "main")
         self.assertEqual(entry["other branches"][0], "av1-playback (2026-12-22)")
 
