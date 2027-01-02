@@ -13,7 +13,7 @@ Back-end infrastructure for the other plugins. There is nothing to type: it is s
 /plugin install conductor@olinesn-tools
 ```
 
-It needs Python 3.9 and git. A pass also needs the redteam and mutation plugins, architect for its two quick reviews, and fuzz for some changes. Where the agentops plugin has a registry, it imports what every plugin records there.
+It needs Python 3.9 and git. A pass also needs the redteam and mutation plugins, architect for its quick review, and fuzz for some changes. Where the agentops plugin has a registry, it imports what every plugin records there.
 
 ## Commands
 
@@ -75,7 +75,7 @@ What a run produced: a red team's contract, findings, failing tests and verdicts
 
 ## A pass
 
-An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. The session also reads what each attacker saw break and left out of its report, and has the serious ones judged. The fixes get a quick architect review and an attack of their own. A last quick review looks at the whole. It costs up to $20 or $70 at API list prices.
+An attack on one pull request's code, with bugs planted in it, before it is marked ready. A session runs it by following the skill `conductor:pass`: a small one has one attacker, a full one four and a verifier. The session also reads what each attacker saw break and left out of its report, and has the serious ones judged. The fixes get an attack of their own, and a last quick architect review looks at the whole. It costs up to $20 or $70 at API list prices.
 
 ### Does a change need one?
 
@@ -130,7 +130,7 @@ ledger.py pass-complete <id> --final HEAD --fix contract-1=<commit> --fix-attack
 ```
 
 - **`pass-open`** when the attack is back, before anything else: the commit attacked, who attacked what, each finding with its severity and verdict (redteam's `verified.json` as it is).
-- **`pass-complete`** when it is done: how many attacks the fixes got (`--fix-attack`, once for each), which of the two reviews ran and how many findings each had (`--review fixes=3 --review final=0`), the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. A fix is a commit that the final one holds and the attacked one doesn't. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
+- **`pass-complete`** when it is done: how many attacks the fixes got (`--fix-attack`, once for each), whether an architect's quick review of the final version ran and how many findings it had (`--review final=0`; `--review fixes=3` for one of the fixes), the commit that fixed each finding, the planted-bug scores (the first batch, the same batch after new tests, a fresh batch), the final commit. It is refused while a confirmed S1 or S2 finding has no fix, or one still waits for the owner. A fix is a commit that the final one holds and the attacked one doesn't. Confirmed findings without a fix that are less serious are listed in it as follow-ups. The ledger takes no view on the scores.
 - **`--base`** is what the pull request goes into. With it, both entries keep which files the pass answers for (`held`: the listed files the change touches and the program files it adds; every program file it changes, where neither rule holds any), and what each one is. A pass opened with it that fixed something also has to say what an attack on its fixes found (`--fix-attack`), which counts like the first one's findings.
 - **`check`** says yes for the final commit, and for any other commit of that pull request at which those files are the same and it holds no others. So the attacked commit is covered when the pass changed none of them, and no longer once a fix did. A merge from the base that leaves them alone changes nothing. A pass on an area before a release says nothing of its pull request's own change, so `check` passes it over. A pass opened without `--base`, or one that answers for no file (the change has none that is listed or a program), covers its final commit alone.
 - **A change made after a pass** needs one of its own, on that change: `decide.py --since <a commit the earlier pass covers>` says how large, and `pass-open --since` records it. It counts as long as the earlier one does. Where the pull request had changed a file by then that the later one holds and the earlier one doesn't answer for (the list grew, or the pull request goes into another branch now), `pass-open` refuses it and `check` says no: the whole change needs a pass then.

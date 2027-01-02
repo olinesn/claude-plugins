@@ -9,7 +9,7 @@ You run this on your own pull request once its code is written, its tests pass a
 
 `<decide.py>` below is `${CLAUDE_SKILL_DIR}/../../scripts/decide.py`, and `<ledger.py>` is `${CLAUDE_SKILL_DIR}/../../scripts/ledger.py`: write the paths out in every command. On Windows, `python` for `python3`.
 
-**The order matters:** attack, record, fix, review and attack the fixes, plant bugs, review the whole. Bugs planted before the last fix would test code that is gone.
+**The order matters:** attack, record, fix, attack the fixes, plant bugs, review the whole. Bugs planted before the last fix would test code that is gone.
 
 ## 1. Is one needed, and how large
 
@@ -102,21 +102,16 @@ Results that wait in a scratch folder get lost. So do these three next, before a
 - **S3 and S4, confirmed:** don't fix them here. List them in the pull request, for a follow-up. On a public repository, say what they are about, not how to trigger them.
 - **`needs-human`:** ask the user once, and put the question at the top of the pull request's description too. While a serious one waits, the pull request stays a draft and the entry open. With the answer, `python3 <ledger.py> correct <id> --set-file <json with the whole "findings" list> --note "<the answer>"`.
 
-## 6. Review the fixes, then attack them, once
+## 6. Attack the fixes, once
 
-**Only when step 5 fixed something.**
+**Only when step 5 fixed something.** Don't skip it because the fixes have tests: of 20 faults found in the fixes of three pull requests, 13 had come in with the fixes. One `redteam:red-team`, `opus`, `high`, with step 3's small brief, except:
 
-1. **Review them:** `/architect:review quick` with this focus: "the commits <commits>, which fix what an attack found (<out>/run/verified.json). Only this: can the same fault still happen by another route, or did a fix move it somewhere else?" Fix what is clearly right, with a test. Write its other points to `<out>/run/review.md`, one line each.
-2. **Attack them.** One `redteam:red-team`, `opus`, `high`, with step 3's small brief, except:
+```
+Target: the commits that fixed what an attack found: <commits>. Their diff is <out>/run/fixes.patch. Attack those fixes and nothing else: whether each mends its fault for every input, and what each one broke.
+Known: <out>/run/verified.json
+```
 
-   ```
-   Target: the commits that fixed what an attack found: <commits>. Their diff is <out>/run/fixes.patch. Attack those fixes and nothing else: whether each mends its fault for every input, and what each one broke.
-   Known: <out>/run/verified.json
-   - When your own search is done, and not before, read <out>/run/review.md: a reviewer's doubts about these fixes. Look there too.
-   ```
-
-   Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Read what it left out, as in step 4, but into `<out>/run/findings/fixes-left-out.json`, with ids `fixes-left-out-<n>` and scripts in `<out>/run/repro/fixes-left-out/<n>/`. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing).
-3. **Handle what it found as in step 5. One round:** what these last fixes need is a test each, not another attack.
+Its worktree is at HEAD as it is now; its ids begin with `fixes-`; its findings go to `<out>/run/findings/fixes.json`. The contract is there already. Read what it left out, as in step 4, but into `<out>/run/findings/fixes-left-out.json`, with ids `fixes-left-out-<n>` and scripts in `<out>/run/repro/fixes-left-out/<n>/`. Give verdicts as in step 4, in `<out>/run/fixes-verified.json` (`[]` when it found nothing). Handle them as in step 5. **One round:** what these last fixes need is a test each, not another attack.
 
 ## 7. Plant bugs
 
@@ -151,13 +146,13 @@ Keep each batch's `results.json` and `report.md` in `<out>/planted/`, not its co
 
 ```bash
 python3 <ledger.py> pass-complete <id> --final HEAD --fix <finding>=<commit> … --fix-attack <out>/run/fixes-verified.json \
-  --review fixes=<how many findings it had> --review final=<how many> \
+  --review final=<how many findings it had> \
   --first <c>/<n> --after <c>/<n> --fresh <c>/<n> --cost <dollars, from budget> --evidence <out>/planted --evidence <out>/run
 python3 <ledger.py> check --pr <n> --commit HEAD
 python3 <ledger.py> pass-lines <id>
 ```
 
-- `--fix` and `--fix-attack` only when something was fixed (`--fix-attack` once for each attack on the fixes, should somebody have asked for another); `--after` only when the first batch missed something; `--review` only for one that ran.
+- `--fix` and `--fix-attack` only when something was fixed (`--fix-attack` once for each attack on the fixes, should somebody have asked for another); `--after` only when the first batch missed something; `--review` only when that review ran.
 - **`check` has to say "covered".** If it doesn't, it says why: the pull request isn't ready.
 - **`pass-lines` prints the two lines for "Checks run",** `Red team (…)` and `Planted bugs (…)`. Put them there as they are. Add after the second what became of the bugs the fresh batch missed.
 
