@@ -925,6 +925,14 @@ class StagesTest(Staged):
         self.assertEqual((d["areas"], d["lines"]), (["the clock"], 2))
 
 
+    def test_a_new_file_with_a_reason_does_not_hold_up_the_small_change_beside_it(self):
+        self.commit({"src/new.py": "x\n" * 99, "src/clock/tick.py": "x\n"})
+        self.decide(expect="needed")
+        body = self.write("body.md", "## Checks run\n- No pass (src/new.py): can't be silently wrong: it prints a table that a person reads\n")
+        d = self.decide("--description", body, expect="at the release")
+        self.assertEqual((d["areas"], d["lines"]), (["the clock"], 2))
+
+
 class ReleaseTest(Staged):
     """What a release still has to have attacked, from entries that the real commands wrote."""
     COPY, CLOCK = {"src/copy.py": "one\n2\nthree\n"}, {"src/clock/tick.py": "u\n"}
@@ -1044,6 +1052,23 @@ class ReleaseTest(Staged):
         self.release(expect=0)
         self.run_ledger("correct", first, "--void", "--note", "x", "--offline")
         self.assertIn("isn't counted: it attacked only what changed since " + at[:12], self.release(expect=1))
+
+    def test_two_corrections_of_one_opening_that_disagree(self):
+        """Made on two computers, both stand: what only one of them says was attacked counts for nothing."""
+        def commit(n):
+            return f"{n:040x}"
+
+        def entry(n, kind, base, **more):
+            held = {"base": commit(base), "ref": "refs/heads/main", "scope": "rules", "files": {"a.py": "x 2"}}
+            return en.sealed({"id": n, "at": "2026-01-02T03:04:05Z", "writer": "w-1", "plugin": "conductor", "kind": kind, "repo": "a/b", "pr": 1, "commit": commit(9),
+                              "held": held, **more})
+        opening = {"size": "small", "attackers": [{"lens": "all"}]}
+        planted = {"first": {"caught": 1, "planted": 1}, "fresh": {"caught": 1, "planted": 1}}
+        was = {commit(1): {"a.py": "x 1"}, commit(2): {"a.py": "x 7"}}
+        for other, gaps in ((1, set()), (2, {"a.py"})):
+            rows = [entry("p", passes.OPENED, 1, **opening), entry("q", passes.OPENED, 1, corrects="p", note="n", **opening),
+                    entry("r", passes.OPENED, other, corrects="p", note="n", **opening), entry("z", passes.COMPLETED, 1, attacked=commit(9), planted=planted, **{"pass": "p"})]
+            self.assertEqual(passes.not_attacked(en.Ledger(rows), "a/b", {"a.py": "x 1"}, {"a.py": "x 2"}, lambda base, files: was[base], lambda *_: False)[0], gaps)
 
     def test_a_pass_that_was_never_completed_covers_nothing(self):
         self.git("checkout", "-q", "-B", "work", "main")
