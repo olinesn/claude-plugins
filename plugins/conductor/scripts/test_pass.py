@@ -946,6 +946,51 @@ class StagesTest(Staged):
         self.assertEqual((d["areas"], d["lines"]), (["the clock"], 2))
 
 
+    def test_a_new_settings_file_counts_where_changes_wait(self):
+        """inputs-4: the pull request was told that it touches no listed file, and the release asked for an attack on that one."""
+        wait, mistyped, new = "# at once: more than 10 changed lines\n", "# at once: more than ten lines\n", "src/clock/late.json"
+        for lines, n, answer in ((wait, 10, "at the release"), (wait, 11, "needed"), (mistyped, 1, "needed"), ("", 99, "not needed"),
+                                 ("# at once: new program files in src/\n# size: small\n", 99, "not needed")):
+            with self.subTest(lines=lines, n=n):
+                self.list(lines + "# area: the clock\nsrc/clock/*\n")
+                self.commit({new: "x\n" * n, "src/clock/tests/a.json": "x\n", "src/clock/notes.md": "x\n", "src/other.json": "x\n"})
+                d = self.decide(expect=answer)
+                self.assertEqual((d["by_list"], d["by_new_file"], d["areas"]),
+                                 ([] if answer == "not needed" else [new], [], ["the clock"] if answer == "at the release" else []))
+                self.assertEqual(d["lines"], None if answer == "not needed" else n)
+
+    def test_a_new_settings_file_made_after_an_earlier_pass(self):
+        was = self.commit({"src/copy.py": "x\n"})
+        self.commit({"src/clock/late.json": "x\n"})
+        d = self.decide("--since", was, expect="at the release")
+        self.assertEqual((d["by_list"], d["areas"]), (["src/clock/late.json"], ["the clock"]))
+
+    def submodule(self, old, new, where="src/clock/lib"):
+        """main has a submodule in a listed folder, at one commit, and `work` moves it to another. It isn't checked out."""
+        self.git("checkout", "-q", "main")
+        for commit in (old, new):
+            self.git("update-index", "--add", "--cacheinfo", f"160000,{commit},{where}")
+            self.git("commit", "-q", "-m", "x")
+            self.git("checkout", "-q", "-B", "work")
+
+    def test_how_much_a_submodules_update_changes_is_not_known(self):
+        """environment-left-out-1: git counts its move as one line added and one removed."""
+        self.submodule("1" * 40, "2" * 40)
+        d = self.decide(expect="needed")
+        self.assertEqual((d["by_list"], d["lines"], d["size"]), (["src/clock/lib"], None, "full"))
+
+    def test_a_submodule_that_git_is_told_to_ignore(self):
+        """environment-1: git's commands for scripts follow that setting too."""
+        self.submodule("1" * 40, "2" * 40)
+        self.git("config", "submodule.lib.path", "src/clock/lib")
+        self.git("config", "submodule.lib.ignore", "all")
+        self.assertEqual(self.decide()["by_list"], ["src/clock/lib"])
+        self.git("config", "--remove-section", "submodule.lib")
+        with open(os.path.join(self.repo, ".gitmodules"), "w", encoding="utf-8") as f:
+            f.write('[submodule "lib"]\n\tpath = src/clock/lib\n\turl = ../lib\n\tignore = all\n')
+        self.assertEqual(self.decide()["by_list"], ["src/clock/lib"])
+
+
 class ReleaseTest(Staged):
     """What a release still has to have attacked, from entries that the real commands wrote."""
     COPY, CLOCK = {"src/copy.py": "one\n2\nthree\n"}, {"src/clock/tick.py": "u\n"}
@@ -1091,6 +1136,20 @@ class ReleaseTest(Staged):
         self.git("branch", "-f", "main", "HEAD")
         self.release(expect=1)
 
+    def test_a_pass_that_is_not_complete_is_named(self):
+        """contract-3: what it found is on record, and a session that isn't told would attack the same again."""
+        self.git("checkout", "-q", "-B", "work", "main")
+        at = self.commit(self.COPY)
+        name = self.opened("--pr", "7", "--base", "main")
+        self.git("branch", "-f", "main", "HEAD")
+        self.assertIn(f"note: the pass {name} on #7 isn't counted: it was opened at {at[:12]} and never completed\n", self.release(expect=1))
+        done = self.run_ledger("pass-complete", name, "--final", "HEAD", "--base", "v1", "--first", "7/10", "--fresh", "6/10", "--offline").strip()
+        self.assertNotIn(name, self.release(expect=0))
+        self.run_ledger("correct", done, "--void", "--note", "the scores were another one's", "--offline")
+        self.assertIn(f"the pass {name} on #7 isn't counted: its completed entry was voided: the scores were another one's\n", self.release(expect=1))
+        self.run_ledger("correct", name, "--void", "--note", "x", "--offline")
+        self.assertNotIn(name, self.release(expect=1))
+
     def test_a_pass_whose_base_is_not_here_is_named(self):
         """In a shallow clone, such as a cloud session's."""
         self.merged({"docs/how.md": "x\n"})
@@ -1221,6 +1280,73 @@ class ReleaseTest(Staged):
                 self.git("checkout", "-q", "second", "--", "src/copy.py")
                 self.git("commit", "-q", "-m", "squashed")
                 self.release(expect=0 if first_attacked else 1)
+
+    def stacked(self, first, second, fixed=None, first_attacked=True, listed=None):
+        """Two pull requests, the second cut from the first's branch, each with a pass. Once the first is squashed into main,
+        the second takes main in, goes into main, and its pass is completed there; then it is squashed too."""
+        self.git("checkout", "-q", "main")
+        self.git("reset", "-q", "--hard", "v1")
+        self.git("checkout", "-q", "-B", "first", "main")
+        self.commit(first)
+        if first_attacked:
+            self.a_pass("--pr", "7", "--base", "main")
+        self.git("checkout", "-q", "-B", "second")
+        self.commit(second)
+        name = self.opened("--pr", "8", "--base", "first")
+        fixes = [self.commit(fixed)] if fixed else []
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "first")
+        self.commit({LIST: listed} if listed else {})
+        self.git("checkout", "-q", "second")
+        self.git("merge", "-q", "main", "-m", "m")
+        self.completed(name, "--base", "main", fixes=fixes)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "second")
+        self.git("commit", "-q", "-m", "squashed")
+
+    def test_a_fix_on_a_branch_built_on_another(self):
+        """fixes-lifecycle-2: a squash merge leaves the first branch's commits out of main, and the fix then counted for nothing."""
+        first, second = {"src/copy.py": "one\n2\nthree\n"}, {"src/copy.py": "one\n2\nthree\nfour\n"}
+        fixed = {"src/copy.py": "one\n2\nthree\nfour, mended\n", "tools/a.py": "the fix's own\n"}
+        self.stacked(first, second)
+        self.release(expect=0)
+        self.stacked(first, second, fixed)
+        self.release(expect=0)
+        self.stacked({"src/copy.py": "one\n2, by nobody\nthree\n"}, {"src/copy.py": "one\n2, by nobody\nthree\nfour\n"},
+                     {"src/copy.py": "one\n2, by nobody\nthree\nfour, mended\n", "tools/b.py": "the fix's own\n"}, first_attacked=False)
+        said = self.release(expect=1)
+        self.assertIn("needed: the Copy", said)
+        self.assertIn("covered: the clock", said)
+
+    def test_what_the_attack_on_such_a_branch_left_out_stays_a_gap(self):
+        """The list grew in main meanwhile: the branch that the second one was cut from didn't name that file yet."""
+        self.stacked(self.COPY, {"src/copy.py": "one\n2\nthree\nfour\n", "lib/a.py": "x\n"}, {"lib/b.py": "the fix's own\n"}, listed=STAGED + "lib/*\n")
+        self.assertIn("the rest is covered; not attacked, or not all of it: lib/a.py\n", self.release(expect=1))
+
+    def test_a_later_pass_still_counts_once_the_pull_request_is_merged(self):
+        """lifecycle-4: main had brought a file in between the two passes. With a merge commit main then holds the earlier
+        pass's commits, and that file was taken for the pull request's own, which the earlier pass doesn't answer for."""
+        for how in ("--no-ff", "--ff-only", "--squash"):
+            with self.subTest(how=how):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", "v1")
+                self.git("checkout", "-q", "-B", "ours", "main")
+                self.commit({"src/copy.py": f"{how}\n"})
+                first = self.a_pass("--pr", "7", "--base", "main")
+                self.merged({"src/clock/tick.py": f"{how}\n"}, attacked=True, pr="8")
+                self.git("checkout", "-q", "ours")
+                self.git("merge", "-q", "main", "-m", "m")
+                at = self.git("rev-parse", "HEAD")
+                self.commit({"src/copy.py": f"{how}\nand more\n"})
+                self.a_pass("--pr", "7", "--base", "main", "--since", at)
+                self.release(expect=0, head="ours")
+                self.git("checkout", "-q", "main")
+                self.git("merge", "-q", how, "ours", *(["-m", "m"] if how == "--no-ff" else []))
+                if how == "--squash":
+                    self.git("commit", "-q", "-m", "squashed")
+                self.release(expect=0)
+                self.run_ledger("correct", first, "--void", "--note", "x", "--offline")
+                self.assertIn("needed: the Copy", self.release(expect=1))
 
     def test_what_came_in_after_the_attack_in_another_way_than_a_merge_of_the_base(self):
         """The architect's review of lifecycle-1's fix: that looked only at what the pass's own base brought."""
@@ -1379,6 +1505,76 @@ class ReleaseTest(Staged):
         self.release(expect=0, head="HEAD")
         self.release(expect=1, head=wrong)
 
+    def correct(self, name, change, expect=0):
+        return self.run_ledger("correct", name, "--set-file", self.write("c.json", json.dumps(change)), "--note", "n", "--offline", expect=expect).strip()
+
+    def test_an_area_pass_with_another_area_or_release(self):
+        """lifecycle-3: the words changed and the files stayed, so an area that nobody attacked was covered."""
+        self.merged({**self.COPY, **self.CLOCK})
+        name = self.area_opened("the Copy")
+        self.correct(name, {"area": "the cloak"}, expect=2)
+        self.assertIn('in an area called "the cloak" changed since', self.said)
+        for change in ({"release": None}, {"area": " "}):
+            self.correct(name, change, expect=2)
+            self.assertIn("names both: the area, and the last release", self.said)
+        right = self.correct(name, {"area": "The  clock"})
+        self.assertEqual(list(self.own_entries().get(right)["held"]["files"]), ["src/clock/tick.py"])
+        self.completed(name)
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("needed: the Copy", said)
+        self.assertIn("covered: the clock", said)
+
+    def test_an_area_pass_since_another_release(self):
+        self.merged(self.COPY)
+        self.git("tag", "v2", "main")
+        self.merged({"src/copy.py": "one\n2\n3\n"})
+        name = self.area_opened("the Copy")
+        self.correct(name, {"release": "v2"})
+        self.completed(name)
+        self.assertIn(", the Copy, changed since v2): ", self.run_ledger("pass-lines", name))
+        self.release("--release", "v2", expect=0, head="HEAD")
+        self.release(expect=1, head="HEAD")  # since v1 there is the first change too
+
+    def test_an_area_pass_whose_opening_is_corrected_once_it_is_complete(self):
+        self.merged({**self.COPY, **self.CLOCK})
+        name = self.area_opened("the Copy")
+        done = self.completed(name)
+        self.assertIn("covered: the Copy", self.release(expect=1, head="HEAD"))
+        self.correct(name, {"area": "the clock"})
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("2 of the 2 areas", said)
+        self.assertIn("isn't counted: it answers for the Copy, changed since", said)
+        self.correct(done, {"cost_usd": 1}, expect=2)
+        self.assertIn("it says that it is about the Copy, and it answers for the files of the clock", self.said)
+        self.correct(done, {"area": "the clock"})
+        said = self.release(expect=1, head="HEAD")
+        self.assertIn("covered: the clock", said)
+        self.assertIn("needed: the Copy", said)
+
+    def test_an_area_pass_with_a_corrected_attacked_commit(self):
+        """fixes-lifecycle-1: recorded only after another change had come in, with the commit as it was by then."""
+        self.merged(self.CLOCK)
+        self.git("checkout", "-q", "-B", "version", "main")
+        attacked = self.commit({"VERSION": "2\n"})
+        self.main_moves_on({"src/clock/tock.py": "x\n" * 9})
+        name = self.opened("--pr", "9", "--base", "main", "--release", "v1", "--area", "the clock")
+        done = self.completed(name)
+        self.release(expect=0, head="HEAD")
+        self.correct(name, {"commit": attacked})
+        self.assertIn("was attacked, and the pass was opened at " + attacked[:12], self.release(expect=1, head="HEAD"))
+        self.correct(done, {"attacked": attacked})
+        self.assertIn("the rest is covered; not attacked, or not all of it: src/clock/tock.py\n", self.release(expect=1, head="HEAD"))
+
+    def test_an_ordinary_pass_does_not_become_one_on_an_area_by_a_correction(self):
+        self.git("checkout", "-q", "-B", "work", "main")
+        self.commit(self.COPY)
+        name = self.opened("--pr", "7", "--base", "main", "--area", "the copy step")
+        self.correct(name, {"release": "v1"}, expect=2)
+        self.assertIn("record that one with pass-open --release", self.said)
+        self.correct(name, {"area": "the Copy"})  # there, the area is only words
+        self.completed(name)
+        self.run_ledger("check", "--pr", "7", "--commit", "HEAD")
+
     def test_what_the_base_has_by_now_and_the_head_lacks(self):
         self.merged(self.COPY)
         self.git("checkout", "-q", "-B", "work", "main")
@@ -1402,6 +1598,81 @@ class ReleaseTest(Staged):
         self.assertIn("has no list", self.release(expect=2))
         self.commit({LIST: "src/copy.py\nsrc/clokc/*\n"})
         self.assertIn("note: the list's src/clokc/* matches no file", self.release(expect=0))
+
+    def test_a_damaged_line_while_another_area_needs_an_attack(self):
+        """environment-3: with a gap anywhere, nothing was said of the damage, and an area whose pass it voids was called covered."""
+        self.merged(self.COPY, attacked=True)
+        self.merged(self.CLOCK)
+        self.assertNotIn("damaged", self.release(expect=1))
+        self.write("conductor/ledger/entries/w-cut.jsonl", '{"id": "20')
+        said = self.release(expect=1)
+        self.assertIn("note: there are damaged lines, and one could be a correction of a pass that is counted here", said)
+        self.assertIn("w-cut.jsonl", said)
+
+    def test_it_makes_nothing_where_there_is_no_ledger(self):
+        """environment-4: on a computer where nothing was recorded yet, and where the ledger's folder was moved away."""
+        def there():
+            return sorted(os.path.relpath(os.path.join(at, n), self.tmp) for at, folders, files in os.walk(self.at("conductor")) for n in folders + files)
+        self.merged(self.COPY)
+        self.run_ledger("copies")  # makes the config
+        before = there()
+        self.release(expect=1)
+        self.run_ledger("check", "--pr", "7", "--commit", "HEAD", expect=1)
+        self.assertEqual(there(), before)
+        self.merged(self.CLOCK, attacked=True)
+        os.rename(self.at("conductor", "ledger"), self.at("moved"))
+        before = there()
+        self.assertIn("needed: the clock", self.release(expect=1))
+        self.assertEqual(there(), before)
+
+    def test_a_release_that_may_hold_the_head_in_a_shallow_clone(self):
+        """environment-5: without the commits between them, git's "no" meant only that it couldn't tell."""
+        self.merged({"docs/how.md": "w\n"})
+        self.merged(self.COPY)
+        other = self.at("other")
+        self.git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "main", "file://" + self.repo, other, folder=self.tmp)
+        self.commit({"docs/how.md": "x\n"})
+        self.commit({"docs/how.md": "y\n"})
+        self.git("tag", "v2")
+        self.commit(self.CLOCK)
+        self.git("tag", "v3")
+
+        def ask(tag, expect, *fetch):
+            self.git("fetch", "-q", *fetch, "origin", f"refs/tags/{tag}:refs/tags/{tag}", folder=other)
+            return self.release("--repo-dir", other, "--repo", "someone/thing", "--release", tag, base="origin/main", head="HEAD", expect=expect)
+        self.assertIn("this clone is shallow, so whether v2 came before HEAD, and not after it, can't be told", ask("v2", 2, "--depth", "1"))
+        self.assertIn("note: this clone is shallow, so whether v3 came before HEAD", ask("v3", 1, "--depth", "1"))
+        self.git("fetch", "-q", "--unshallow", "origin", folder=other)
+        self.assertIn("v2 holds", ask("v2", 2))
+
+    def test_a_shallow_clone_that_holds_enough_gets_its_answer(self):
+        self.merged({"docs/how.md": "w\n"})
+        self.git("tag", "-f", "v1")
+        self.merged(self.COPY, attacked=True)
+        other = self.at("other")
+        self.git("clone", "-q", "--depth", "2", "--branch", "main", "file://" + self.repo, other, folder=self.tmp)
+        self.assertEqual(self.git("rev-parse", "--is-shallow-repository", folder=other), "true")
+        self.assertNotIn("shallow", self.release("--repo-dir", other, "--repo", "someone/thing", base="origin/main", head="HEAD", expect=0))
+
+    @unittest.skipUnless(sys.platform == "darwin", "only git on a Mac composes the names it is given")
+    def test_a_name_with_its_accent_apart(self):
+        """environment-2: committed on Linux. git on a Mac looked for it with the accent composed, so it was nowhere, and a pass
+        seemed to have attacked it from its first line."""
+        name = "src/clock/re\u0301glage.py"
+        self.git("config", "core.precomposeunicode", "false")  # as on Linux
+        self.git("checkout", "-q", "main")
+        self.commit({name: "one\ntwo\n"})
+        self.git("tag", "-f", "v1")
+        self.merged({name: "one\n2\n"})
+        self.merged({name: "1\n2\n"}, attacked=True)
+        self.release(expect=1)
+        self.git("config", "core.precomposeunicode", "true")  # as git sets it in a clone on a Mac
+        self.assertIn("needed: the clock", self.release(expect=1))
+
+    def test_a_large_new_settings_file_is_attacked_with_its_pull_request(self):
+        """inputs-4: its pass didn't answer for that file, so the release asked for one more attack."""
+        self.merged({**self.CLOCK, "src/clock/table.json": "x\n" * 99}, attacked=True)
+        self.release(expect=0)
 
     def test_an_option_that_came_out_empty(self):
         """inputs-2: $(git describe --tags) is empty in a clone without tags. Taken for no --release at all, the answer was "no
@@ -1466,6 +1737,12 @@ class RecordTest(Repo):
         name, done = self.finished(*self.attack())
         self.assertEqual((done["fix_attack"]["attacks"], done["reviews"]), (1, {"fixes": None, "final": None}))
         self.assertIn(" One attack on the fixes: none confirmed. No architect review of the final version.\n", self.run_ledger("pass-lines", name))
+
+    def test_a_review_of_one_kind_given_twice(self):
+        """contract-4: the second one's count took the first one's place without a word."""
+        for n in ("0", "3"):
+            _, done = self.finished(*self.attack(), "--review", "final=3", "--review", "fixes=1", "--review", "final=" + n, expect=2)
+            self.assertEqual((done, self.said.count(f"--review final is given twice, with 3 and with {n}")), (None, 1))
 
     def test_an_entry_from_before_says_nothing_of_either(self):
         """One that 0.1.3 wrote: it stays valid, and the lines claim no more than it does."""

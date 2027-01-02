@@ -167,6 +167,7 @@ def what_the_list_says(lines, trees):
     most, small = min([v for k, v in said if k == "most"], default=None), any(k == "size" for k, _ in said)
     if any(k in ("bad", "behind") for k, _ in said):  # the others may loosen more than they would beside that one
         folders = most = None
+    waits = any(k in ("most", "bad", "behind") for k, _ in said)  # then the release looks at a new settings file too
     base, since, head = trees
 
     def test_or_doc(f):
@@ -192,7 +193,7 @@ def what_the_list_says(lines, trees):
             if base.get(f) != new.get(f):
                 if not base.get(f) and program(f) and at_once(f):
                     out[f] = True
-                elif names(f) and (base.get(f) or program(f)):
+                elif names(f) and (base.get(f) or program(f) or waits):
                     out[f] = False
         return out
     held, was = holds(head), base
@@ -223,6 +224,9 @@ def what_the_list_says(lines, trees):
 @example(["# at once: more than 10 changed lines", "src/copy.py"], {"src/copy.py": 10}, None, [], "\n")
 @example(["# at once: more than 10 changed lines", "src/new.py"], {"src/new.py": 1}, None, [], "\n")
 @example(["# at once: more than 3 changed lines", "src/copy.py"], {"src/copy.py": 4}, {"src/copy.py": BACK}, [], "\n")
+@example(["# at once: more than 3 changed lines", "src/*.json"], {"src/new.json": 3}, {"src/new.json": 1}, [], "\n")
+@example(["# at once: new program files in src", "src/*.json"], {"src/new.json": 3}, None, [], "\n")
+@example(["# at once: new program files in src/", "src/*.json"], {"src/new.json": 3}, None, [], "\n")
 def test_what_a_list_decides_is_what_it_says(lines, change, later, own, end):
     """The command's answer, by a plain reading of the list at the base's tip. The change brings a list of its own, which counts for nothing."""
     tree = {f: f"{f} 1\n{f} 2\n" for f in OLD}

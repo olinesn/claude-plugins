@@ -320,13 +320,11 @@ class FolderCopy:
         return self.in_time(run)
 
     def read(self):
+        """What the folder holds. It makes nothing: this computer's own copy is made by the first line added to it."""
         self.refuse_git()
-        if self.own:
-            os.makedirs(os.path.join(self.path, "entries"), mode=0o700, exist_ok=True)
-        else:
-            if not os.path.isfile(self.marker()):
-                raise NotReached("the folder, or this computer's marker in it, isn't there: is the drive mounted? (add-copy "
-                               "adds a folder)")
+        if not self.own and not os.path.isfile(self.marker()):
+            raise NotReached("the folder, or this computer's marker in it, isn't there: is the drive mounted? (add-copy "
+                             "adds a folder)")
         ledger, damaged = Ledger(), []
         try:
             names = os.listdir(os.path.join(self.path, "entries"))
