@@ -363,6 +363,13 @@ def count(text):
     return name.strip(), value
 
 
+def review(text):
+    what, _, n = text.partition("=")
+    if what not in passes.REVIEWS or not re.fullmatch(r"\d{1,4}", n):
+        raise argparse.ArgumentTypeError(f"{text!r} isn't fixes=<how many findings it had>, or final=<how many>")
+    return what, int(n)
+
+
 def read_json(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -371,17 +378,33 @@ def read_json(path):
         raise Trouble(f"{path} can't be read: {type(e).__name__}: {e}") from None
 
 
-def held_files(base, commit, scope=None, since=None):
+def held_files(base, commit, scope=None, since=None, release=None):
     """What a pass answers for at a commit, looked up in this folder's checkout. The base is kept by its full name, which
     stays the same branch; a name such as HEAD~3 would be another commit later, so then the commit itself is kept. since:
-    the commit that the pass attacked from; the files that it leaves to an earlier pass are kept too (see passes.py)."""
+    the commit that the pass attacked from; the files that it leaves to an earlier pass are kept too (see passes.py).
+    release: for a pass on one area before a release, (the last release, the area)."""
     try:
         top = decide.top_of(os.getcwd())
-        held = decide.held(top, base, commit, scope)
+        held = decide.held_since(top, base, commit, *release) if release else decide.held(top, base, commit, scope)
         if since:
             was = decide.commit_of(top, since)
             began, then = (decide.states(top, c, held["files"]) for c in (decide.parted(top, decide.commit_of(top, base), was), was))
             held["left"] = {"since": since, "files": [p for p, what in held["files"].items() if then[p] == what or then[p] != began[p]]}
+        return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
+    except decide.CantTell as e:
+        raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
+
+
+def held_at_end(opening, commit, fixes, base=None):
+    """What the pass that this entry opened answers for at its final commit. fixes: as its completed entry has them; base: what
+    the pull request goes into by now."""
+    was = opening["held"]
+    base = base or was["ref"]
+    if was["scope"] != "area":
+        return held_files(base, commit, was["scope"], opening.get("since"))
+    try:
+        top = decide.top_of(os.getcwd())
+        held = decide.held_after(top, base, commit, was, opening["commit"], [f["commit"] for f in fixes])
         return dict(held, ref=decide.full_name(top, base) or decide.commit_of(top, base))
     except decide.CantTell as e:
         raise Trouble(f"not recorded: which files the pass answers for can't be told here: {e}") from None
@@ -405,13 +428,13 @@ def fix_problems(done):
     return out
 
 
-def seen_here(base):
-    """passes.check's way to look files up: in this folder's checkout. base is what the pull request goes into now, when
+def seen_here(base, folder=None):
+    """passes.check's way to look files up: in this folder's checkout, or another's. base is what the pull request goes into now, when
     that isn't what it was at the pass."""
     def seen(done, commit):
         held, from_ = done["held"], base or done["held"]["ref"]
         try:
-            top = decide.top_of(os.getcwd())
+            top = decide.top_of(folder or os.getcwd())
             commit = decide.commit_of(top, commit)
             left = decide.parted(top, decide.commit_of(top, from_), commit)
             if left == commit or decide.holds(top, left, done["attacked"]):
@@ -421,6 +444,33 @@ def seen_here(base):
         except decide.CantTell as e:
             return None, f"what its files are there can't be looked up here: {e}"
     return seen
+
+
+def own_entries():
+    """(what this computer's own copy holds, its damaged lines): a pass, and what corrects one, is never in the registry."""
+    cfg = copies.read_config()
+    own = own_copy(cfg) if cfg else None
+    try:
+        return (own.reach(), own.lost()) if own else (Ledger(), [])
+    except NotReached as e:
+        raise Trouble(f"can't tell: this computer's copy can't be read: {e}") from None
+
+
+def not_attacked(repo, top, then, now):
+    """passes.not_attacked() from what this computer knows, for decide.py's --release. CantTell when it can't say."""
+    def was(base, files):
+        try:
+            return decide.states(top, decide.commit_of(top, base), files)
+        except decide.CantTell:
+            return None
+    try:
+        known, lost = own_entries()
+    except Trouble as e:
+        raise decide.CantTell(str(e)) from None
+    gaps, said = passes.not_attacked(known, repo, then, now, was, lambda newer, older: decide.holds(top, newer, older), seen_here(None, top))
+    if lost and now and not gaps:
+        raise decide.CantTell("passes cover it, but there are damaged lines, and one could be a correction of them: " + "; ".join(lost))
+    return gaps, said
 
 
 def refuse(wrong):
@@ -517,17 +567,10 @@ def cmd_verify(a):
 
 
 def cmd_check(a):
-    """Only this computer's own copy: a pass, and what corrects one, is never in the registry."""
     repo, pr = pull(a)
     commit = full_commit(a.commit, os.getcwd())
-    cfg = copies.read_config()
-    own = own_copy(cfg) if cfg else None
-    try:
-        known = own.reach() if own else Ledger()
-    except NotReached as e:
-        raise Trouble(f"can't tell: this computer's copy can't be read: {e}") from None
+    known, lost = own_entries()
     covered, why = passes.check(known, repo, pr, commit, seen_here(a.base))
-    lost = own.lost() if own else []
     if covered and not lost:
         print("covered: " + why[0])
         return 0
@@ -637,7 +680,10 @@ def cmd_pass_open(a):
     since = full_commit(a.since, os.getcwd()) if a.since else None
     if since and not a.base:
         raise Trouble("--since needs --base: without it, nothing says which files the pass answers for and didn't attack")
-    held = held_files(a.base, commit, since=since) if a.base else None
+    if a.release and (since or not a.base or not a.area):
+        raise Trouble("--release needs --base and --area, one that `decide.py --release` names, and doesn't go with --since: to attack "
+                      "only what came after an earlier pass on the area, give that pass's final commit as --release")
+    held = held_files(a.base, commit, since=since, release=(a.release, a.area) if a.release else None) if a.base else None
     if not held:
         say("no --base given, so this pass will cover its final commit and no other")
     elif not held["files"]:
@@ -646,7 +692,7 @@ def cmd_pass_open(a):
     for text in a.attacker:
         lens, _, model = text.partition(":")
         attackers.append({"lens": lens.strip(), **({"model": model.strip()} if model.strip() else {})})
-    fields = {"repo": repo, "pr": pr, "commit": commit, "area": a.area, "size": a.size, "held": held, "since": since,
+    fields = {"repo": repo, "pr": pr, "commit": commit, "area": a.area, "size": a.size, "held": held, "since": since, "release": a.release,
               "attackers": attackers, "findings": findings, "cost_usd": a.cost,
               "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}
 
@@ -676,13 +722,14 @@ def cmd_pass_complete(a):
     final = full_commit(a.final, os.getcwd())
     fixes = [{"finding": f, "commit": full_commit(c, os.getcwd())} for f, c in a.fix or []]
     planted = {k: v for k, v in (("first", a.first), ("after", a.after), ("fresh", a.fresh)) if v}
-    second = None
-    if a.fix_attack:
-        given = read_json(a.fix_attack)
-        second = given.get("findings") if isinstance(given, dict) else given
-        if not isinstance(second, list):
-            raise Trouble(f"{a.fix_attack} should hold a list of findings: an empty list, [], when the attack found nothing")
-        second = without_folder(second, a.evidence or [])
+    second = []
+    for path in a.fix_attack or []:
+        given = read_json(path)
+        given = given.get("findings") if isinstance(given, dict) else given
+        if not isinstance(given, list):
+            raise Trouble(f"{path} should hold a list of findings: an empty list, [], when the attack found nothing")
+        second += without_folder(given, a.evidence or [])
+    second = second if a.fix_attack else None
 
     def make(everything, writer, taken):
         found = everything.get(a.id)
@@ -699,8 +746,8 @@ def cmd_pass_complete(a):
             "pass": everything.root(a.id), "repo": opening["repo"], "pr": opening["pr"], "area": opening.get("area"),
             "attacked": opening["commit"], "commit": final, "fixes": fixes, "planted": planted, "cost_usd": a.cost,
             "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
-            "held": held_files(a.base or was["ref"], final, was["scope"], opening.get("since")) if was else None,
-            "fix_attack": None if second is None else {"findings": second}})
+            "held": held_at_end(opening, final, fixes, a.base) if was else None, "reviews": {**dict.fromkeys(passes.REVIEWS), **dict(a.review or [])},
+            "fix_attack": None if second is None else {"findings": second, "attacks": len(a.fix_attack)}})
         refuse([w for o in openings for w in passes.opening_problems(o) or passes.completion_problems(entry, o)] or fix_problems(entry))
         entry = sealed(dict(entry, follow_up=passes.follow_ups(opening, fixes, second), counts=passes.completion_counts(entry)))
         already = same(everything, entry)
@@ -779,12 +826,20 @@ def cmd_correct(a):
             # it keeps the day of what it describes; "recorded" is when it was put right
             said.update(at=said.get("at") or stamp(now()), recorded=stamp(now()), corrects=a.id, note=a.note,
                         evidence={"none": f"see the entry it corrects, {a.id}"})
-            moved = said.get("commit") != wrong.get("commit") or said.get("since") != wrong.get("since")
+            moved = any(said.get(k) != wrong.get(k) for k in ("commit", "since", *(("fixes",) if passes.for_release(wrong) else ())))
             if passes.held_files(wrong) is not None and "held" not in change and moved:
                 held = wrong["held"]  # they were looked up at the commit that was wrong
-                since = said.get("since") if wrong.get("kind") == passes.OPENED else (held.get("left") or {}).get("since")
-                said["held"] = held_files(held["ref"], full_commit(str(said.get("commit")), os.getcwd()), held["scope"],
-                                          full_commit(str(since), os.getcwd()) if since else None)
+                at, since = full_commit(str(said.get("commit")), os.getcwd()), said.get("since")
+                if wrong.get("kind") == passes.COMPLETED:
+                    openings = passes.standing_openings(everything, said["pass"]) if said.get("pass") in everything else []
+                    refuse([] if openings else ["its pass isn't on record"])
+                    fixes = said.get("fixes") or []
+                    refuse([] if isinstance(fixes, list) and all(isinstance(f, dict) and isinstance(f.get("commit"), str) for f in fixes)
+                           else ["fixes should be a list, each with its finding and the full id of the commit that fixed it"])
+                    said["held"] = held_at_end(openings[-1], at, fixes, held["ref"])
+                else:
+                    said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
+                                              (held["base"], held["area"]) if held["scope"] == "area" else None)
             entry = new(writer, change.get("plugin", wrong["plugin"]), wrong["kind"], **said)
         if wrong.get("kind") == passes.OPENED and not a.void:
             refuse(passes.opening_problems(entry))
@@ -903,8 +958,8 @@ def parser():
     command("verify", cmd_verify, "say which copy lacks which entries or files", network=False).add_argument("--json", action="store_true")
     c = command("check", cmd_check, "whether a completed pass covers a commit", network=False)
     pr_options(c, True)
-    c.add_argument("--commit", required=True)
-    c.add_argument("--base", help="what the pull request goes into now, such as origin/main, when that has changed since the pass")
+    c.add_argument("--commit", type=decide.given, required=True)
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into now, such as origin/main, when that has changed since the pass")
     c = command("find", cmd_find, "look entries up", network=False)
     pr_options(c, False)
     c.add_argument("--plugin", action="append", choices=importer.PLUGINS)
@@ -916,25 +971,30 @@ def parser():
     c.add_argument("--json", action="store_true", help="the whole entries, one a line")
     c = command("pass-open", cmd_pass_open, "record a pass whose attack is back")
     pr_options(c, True)
-    c.add_argument("--commit", required=True, help="the commit that was attacked")
+    c.add_argument("--commit", type=decide.given, required=True, help="the commit that was attacked")
     c.add_argument("--size", required=True, choices=passes.SIZES)
     c.add_argument("--attacker", action="append", required=True, metavar="LENS[:MODEL]")
     c.add_argument("--findings", required=True, help="redteam's verified.json, or a list like it: id, severity, verdict")
     c.add_argument("--area", help="what was attacked, in words")
-    c.add_argument("--base", help="what the pull request goes into, such as origin/main: with it, the entry keeps which files the "
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into, such as origin/main: with it, the entry keeps which files the "
                    "pass answers for, and later commits at which they are the same are covered. Run it in the checkout")
-    c.add_argument("--since", metavar="COMMIT", help="for a change made after a pass: a commit that pass covers. This one attacked only "
+    c.add_argument("--since", type=decide.given, metavar="COMMIT", help="for a change made after a pass: a commit that pass covers. This one attacked only "
                    "what came after it")
+    c.add_argument("--release", type=decide.given, metavar="TAG", help="for a pass on one area before a release, which --area names: the last release. It "
+                   "attacked what changed in the area's listed files since then")
     cost(c)
     c = command("pass-complete", cmd_pass_complete, "record that a pass is done")
     c.add_argument("id", help="the pass's id, from pass-open")
-    c.add_argument("--final", required=True, help="the commit the pass ends at")
+    c.add_argument("--final", type=decide.given, required=True, help="the commit the pass ends at")
     c.add_argument("--fix", action="append", type=fix, metavar="FINDING=COMMIT")
     c.add_argument("--first", type=score, required=True, metavar="CAUGHT/PLANTED", help="the first batch's score")
     c.add_argument("--after", type=score, metavar="CAUGHT/PLANTED", help="the same batch, after new tests")
     c.add_argument("--fresh", type=score, required=True, metavar="CAUGHT/PLANTED", help="the fresh batch's first score")
-    c.add_argument("--fix-attack", metavar="FILE", help="what the attack on the pass's own fixes found: a list like pass-open's --findings")
-    c.add_argument("--base", help="what the pull request goes into, when that has changed since pass-open")
+    c.add_argument("--fix-attack", action="append", metavar="FILE", help="what an attack on the pass's own fixes found: a list like "
+                   "pass-open's --findings (repeat it when there were two)")
+    c.add_argument("--review", action="append", type=review, metavar="fixes|final=FINDINGS", help="an architect's quick review that ran, of the "
+                   "fixes or of the final version, and how many findings it had")
+    c.add_argument("--base", type=decide.given, help="what the pull request goes into, when that has changed since pass-open")
     cost(c)
     command("pass-lines", cmd_pass_lines, "a completed pass's two lines for the pull request's \"Checks run\"", network=False).add_argument(
         "id", help="the pass's id, from pass-open")

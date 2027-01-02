@@ -45,7 +45,7 @@ def test_a_pattern_matches_what_it_says(pattern, path):
        st.booleans(), st.sampled_from(["", " ", "\t"]), st.sampled_from(["", "  # why", "\t# a # b"]))
 def test_a_list_reads_the_same_however_an_editor_saved_it(lines, end, mark, before, after):
     data = ("\ufeff" if mark else "") + "".join(before + line + (after if line.strip() else "") + end for line in lines)
-    assert decide.patterns_in(data.encode("utf-8"), "x") == [line for line in lines if line.strip() and not line.startswith("#")]
+    assert decide.list_in(data.encode("utf-8"), "x").patterns == [line for line in lines if line.strip() and not line.startswith("#")]
 
 
 NAMES = st.lists(st.sampled_from(["a", "b", " ", "#", "ü", "日", "*", "[", "/", ".", "\\", "\u2028", "\x0c"]), min_size=1, max_size=6).map("".join).filter(
@@ -55,7 +55,7 @@ NAMES = st.lists(st.sampled_from(["a", "b", " ", "#", "ü", "日", "*", "[", "/"
 @given(st.lists(NAMES, max_size=5), st.sampled_from(["\n", "\r\n", "\r"]), st.booleans())
 def test_a_list_holds_the_names_written_in_it(names, end, last):
     """A "#" inside a name is part of it: cut there, the file would be off the list without a word."""
-    assert decide.patterns_in((end.join(names) + (end if last else "")).encode("utf-8"), "x") == names
+    assert decide.list_in((end.join(names) + (end if last else "")).encode("utf-8"), "x").patterns == names
 
 
 FOLDERS = st.lists(st.sampled_from(["src", "clock", ".github", "vendor", "third_party", "tests", "test", "docs", "doc", "e2e", "testdata", "latest", "attest", "my docs", "testing"]), max_size=3)

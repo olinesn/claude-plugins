@@ -90,6 +90,8 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
       - name: conductor pass properties
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_pass_properties.py
+      - name: conductor release properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_release_properties.py
       - name: redteam ready check
         run: python plugins/redteam/skills/attack/scripts/test_ready_check.py
       - name: redteam claims
@@ -161,6 +163,8 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
       - name: conductor pass properties
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_pass_properties.py
+      - name: conductor release properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_release_properties.py
       - name: redteam ready check
         run: python plugins/redteam/skills/attack/scripts/test_ready_check.py
       - name: redteam claims
@@ -205,3 +209,5 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_properties.py
       - name: conductor pass properties
         run: python -m pytest -q -p no:cacheprovider tests/test_conductor_pass_properties.py
+      - name: conductor release properties
+        run: python -m pytest -q -p no:cacheprovider tests/test_conductor_release_properties.py
