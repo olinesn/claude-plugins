@@ -896,6 +896,18 @@ class StagesTest(Staged):
                 self.assertEqual((d["by_list"], d["by_new_file"]), (["src/copy.py"], ["tools/new.py"]))
                 self.assertEqual(sum("line counts until it" in n for n in d["notes"]), 1, d["notes"])
 
+    def test_a_file_with_such_a_name_stays_on_the_list(self):
+        """The last review: once a line needed no "#" to be taken for a mistyped "at once" line, these were dropped."""
+        for name in ("at_once.py", "atonce.py", "at-once/a.py", "at once.py", "src/at_once.py"):
+            with self.subTest(name=name):
+                self.list(f"# at once: more than 10 changed lines\n{name}\n")
+                self.git("checkout", "-q", "main")
+                self.commit({name: "x\n"})
+                self.git("checkout", "-q", "-B", "work")
+                self.commit({name: "y\n"})
+                d = self.decide(expect="at the release")
+                self.assertEqual((d["by_list"], [n for n in d["notes"] if "once" in n]), ([name], []))
+
     def test_a_setting_however_it_is_spaced_and_its_folder_however_it_is_written(self):
         """inputs-3: with a slash too many, git found the folder and no path ever started with it."""
         for folder in ("src/", "./src/", "/src/", "src//", "src/./", "src/clock/../"):
@@ -1267,6 +1279,25 @@ class ReleaseTest(Staged):
                 if cut == "version":  # main is ahead by then; this is about the release's branch as it is
                     self.git("branch", "-f", "main", "main~1")
                 self.assertEqual("tools/b.py" in self.release(expect=code, head="HEAD"), code == 1)
+
+    def test_a_merge_that_takes_the_other_sides_older_version(self):
+        """The last review: the file is as it is in main, which never changed it, so no commit since the attack did, and it was
+        still covered."""
+        for named in (False, True):
+            with self.subTest(named=named):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", "v1")
+                self.merged({"src/copy.py": f"main's small change {named}\n"})
+                self.git("checkout", "-q", "-B", "version", "main")
+                self.commit({"src/copy.py": "and more on top\n"})
+                name = self.opened("--pr", "9", "--base", "main", "--release", "v1", "--area", "the Copy")
+                self.merged({"docs/how.md": f"x {named}\n"})
+                self.git("checkout", "-q", "version")
+                self.git("merge", "-q", "--no-commit", "--no-ff", "main")
+                self.git("checkout", "-q", "main", "--", "src/copy.py")
+                merge = self.commit({})
+                self.completed(name, fixes=[merge] if named else [])
+                self.assertIn("needed: the Copy", self.release(expect=1, head="HEAD"))
 
     def test_what_was_changed_and_put_back_since_the_attack_is_what_was_attacked(self):
         """fixes-lifecycle-3."""

@@ -130,7 +130,7 @@ LINES = {
     "# at once: new program files in src": ("bad", None), "# at once: new program files outside src/": ("bad", None), "# at once: more than 1,000 changed lines": ("bad", None),
     "# at once: more than -3 changed lines": ("bad", None), "# at once: more than 60 changed lines in src/": ("bad", None), "# at once: at most 60 changed lines": ("bad", None),
     "# size: smal": ("bad size", None), "# at-once: more than 60 changed lines": ("bad", None), "# new program files in src/": ("bad", None),
-    "lib/x.py  # at once: new program files in lib/": ("behind", "lib/x.py"), "at once: new program files in lib/": ("bad", None), "# at once: nothing": ("bad", None), "# at once: more than 3.5 changed lines": ("bad", None),
+    "lib/x.py  # at once: new program files in lib/": ("behind", "lib/x.py"), "at once: new program files in lib/": ("bad", None), "at_once.py": ("file", "at_once.py"), "# at once: nothing": ("bad", None), "# at once: more than 3.5 changed lines": ("bad", None),
     "# what is attacked at once: nothing": None, "# # size: small": None, "src/copy.py#x": ("file", "src/copy.py#x"), "": None, "   ": None,
 }
 KINDS = {k: [x for x, v in LINES.items() if (v or ["none"])[0].split()[0].replace("behind", "bad") == k]
@@ -241,7 +241,7 @@ def test_what_a_list_decides_is_what_it_says(lines, change, later, own, end):
     assert (d["pass"], d["size"], [a.casefold() for a in d["areas"]]) == (want, size, areas) and d["lines"] == (n if want == "needed" or areas else d["lines"])
     assert (d["by_list"], d["by_new_file"]) == (sorted(f for f in held if not held[f]), sorted(f for f in held if held[f]))
     kinds = [(LINES[x] or [None])[0] for x in lines]
-    assert sum("can't be read" in x or "behind a pattern" in x for x in d["notes"]) == sum(k in ("bad", "behind", "bad size") for k in kinds)
+    assert sum("can't be read" in x or "isn't a comment of its own" in x for x in d["notes"]) == sum(k in ("bad", "behind", "bad size") for k in kinds)
     assert any("holds no file" in x for x in d["notes"]) == (("folder", None) in [LINES[x] for x in lines] and not {"bad", "behind"} & {*kinds})
     if areas:
         assert "Attack left for the release: " + "; ".join(d["areas"]) in decide.told(d)[0].splitlines()

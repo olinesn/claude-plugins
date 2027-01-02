@@ -183,7 +183,9 @@ def states(top, commit, paths):
 # ---------------------------------------------------------------- the list
 
 SETTING = re.compile(r"# ?(at once|size|area) ?: ?(.*)\Z", re.I)
-MEANT = re.compile(r"(?:.*#)?\W*at[\W_]*once\b|.*\b(?:new program files?|changed lines?)\b", re.I)  # an "at once" line, written in any other way
+# an "at once" line written in any other way: as a comment, and where its "#" is missing or behind something else
+MEANT = re.compile(r"#\W*at[\W_]*once\b|#.*\b(?:new program files?|changed lines?)\b", re.I)
+BARE = re.compile(r"(?:.*#)?\W*at[\s_-]*once\s*:|.*\b(?:new program files? in|more than \d+ changed lines?)\b", re.I)
 FOLDER = re.compile(r"new program files in (\S.*)/\Z", re.I)
 LINES = re.compile(r"more than (\d{1,9}) changed lines\Z", re.I)
 
@@ -204,8 +206,7 @@ def list_in(data, name):
     for line in re.split(r"\r\n|\r|\n", text):
         comment = " ".join(line.split())
         said = SETTING.match(comment)
-        line = re.sub(r"(^|\s)#.*", "", line).strip()
-        if said or MEANT.match(comment) and (not line or MEANT.match(line)):
+        if said or MEANT.match(comment):
             what, value = (said.group(1).lower(), said.group(2)) if said else ("at once", "")
             folder, lines = FOLDER.match(value), LINES.match(value)
             folder = folder_in(folder.group(1)) if folder else None
@@ -223,9 +224,10 @@ def list_in(data, name):
                 unread = True
                 notes.append(f"the list's line \"{comment}\" can't be read, so no \"at once\" line counts until it can")
             continue
-        if MEANT.match(comment):
+        line, note = re.sub(r"(^|\s)#.*", "", line).strip(), re.search(r"\s(#.*)", comment)
+        if BARE.match(line) or note and MEANT.match(note.group(1)):  # it stays a pattern: a file may be called at_once.py
             unread = True
-            notes.append(f"the list's line \"{comment}\" has an \"at once\" line behind a pattern: no such line counts until it has a line of its own")
+            notes.append(f"the list's line \"{comment}\" looks like an \"at once\" line that isn't a comment of its own: no such line counts until it is")
         if line:
             patterns.append(re.sub(r"\A\.?/", "", line))
             areas.append(area)
@@ -343,17 +345,27 @@ def held_since(folder, base, head, start, area):
 
 
 def changed_since(top, attacked, head, fixes):
-    """(the files that these commits, a pass's fixes, changed between the attack and head; those that any other commit did).
-    A merge changes what is in it as in none of its parents. One that is given as a fix stands for what it brought that was
-    made on top of the attacked commit, such as a helper's branch; what it brought from anywhere else is no fix."""
+    """(the files that these commits, a pass's fixes, changed between the attack and head; those that anything else did, in
+    part or in whole). Each step along head's own line of commits is held against the one before it. What a merge changed there
+    is a fix only when nothing but fixes, among the commits that it brought, changed it; a merge that is given as a fix stands
+    for those of them that were made on top of the attacked commit, such as a helper's branch, and for what is in it as in
+    none of its parents. So main's older version of a file, taken in a merge, is no fix either, though no commit changed it."""
+    def changed(older, newer):
+        return {f.path for f in changed_files(top, older, newer)}
     fixed, others = set(), set()
-    mine = {c for m in fixes for c in git(top, "rev-list", m, "^" + m + "^1").decode("ascii").split() if holds(top, c, attacked)}
-    for row in git(top, "rev-list", "--parents", head, "^" + attacked).decode("ascii").splitlines():
+    for row in git(top, "rev-list", "--first-parent", "--parents", head, "^" + attacked).decode("ascii").splitlines():
         commit, *parents = row.split()
-        files = [{f.path for f in changed_files(top, p, commit)} for p in parents]
-        if not files:
+        if not parents:
             raise CantTell(f"{commit[:12]} has no commit before it here: is this a shallow clone?")
-        (fixed if commit in fixes or commit in mine else others).update(set.intersection(*files))
+        own = commit in fixes
+        mine = set.intersection(*(changed(p, commit) for p in parents)) if own else set()
+        brought = {}  # path -> whether nothing but fixes changed it
+        for c in git(top, "rev-list", commit, "^" + parents[0]).decode("ascii").split()[1:] if len(parents) > 1 else []:
+            fix = c in fixes or own and holds(top, c, attacked)
+            for p in changed(commit_of(top, c + "^1"), c):
+                brought[p] = brought.get(p, True) and fix
+        for p in changed(parents[0], commit):
+            (fixed if brought.get(p, p in mine) else others).add(p)
     return fixed, others
 
 
