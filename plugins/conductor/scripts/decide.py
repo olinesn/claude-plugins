@@ -183,7 +183,7 @@ def states(top, commit, paths):
 # ---------------------------------------------------------------- the list
 
 SETTING = re.compile(r"# ?(at once|size|area) ?: ?(.*)\Z", re.I)
-MEANT = re.compile(r"#\W*at[\W_]*once\b|#.*\b(?:new program files?|changed lines?)\b", re.I)  # an "at once" line, written in any other way
+MEANT = re.compile(r"(?:.*#)?\W*at[\W_]*once\b|.*\b(?:new program files?|changed lines?)\b", re.I)  # an "at once" line, written in any other way
 FOLDER = re.compile(r"new program files in (\S.*)/\Z", re.I)
 LINES = re.compile(r"more than (\d{1,9}) changed lines\Z", re.I)
 
@@ -204,7 +204,8 @@ def list_in(data, name):
     for line in re.split(r"\r\n|\r|\n", text):
         comment = " ".join(line.split())
         said = SETTING.match(comment)
-        if said or MEANT.match(comment):
+        line = re.sub(r"(^|\s)#.*", "", line).strip()
+        if said or MEANT.match(comment) and (not line or MEANT.match(line)):
             what, value = (said.group(1).lower(), said.group(2)) if said else ("at once", "")
             folder, lines = FOLDER.match(value), LINES.match(value)
             folder = folder_in(folder.group(1)) if folder else None
@@ -222,8 +223,7 @@ def list_in(data, name):
                 unread = True
                 notes.append(f"the list's line \"{comment}\" can't be read, so no \"at once\" line counts until it can")
             continue
-        line, note = re.sub(r"(^|\s)#.*", "", line).strip(), re.search(r"\s(#.*)", comment)
-        if note and MEANT.match(note.group(1)):
+        if MEANT.match(comment):
             unread = True
             notes.append(f"the list's line \"{comment}\" has an \"at once\" line behind a pattern: no such line counts until it has a line of its own")
         if line:
@@ -342,18 +342,34 @@ def held_since(folder, base, head, start, area):
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
+def changed_since(top, attacked, head, fixes):
+    """(the files that these commits, a pass's fixes, changed between the attack and head; those that any other commit did).
+    A merge changes what is in it as in none of its parents. One that is given as a fix stands for what it brought that was
+    made on top of the attacked commit, such as a helper's branch; what it brought from anywhere else is no fix."""
+    fixed, others = set(), set()
+    mine = {c for m in fixes for c in git(top, "rev-list", m, "^" + m + "^1").decode("ascii").split() if holds(top, c, attacked)}
+    for row in git(top, "rev-list", "--parents", head, "^" + attacked).decode("ascii").splitlines():
+        commit, *parents = row.split()
+        files = [{f.path for f in changed_files(top, p, commit)} for p in parents]
+        if not files:
+            raise CantTell(f"{commit[:12]} has no commit before it here: is this a shallow clone?")
+        (fixed if commit in fixes or commit in mine else others).update(set.intersection(*files))
+    return fixed, others
+
+
 def held_after(folder, base, head, held, attacked, fixes):
     """The files that a pass on one area (held, its opening's) answers for once it ends at head: those it attacked and those
-    that its fixes, these commits, changed, each as it is there. Not one that any other commit since the attack touched, a merge
-    included: what that file is now, nobody attacked. The area may have another name by then, and a fix may have taken its
+    that its fixes, these commits, changed, each as it is there. Not one that any other commit since the attack changed, however
+    it came: what that file is now, nobody attacked. The area may have another name by then, and a fix may have taken its
     whole change back."""
     top = top_of(folder)
     head, attacked, listing = commit_of(top, head), commit_of(top, attacked), list_at(top, commit_of(top, base)) or NO_LIST
-    fixes, fixed, others = {commit_of(top, c) for c in fixes}, set(), set()
-    for commit in git(top, "rev-list", "--first-parent", head, "^" + attacked).decode("ascii").split():
-        (fixed if commit in fixes else others).update(f.path for f in changed_files(top, commit_of(top, commit + "^1"), commit))
-    fixed = {p for p in fixed if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
-    return dict(held, files=dict(sorted(states(top, head, ({*held["files"]} | fixed) - others).items())))
+    fixed, others = changed_since(top, attacked, head, {commit_of(top, c) for c in fixes})
+    mine = {p for p in fixed if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
+    now, then, was = states(top, head, {*held["files"]} | mine), states(top, attacked, mine), states(top, held["base"], mine)
+    return dict(held, files={p: what for p, what in sorted(now.items())
+                             if (p in held["files"] or then[p] == was[p])  # else it was listed since: the attack left its change out
+                             and (p not in others or p not in fixed and what == held["files"][p])})  # changed, and put back since
 
 
 # ---------------------------------------------------------------- the reasons instead of a pass

@@ -130,7 +130,7 @@ LINES = {
     "# at once: new program files in src": ("bad", None), "# at once: new program files outside src/": ("bad", None), "# at once: more than 1,000 changed lines": ("bad", None),
     "# at once: more than -3 changed lines": ("bad", None), "# at once: more than 60 changed lines in src/": ("bad", None), "# at once: at most 60 changed lines": ("bad", None),
     "# size: smal": ("bad size", None), "# at-once: more than 60 changed lines": ("bad", None), "# new program files in src/": ("bad", None),
-    "lib/x.py  # at once: new program files in lib/": ("behind", "lib/x.py"), "# at once: nothing": ("bad", None), "# at once: more than 3.5 changed lines": ("bad", None),
+    "lib/x.py  # at once: new program files in lib/": ("behind", "lib/x.py"), "at once: new program files in lib/": ("bad", None), "# at once: nothing": ("bad", None), "# at once: more than 3.5 changed lines": ("bad", None),
     "# what is attacked at once: nothing": None, "# # size: small": None, "src/copy.py#x": ("file", "src/copy.py#x"), "": None, "   ": None,
 }
 KINDS = {k: [x for x, v in LINES.items() if (v or ["none"])[0].split()[0].replace("behind", "bad") == k]
