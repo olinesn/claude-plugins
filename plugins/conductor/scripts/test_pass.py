@@ -1089,6 +1089,13 @@ class ReleaseTest(Staged):
         said = self.release("--repo-dir", other, "--repo", "someone/thing", expect=1)
         self.assertIn("on #7 isn't counted: what its files were where its change began can't be looked up here", said)
 
+    def test_a_small_change_before_two_passes_that_follow_each_other_is_a_gap(self):
+        """The second begins where the first ended, and the first didn't begin at the release."""
+        self.merged({"src/copy.py": "a\n"})
+        for n, text in enumerate(("b\n", "c\n"), 7):
+            self.merged({"src/copy.py": text}, attacked=True, pr=str(n))
+        self.release(expect=1)
+
     def test_two_changes_merged_side_by_side_are_a_gap(self):
         """Each had its pass; what they became together had none."""
         self.git("checkout", "-q", "-b", "other", "main")
