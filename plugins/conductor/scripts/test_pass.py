@@ -975,13 +975,13 @@ class ReleaseTest(Staged):
         return self.run_ledger("pass-open", "--commit", "HEAD", "--size", "small", "--attacker", "all:opus", "--findings", self.write("found.json", "[]"),
                                "--offline", *more, expect=expect).strip()
 
-    def completed(self, name, *more, fixes=()):
+    def completed(self, name, *more, fixes=(), expect=0):
         """fixes: the commits that mended a fault, each given to the one it mended."""
         if fixes:
             found = [dict(FAULT, id=f"all-{n}") for n in range(len(fixes))]
             name = self.run_ledger("correct", name, "--set-file", self.write("c.json", json.dumps({"findings": found})), "--note", "n", "--offline").strip()
             more = (*more, "--fix-attack", self.write("none.json", "[]"), *(x for n, c in enumerate(fixes) for x in ("--fix", f"all-{n}={c}")))
-        return self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", *more).strip()
+        return self.run_ledger("pass-complete", name, "--final", "HEAD", "--first", "7/10", "--fresh", "6/10", "--offline", *more, expect=expect).strip()
 
     def area_opened(self, area, last="v1"):
         """A pass opened on an area, on the pull request that makes the release."""
@@ -1248,77 +1248,80 @@ class ReleaseTest(Staged):
                 self.completed(name)
                 self.assertIn("needed: the Copy", self.release(expect=1, head="HEAD"))
 
-    def test_a_fix_made_in_the_merge_that_brought_main_in(self):
-        """fixes-contract-1: a fix was compared with its first parent alone, so all that the merge brought counted as the fix's."""
-        for fix in ({}, {"tools/a.py": "mended\n"}):  # a merge that is no fix at all, and one with the fix in it
-            with self.subTest(fix=fix):
-                self.git("checkout", "-q", "main")
-                self.git("reset", "-q", "--hard", "v1")
-                self.merged({**self.CLOCK, "tools/a.py": "x\n"})
-                name = self.area_opened("the clock")
-                self.merged({"tools/b.py": f"main's own {len(fix)}\n"})
-                self.git("checkout", "-q", "version")
-                self.git("merge", "-q", "--no-commit", "--no-ff", "main")
-                self.completed(name, fixes=[self.commit(fix)])
-                # a fix in a merge can't be told from what the merge brought, so it is a gap too
-                gaps = "tools/a.py, tools/b.py" if fix else "tools/b.py"
-                self.assertIn(f"the rest is covered; not attacked, or not all of it: {gaps}\n", self.release(expect=1, head="HEAD"))
+    def test_a_merge_is_never_a_fix(self):
+        """fixes-contract-1 and the last reviews: whichever of its changes it stood for, there was a history in which somebody's
+        unattacked change was one of them. This is the last of those: a helper pulls the pull request's branch into its own."""
+        self.merged({**self.COPY, "tools/a.py": "x\n"})
+        name = self.area_opened("the Copy")
+        self.git("checkout", "-q", "-b", "helper")
+        self.commit({"tools/a.py": "mended\n"})
+        self.git("checkout", "-q", "version")
+        self.commit({"src/copy.py": "an edit that nobody attacked\n"})
+        self.git("checkout", "-q", "helper")
+        self.git("merge", "-q", "--no-ff", "version", "-m", "m")
+        self.git("checkout", "-q", "version")
+        self.git("merge", "-q", "--ff-only", "helper")
+        self.completed(name, fixes=[self.git("rev-parse", "HEAD")], expect=2)
+        self.assertIn("is a merge, so which of its changes are the fix can't be told", self.said)
+        self.release(expect=1, head="HEAD")
 
     def test_a_fix_made_on_a_branch_of_its_own(self):
-        """By a helper, and merged: named by its own commit or by the merge. Cut from a newer main, it brings main's change too."""
-        for cut, named, code in (("version", "fix", 0), ("version", "merge", 0), ("main", "fix", 1), ("main", "merge", 1)):
-            with self.subTest(cut=cut, named=named):
+        """By a helper, and merged: cut from a newer main, its branch brings main's change too."""
+        for cut, gaps in (("version", []), ("main", ["tools/b.py"])):
+            with self.subTest(cut=cut):
                 self.git("checkout", "-q", "main")
                 self.git("reset", "-q", "--hard", "v1")
-                self.merged({"tools/a.py": f"{cut} {named}\n"})
+                self.merged({"tools/a.py": f"{cut}\n"})
                 name = self.area_opened("the clock")
                 self.merged({"tools/b.py": "main's own\n"})
                 self.git("checkout", "-q", "-B", "helper", cut)
-                commits = {"fix": self.commit({"tools/a.py": f"mended {cut} {named}\n"})}
+                fix = self.commit({"tools/a.py": f"mended {cut}\n"})
                 self.git("checkout", "-q", "version")
                 self.git("merge", "-q", "--no-ff", "helper", "-m", "m")
-                commits["merge"] = self.git("rev-parse", "HEAD")
-                self.completed(name, fixes=[commits[named]])
+                self.completed(name, fixes=[fix])
                 if cut == "version":  # main is ahead by then; this is about the release's branch as it is
                     self.git("branch", "-f", "main", "main~1")
-                [clock] = json.loads(self.release("--json", expect=code, head="HEAD"))["areas"]
-                # named by the merge, a fix that was made on another commit than the attacked one is none
-                self.assertEqual(clock["not_attacked"], {("main", "fix"): ["tools/b.py"], ("main", "merge"): ["tools/a.py", "tools/b.py"]}.get((cut, named), []))
+                [clock] = json.loads(self.release("--json", expect=1 if gaps else 0, head="HEAD"))["areas"]
+                self.assertEqual(clock["not_attacked"], gaps)
+
+    def test_a_merge_that_drops_one_of_two_fixes(self):
+        """Each made on its own branch: with one side taken whole, the other one's fault is back."""
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        self.git("checkout", "-q", "-b", "helper")
+        theirs = self.commit({"src/copy.py": "mended in one way\n"})
+        self.git("checkout", "-q", "version")
+        ours = self.commit({"src/copy.py": "mended in another\n"})
+        self.git("merge", "-q", "-s", "ours", "helper", "-m", "m")
+        self.completed(name, fixes=[ours, theirs])
+        self.release(expect=1, head="HEAD")
 
     def test_a_merge_that_takes_the_other_sides_older_version(self):
         """The last review: the file is as it is in main, which never changed it, so no commit since the attack did, and it was
         still covered."""
-        for named in (False, True):
-            with self.subTest(named=named):
-                self.git("checkout", "-q", "main")
-                self.git("reset", "-q", "--hard", "v1")
-                self.merged({"src/copy.py": f"main's small change {named}\n"})
-                self.git("checkout", "-q", "-B", "version", "main")
-                self.commit({"src/copy.py": "and more on top\n"})
-                name = self.opened("--pr", "9", "--base", "main", "--release", "v1", "--area", "the Copy")
-                self.merged({"docs/how.md": f"x {named}\n"})
-                self.git("checkout", "-q", "version")
-                self.git("merge", "-q", "--no-commit", "--no-ff", "main")
-                self.git("checkout", "-q", "main", "--", "src/copy.py")
-                merge = self.commit({})
-                self.completed(name, fixes=[merge] if named else [])
-                self.assertIn("needed: the Copy", self.release(expect=1, head="HEAD"))
+        self.merged({"src/copy.py": "main's small change\n"})
+        self.git("checkout", "-q", "-B", "version", "main")
+        self.commit({"src/copy.py": "and more on top\n"})
+        name = self.opened("--pr", "9", "--base", "main", "--release", "v1", "--area", "the Copy")
+        self.merged({"docs/how.md": "x\n"})
+        self.git("checkout", "-q", "version")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.git("checkout", "-q", "main", "--", "src/copy.py")
+        self.commit({})
+        self.completed(name)
+        self.assertIn("needed: the Copy", self.release(expect=1, head="HEAD"))
 
     def test_an_edit_in_the_merge_of_a_fix(self):
         """The third review: the merge brought nothing but a fix, and what somebody added in the merge itself was covered with it."""
-        for named in ("fix", "merge"):
-            with self.subTest(named=named):
-                self.git("checkout", "-q", "main")
-                self.git("reset", "-q", "--hard", "v1")
-                self.merged({"src/copy.py": f"waits {named}\n"})
-                name = self.area_opened("the Copy")
-                self.git("checkout", "-q", "-B", "helper")
-                commits = {"fix": self.commit({"src/copy.py": "mended\n"})}
-                self.git("checkout", "-q", "version")
-                self.git("merge", "-q", "--no-commit", "--no-ff", "helper")
-                commits["merge"] = self.commit({"src/copy.py": "mended, and more\n"})
-                self.completed(name, fixes=[commits[named]])
-                self.release(expect=1, head="HEAD")
+        self.merged(self.COPY)
+        name = self.area_opened("the Copy")
+        self.git("checkout", "-q", "-b", "helper")
+        fix = self.commit({"src/copy.py": "mended\n"})
+        self.git("checkout", "-q", "version")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "helper")
+        self.commit({"src/copy.py": "mended, and more\n"})
+        self.completed(name, fixes=[fix])
+        self.release(expect=1, head="HEAD")
 
     def test_main_merges_the_release_and_keeps_its_own_version(self):
         """The third review: a merge the other way round."""

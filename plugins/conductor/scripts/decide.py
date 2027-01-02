@@ -344,43 +344,43 @@ def held_since(folder, base, head, start, area):
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
-def steps_of(top, attacked, fixes):
-    """path -> what these commits, a pass's fixes, made of it: {what it was before one: what it was after}. A merge is none, since
-    what it changed isn't its own; one that is given as a fix stands for the commits it brought that were made on top of the
-    attacked one, such as a helper's branch."""
+def is_merge(top, commit):
+    return len(git(top, "rev-list", "--parents", "-1", commit).split()) > 2
+
+
+def steps_of(top, fixes):
+    """path -> what these commits, a pass's fixes, made of it: {what it was before one: what it was after}."""
     out = {}
     for fix in fixes:
-        own = [fix]
-        if len(git(top, "rev-list", "--parents", "-1", fix).split()) > 2:
-            own = [c for c in git(top, "rev-list", "--no-merges", fix, "^" + fix + "^1").decode("ascii").split() if holds(top, c, attacked)]
-        for commit in own:
-            before = commit_of(top, commit + "^1")
-            files = {f.path: f.state for f in changed_files(top, before, commit)}
-            for path, was in states(top, before, files).items():
-                out.setdefault(path, {}).setdefault(was, set()).add(files[path])
+        if is_merge(top, fix):
+            raise CantTell(f"{fix[:12]} is a merge, so which of its changes are the fix can't be told: give the fix's own commit")
+        before = commit_of(top, fix + "^1")
+        files = {f.path: f.state for f in changed_files(top, before, fix)}
+        for path, was in states(top, before, files).items():
+            out.setdefault(path, {}).setdefault(was, set()).add(files[path])
     return out
 
 
 def held_after(folder, base, head, held, attacked, fixes):
     """The files that a pass on one area (held, its opening's) answers for once it ends at head: those that are there what was
-    attacked, or what its fixes, these commits, made of that, and nothing else. It goes by what is in a file, not by the history: a
-    merge, another commit or an edit in a merge leaves something else in it, and that was attacked by nobody. Nor does it answer for
-    what one of its fixes changed, where that is back. The area may have another name by then."""
+    attacked, or what all of its fixes, these commits, made of that, one after the other. It goes by what is in a file, not by the
+    history: a merge, another commit or an edit in a merge leaves something else in it, and that was attacked by nobody; and where
+    a fix was lost on the way, its fault is back. The area may have another name by then."""
     top = top_of(folder)
     head, attacked, listing = commit_of(top, head), commit_of(top, attacked), list_at(top, commit_of(top, base)) or NO_LIST
-    steps = steps_of(top, attacked, {commit_of(top, c) for c in fixes})
+    steps = steps_of(top, {commit_of(top, c) for c in fixes})
     mine = {p for p in steps if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
     then, was, now = (states(top, c, {*held["files"]} | mine) for c in (attacked, held["base"], head))
     out = {}
     for path in sorted(then):
         if path not in held["files"] and then[path] != was[path]:
             continue  # it was listed since: the attack left its change out
-        made, todo = {then[path]}, [then[path]]
+        step, made, todo = steps.get(path, {}), {then[path]}, [then[path]]
         while todo:
-            more = steps.get(path, {}).get(todo.pop(), set()) - made
+            more = step.get(todo.pop(), set()) - made
             made |= more
             todo += more
-        if now[path] in made and now[path] not in steps.get(path, {}):
+        if step.keys() <= made and made - step.keys() == {now[path]}:  # every fix leads on from the attack, and all of them to this
             out[path] = now[path]
     return dict(held, files=out)
 
