@@ -185,7 +185,7 @@ def states(top, commit, paths):
 SETTING = re.compile(r"# ?(at once|size|area) ?: ?(.*)\Z", re.I)
 # an "at once" line written in any other way: as a comment, and where its "#" is missing or behind something else
 MEANT = re.compile(r"#\W*at[\W_]*once\b|#.*\b(?:new program files?|changed lines?)\b", re.I)
-BARE = re.compile(r"(?:.*#)?\W*at[\s_-]*once\s*:|.*\b(?:new program files? in|more than \d+ changed lines?)\b", re.I)
+BARE = re.compile(r"(?:.*#)?\W*at[\s_-]*once(?![\w./-])|.*\b(?:new program files? in|more than \d+ changed lines?)\b", re.I)
 FOLDER = re.compile(r"new program files in (\S.*)/\Z", re.I)
 LINES = re.compile(r"more than (\d{1,9}) changed lines\Z", re.I)
 
@@ -344,44 +344,45 @@ def held_since(folder, base, head, start, area):
     return {"base": start, "scope": "area", "area": name, "files": {f.path: f.state for f in found[name]}}
 
 
-def changed_since(top, attacked, head, fixes):
-    """(the files that these commits, a pass's fixes, changed between the attack and head; those that anything else did, in
-    part or in whole). Each step along head's own line of commits is held against the one before it. What a merge changed there
-    is a fix only when nothing but fixes, among the commits that it brought, changed it; a merge that is given as a fix stands
-    for those of them that were made on top of the attacked commit, such as a helper's branch, and for what is in it as in
-    none of its parents. So main's older version of a file, taken in a merge, is no fix either, though no commit changed it."""
-    def changed(older, newer):
-        return {f.path for f in changed_files(top, older, newer)}
-    fixed, others = set(), set()
-    for row in git(top, "rev-list", "--first-parent", "--parents", head, "^" + attacked).decode("ascii").splitlines():
-        commit, *parents = row.split()
-        if not parents:
-            raise CantTell(f"{commit[:12]} has no commit before it here: is this a shallow clone?")
-        own = commit in fixes
-        mine = set.intersection(*(changed(p, commit) for p in parents)) if own else set()
-        brought = {}  # path -> whether nothing but fixes changed it
-        for c in git(top, "rev-list", commit, "^" + parents[0]).decode("ascii").split()[1:] if len(parents) > 1 else []:
-            fix = c in fixes or own and holds(top, c, attacked)
-            for p in changed(commit_of(top, c + "^1"), c):
-                brought[p] = brought.get(p, True) and fix
-        for p in changed(parents[0], commit):
-            (fixed if brought.get(p, p in mine) else others).add(p)
-    return fixed, others
+def steps_of(top, attacked, fixes):
+    """path -> what these commits, a pass's fixes, made of it: {what it was before one: what it was after}. A merge is none, since
+    what it changed isn't its own; one that is given as a fix stands for the commits it brought that were made on top of the
+    attacked one, such as a helper's branch."""
+    out = {}
+    for fix in fixes:
+        own = [fix]
+        if len(git(top, "rev-list", "--parents", "-1", fix).split()) > 2:
+            own = [c for c in git(top, "rev-list", "--no-merges", fix, "^" + fix + "^1").decode("ascii").split() if holds(top, c, attacked)]
+        for commit in own:
+            before = commit_of(top, commit + "^1")
+            files = {f.path: f.state for f in changed_files(top, before, commit)}
+            for path, was in states(top, before, files).items():
+                out.setdefault(path, {}).setdefault(was, set()).add(files[path])
+    return out
 
 
 def held_after(folder, base, head, held, attacked, fixes):
-    """The files that a pass on one area (held, its opening's) answers for once it ends at head: those it attacked and those
-    that its fixes, these commits, changed, each as it is there. Not one that any other commit since the attack changed, however
-    it came: what that file is now, nobody attacked. The area may have another name by then, and a fix may have taken its
-    whole change back."""
+    """The files that a pass on one area (held, its opening's) answers for once it ends at head: those that are there what was
+    attacked, or what its fixes, these commits, made of that, and nothing else. It goes by what is in a file, not by the history: a
+    merge, another commit or an edit in a merge leaves something else in it, and that was attacked by nobody. Nor does it answer for
+    what one of its fixes changed, where that is back. The area may have another name by then."""
     top = top_of(folder)
     head, attacked, listing = commit_of(top, head), commit_of(top, attacked), list_at(top, commit_of(top, base)) or NO_LIST
-    fixed, others = changed_since(top, attacked, head, {commit_of(top, c) for c in fixes})
-    mine = {p for p in fixed if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
-    now, then, was = states(top, head, {*held["files"]} | mine), states(top, attacked, mine), states(top, held["base"], mine)
-    return dict(held, files={p: what for p, what in sorted(now.items())
-                             if (p in held["files"] or then[p] == was[p])  # else it was listed since: the attack left its change out
-                             and (p not in others or p not in fixed and what == held["files"][p])})  # changed, and put back since
+    steps = steps_of(top, attacked, {commit_of(top, c) for c in fixes})
+    mine = {p for p in steps if listed(listing.patterns, p) and area_of(listing, p).casefold() == held["area"].casefold()}
+    then, was, now = (states(top, c, {*held["files"]} | mine) for c in (attacked, held["base"], head))
+    out = {}
+    for path in sorted(then):
+        if path not in held["files"] and then[path] != was[path]:
+            continue  # it was listed since: the attack left its change out
+        made, todo = {then[path]}, [then[path]]
+        while todo:
+            more = steps.get(path, {}).get(todo.pop(), set()) - made
+            made |= more
+            todo += more
+        if now[path] in made and now[path] not in steps.get(path, {}):
+            out[path] = now[path]
+    return dict(held, files=out)
 
 
 # ---------------------------------------------------------------- the reasons instead of a pass
