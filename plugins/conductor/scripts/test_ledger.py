@@ -105,7 +105,7 @@ class Case(unittest.TestCase):
     def own_entries(self, folder=None):
         found = en.Ledger()
         folder = os.path.join(folder or self.at("conductor", "ledger"), "entries")
-        for name in os.listdir(folder):
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:  # the first line recorded makes it
             with open(os.path.join(folder, name), "rb") as f:
                 for e in en.read(f.read())[0]:
                     found.add(e)

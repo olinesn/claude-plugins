@@ -1287,7 +1287,7 @@ class ReleaseTest(Staged):
         self.git("checkout", "-q", "main")
         self.git("reset", "-q", "--hard", "v1")
         self.git("checkout", "-q", "-B", "first", "main")
-        self.commit(first)
+        self.commit({**first, "docs/how.md": f"{fixed}\n"})  # made in the same second, two of these stories would have the same commits
         if first_attacked:
             self.a_pass("--pr", "7", "--base", "main")
         self.git("checkout", "-q", "-B", "second")

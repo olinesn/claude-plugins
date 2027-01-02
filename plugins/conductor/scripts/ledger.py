@@ -852,7 +852,7 @@ def cmd_correct(a):
                            else ["fixes should be a list, each with its finding and the full id of the commit that fixed it"])
                     said["held"] = held_at_end(openings[-1], at, fixes, held["ref"])
                 else:
-                    last, name = (said.get(k) if said.get(k) != wrong.get(k) else held[was] for k, was in (("release", "base"), ("area", "area")))
+                    last, name = (said.get(k) if said.get(k) != wrong.get(k) else held.get(was) for k, was in (("release", "base"), ("area", "area")))
                     refuse([] if not area or all(isinstance(x, str) and x.strip() for x in (last, name)) else
                            ["a pass on an area before a release names both: the area, and the last release"])
                     said["held"] = held_files(held["ref"], at, held["scope"], full_commit(str(since), os.getcwd()) if since else None,
